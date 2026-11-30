@@ -83,7 +83,51 @@ impl OrchestrationStore {
             }
             Ok(attempt.clone())
         })
-        .inspect(|attempt| announce(&attempt.run_id, "worker_archive_changed"))
+        .inspect(|attempt| {
+            announce(&attempt.run_id, "worker_archive_changed");
+            // The Codex app follows: archived here, archived there.
+            let ids = crate::codex_threads::worker_threads(
+                chats,
+                std::slice::from_ref(&attempt.worker_chat_key),
+            );
+            if archived {
+                crate::codex_threads::archive_later(ids);
+            } else {
+                crate::codex_threads::unarchive_later(ids);
+            }
+        })
+    }
+
+    /// The worker chats of every run `chat_key` coordinates whose attempts
+    /// have all settled: what its completion may archive in Codex. A worker
+    /// still running, or waiting on an open gate, keeps its thread.
+    pub(crate) fn settled_workers_coordinated_by(&self, chat_key: &str) -> Vec<String> {
+        let Ok(inner) = self.inner.lock() else {
+            return Vec::new();
+        };
+        let data = &inner.data;
+        let runs: BTreeSet<&str> = data
+            .runs
+            .values()
+            .filter(|run| run.coordinator_chat_key == chat_key)
+            .map(|run| run.id.as_str())
+            .collect();
+        let mut keys: BTreeSet<String> = BTreeSet::new();
+        let mut live: BTreeSet<&str> = BTreeSet::new();
+        for attempt in data
+            .attempts
+            .values()
+            .filter(|a| runs.contains(a.run_id.as_str()))
+        {
+            if attempt_is_unsettled(data, attempt) {
+                live.insert(attempt.worker_chat_key.as_str());
+            } else {
+                keys.insert(attempt.worker_chat_key.clone());
+            }
+        }
+        keys.into_iter()
+            .filter(|key| !live.contains(key.as_str()))
+            .collect()
     }
 
     pub fn archive_merged_workers(
@@ -126,7 +170,11 @@ impl OrchestrationStore {
             }
             Ok(archived)
         })
-        .inspect(|_| announce(run_id, "workers_archived"))
+        .inspect(|archived| {
+            announce(run_id, "workers_archived");
+            let keys: Vec<String> = archived.iter().map(|a| a.worker_chat_key.clone()).collect();
+            crate::codex_threads::archive_later(crate::codex_threads::worker_threads(chats, &keys));
+        })
     }
 
     /// Hides a finished run from the run list, or brings it back. Visibility
@@ -221,6 +269,80 @@ mod tests {
             .into_iter()
             .find(|a| a.id == attempt.id)
             .unwrap()
+    }
+
+    const THREAD: &str = "01a22a81-d0b9-7861-95ad-092eeb7b66f4";
+
+    /// A chat manager over `store`, with `worker` resumable as a Codex thread.
+    fn codex_worker(store: Arc<OrchestrationStore>, worker: &Attempt) -> ChatManager {
+        store
+            .mutate(|data| {
+                data.resume_contexts.insert(
+                    worker.worker_chat_key.clone(),
+                    crate::agent_chat::StartContext::for_test(ChatAgent::Codex, Some(THREAD)),
+                );
+                Ok(())
+            })
+            .unwrap();
+        let mut chats = ChatManager::default();
+        chats.orchestrations = store;
+        chats
+    }
+
+    #[test]
+    fn a_worker_archived_or_restored_here_is_archived_or_restored_in_codex() {
+        let store = Arc::new(OrchestrationStore::default());
+        let run = run(&store);
+        let worker = merged(&store, &run);
+        let chats = codex_worker(store.clone(), &worker);
+        crate::codex_threads::tests::take();
+        store
+            .set_worker_archived(&chats, "chat:master", &worker.id, true)
+            .unwrap();
+        assert_eq!(
+            crate::codex_threads::tests::take(),
+            [("archive".to_string(), THREAD.to_string())]
+        );
+        store
+            .set_worker_archived(&chats, "chat:master", &worker.id, false)
+            .unwrap();
+        assert_eq!(
+            crate::codex_threads::tests::take(),
+            [("unarchive".to_string(), THREAD.to_string())]
+        );
+        // A refused archive (not the coordinator) touches nothing in Codex.
+        assert!(store
+            .set_worker_archived(&chats, "chat:other", &worker.id, true)
+            .is_err());
+        assert!(crate::codex_threads::tests::take().is_empty());
+    }
+
+    #[test]
+    fn completing_the_coordinator_archives_only_its_settled_workers() {
+        let store = Arc::new(OrchestrationStore::default());
+        let run = run(&store);
+        let live = running_worker(&store, &run);
+        // A running worker keeps its thread: it is still being spoken to.
+        assert!(store
+            .settled_workers_coordinated_by(&run.coordinator_chat_key)
+            .is_empty());
+        let settled = merged(&store, &run);
+        assert_ne!(live.worker_chat_key, settled.worker_chat_key);
+        assert_eq!(
+            store.settled_workers_coordinated_by(&run.coordinator_chat_key),
+            [settled.worker_chat_key.clone()]
+        );
+        // Another chat coordinates none of them.
+        assert!(store.settled_workers_coordinated_by("chat:other").is_empty());
+        // Only a Codex worker that learned its thread id has one to archive.
+        let chats = codex_worker(store.clone(), &settled);
+        assert_eq!(
+            crate::codex_threads::worker_threads(
+                &chats,
+                &[settled.worker_chat_key.clone(), live.worker_chat_key.clone()]
+            ),
+            [THREAD.to_string()]
+        );
     }
 
     #[test]

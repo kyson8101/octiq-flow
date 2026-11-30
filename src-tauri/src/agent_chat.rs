@@ -8086,6 +8086,13 @@ fn close_completed(
         done_at
     };
     cancel_auto_resume(manager, key, "cancelled when the chat completed");
+    // The person is finished with this chat: the settled workers of every run
+    // it coordinated leave the Codex app. Restarting the chat later loses
+    // nothing; a resumed worker is unarchived first (`codex_threads`).
+    crate::codex_threads::archive_later(crate::codex_threads::worker_threads(
+        manager,
+        &manager.orchestrations.settled_workers_coordinated_by(key),
+    ));
     forget_standing(key);
     if let Ok(mut guard) = session.lock() {
         if let Err(error) = manager.background.interrupt(

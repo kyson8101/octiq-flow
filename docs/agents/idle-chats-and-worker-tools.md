@@ -199,6 +199,25 @@ See [measurements and limits](../agent-chat-footprint.md).
 - Why it is worth having: a chat costs ~480 MB — the agent plus its own copy of
   every MCP server it starts. Nine left open overnight held 4.3 GB.
 
+### A finished Codex worker's thread is archived, never ephemeral
+
+Every Codex worker thread used to land in the person's Codex app as "You are
+an OctiqFlow orchestration worker…", dozens deep. `--ephemeral` (or app-server
+`ephemeral: true`) is NOT the fix: a gate decision, a reopened task, a message
+to the worker and a server restart all resume the thread by id, and an
+ephemeral one is gone when its process is reaped. Only true one-shots
+(`agent_avatar`, `handover/back`, `orchestration/peer`) are ephemeral.
+
+Instead `codex_threads` runs `codex archive <id>` (hidden from Recents, rollout
+kept) when the work is over: the coordinating chat is **Completed** (its
+settled workers only; a running or gated one keeps its thread), the mission is
+**closed or abandoned**, or a worker is **archived** in OctiqFlow (Restore
+unarchives). A resume of an archived thread is refused by app-server with
+"is archived"; `initialize_codex_app_server` then runs `codex unarchive` and
+asks once more, so archiving early never breaks a worker. Best effort: a
+failure is logged and stops nothing. The thread id comes from the worker's
+saved `StartContext`, so a worker that never learned one is skipped.
+
 ### Token budget: the compaction window and gathered reports
 
 A Claude launch gets `CLAUDE_CODE_AUTO_COMPACT_WINDOW`, so the session compacts
