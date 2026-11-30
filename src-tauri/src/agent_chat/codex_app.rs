@@ -16,19 +16,27 @@ pub(super) fn initialize_codex_app_server(
     write_json_line(stdin, &crate::codex_app_server::initialize_request())?;
     wait_for_codex_response(reader, crate::codex_app_server::INITIALIZE_ID, &mut prelude)?;
     write_json_line(stdin, &crate::codex_app_server::initialized_notification())?;
-    write_json_line(
-        stdin,
-        &crate::codex_app_server::thread_request(crate::codex_app_server::ThreadRequest {
-            cwd,
-            model,
-            effort,
-            access,
-            resume,
-            workspace_roots,
-            developer_instructions,
-        }),
-    )?;
-    let result = wait_for_codex_response(reader, crate::codex_app_server::THREAD_ID, &mut prelude)?;
+    let thread = crate::codex_app_server::thread_request(crate::codex_app_server::ThreadRequest {
+        cwd,
+        model,
+        effort,
+        access,
+        resume,
+        workspace_roots,
+        developer_instructions,
+    });
+    write_json_line(stdin, &thread)?;
+    let result =
+        match wait_for_codex_response(reader, crate::codex_app_server::THREAD_ID, &mut prelude) {
+            // A finished worker's thread is archived (`codex_threads`); being
+            // spoken to again brings it back, and the same request is asked once more.
+            Err(why) if resume.is_some() && crate::codex_threads::is_archived_refusal(&why) => {
+                crate::codex_threads::unarchive_for_resume(resume.unwrap_or_default());
+                write_json_line(stdin, &thread)?;
+                wait_for_codex_response(reader, crate::codex_app_server::THREAD_ID, &mut prelude)?
+            }
+            other => other?,
+        };
     let thread_id = crate::codex_app_server::thread_id_from_result(&result)
         .ok_or("Codex app-server did not return a thread id")?
         .to_string();

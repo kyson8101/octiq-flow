@@ -901,6 +901,13 @@ impl OrchestrationStore {
             return Err(reason);
         }
         announce(run_id, "mission_closed");
+        if outcome.is_ok() {
+            // The mission is over: its workers' Codex threads leave the
+            // person's Codex app (`codex_threads`).
+            crate::codex_threads::archive_later(crate::codex_threads::worker_threads(
+                chats, &workers,
+            ));
+        }
         outcome.map(|_| result)
     }
 }
