@@ -1,14 +1,17 @@
 // The standard plan card, as it reads inside a plan row and a task's details:
 // compact key-value facts, then one line of problem, one of goal, and the
-// acceptance criteria as a checklist the person reads — never ticks.
+// acceptance criteria as a checklist the person reads — never ticks. Once the
+// task's attempt has reported on them, each line carries that result.
 import { useId, useState, type ReactNode } from "react";
 import { copyText } from "../lib/clipboard";
 import { useRosterAgent } from "../lib/agentRoster";
 import { isSettled, type OrchestrationAttempt, type OrchestrationRun, type OrchestrationTask } from "../lib/orchestration";
+import { taskCriteria } from "../lib/taskCriteria";
 import { CARD_STATE_LABEL, taskCardRows, type CardRow } from "../lib/taskPlanCard";
 import { readWorkspaceChoice, WORKSPACE_CHOICE_LABEL, type WorkspaceChoice } from "../lib/workspaceChoice";
 import { dropHeld, notePress, repeatsAnother } from "../lib/pressGuard";
 import { AgentAvatar } from "./AgentAvatar";
+import { TaskCriteriaList } from "./TaskCriteriaList";
 import { TaskAcceptanceLine, TaskSizeFact } from "./TaskLevel";
 import "./TaskPlanCard.css";
 
@@ -25,6 +28,7 @@ export function TaskPlanCard({ task, run, attempt, projectName, workspaceDecisio
   const rows = taskCardRows(task, run, attempt, projectName, workspaceDecision?.value);
   const choice = readWorkspaceChoice(task);
   const card = task.card;
+  const criteria = taskCriteria(card, attempt);
   return (
     <section className="plan-card" aria-label={`Plan card: ${task.title}`}>
       <dl className="plan-card-facts">
@@ -48,9 +52,11 @@ export function TaskPlanCard({ task, run, attempt, projectName, workspaceDecisio
             <>
               <dt>Acceptance</dt>
               <dd>
-                <ul className="plan-card-acceptance" aria-label="Acceptance criteria">
-                  {card.acceptance.map((item, index) => <li key={index}>{item}</li>)}
-                </ul>
+                {criteria.summary ? <TaskCriteriaList rows={criteria.rows} /> : (
+                  <ul className="plan-card-acceptance" aria-label="Acceptance criteria">
+                    {card.acceptance.map((item, index) => <li key={index}>{item}</li>)}
+                  </ul>
+                )}
               </dd>
             </>
           )}

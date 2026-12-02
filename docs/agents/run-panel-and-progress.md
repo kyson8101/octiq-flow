@@ -417,6 +417,11 @@ are read by `lib/runProgress` off the ledger this tab already holds.
   `Details` is every other field: the plan card
   (project, branch, work directory, worktree, owner, model, effort, size,
   problem, goal, acceptance), peer help and the Task details disclosure.
+  Once the row's attempt has reported on the criteria (`attempt.criteria`,
+  read only through `lib/taskCriteria`), each acceptance line carries a
+  check, a cross or an empty box, the worker's evidence is behind its own
+  disclosure that says its size, and the status line says `3/4 criteria`.
+  With nothing reported the checklist and the status line are unchanged.
   It is a real tablist (`runPanel.TASK_TABS`, `taskTabKey`: arrows, Home
   and End, the panel labelled by its tab; a key held down moves it once).
   In an embedded chat run panel, the chosen run/task tabs and the task's

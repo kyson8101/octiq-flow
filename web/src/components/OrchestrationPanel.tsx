@@ -26,6 +26,7 @@ import { useRunHistory } from "../lib/useRunHistory";
 import { initialRunDisclosures, syncRunDisclosures, toggleRunDisclosure } from "../lib/runDisclosure";
 import { AgentLogo } from "./AgentLogo";
 import { AgentAvatar } from "./AgentAvatar";
+import { taskCriteria } from "../lib/taskCriteria";
 import { TaskPlanCard } from "./TaskPlanCard";
 import { useRosterAgent } from "../lib/agentRoster";
 import { PlanReview } from "./PlanReview";
@@ -1187,6 +1188,7 @@ function RunTask({ run, snapshot, row, attempts, taskGate: gate, taskNames, gate
   const mine = attempts.filter((candidate) => candidate.taskId === task.id).sort((a, b) => b.number - a.number);
   const attempt = attempts.find((candidate) => candidate.id === task.activeAttemptId) ?? mine[0];
   const history = mine.filter((candidate) => candidate.id !== attempt?.id);
+  const criteria = taskCriteria(task.card, attempt).summary;
   const report = attempt ? snapshot.reports?.[attempt.workerChatKey] : undefined;
   const progress = taskProgress(task, report);
   const stage = !attempt?.execution && attempt?.status === "preparing" ? "Preparing workspace" : taskStage(task, report, attempt);
@@ -1340,6 +1342,7 @@ function RunTask({ run, snapshot, row, attempts, taskGate: gate, taskNames, gate
           {requiresVerdict(task) && task.verdict !== "fail" && <span className="orch-task-kind" title="It settles only with a pass or fail verdict, and only a pass releases the tasks that depend on it.">{KIND_LABEL[task.kind!]}</span>}
           {mission && !requiresVerdict(task) && <span className="orch-task-kind">{KIND_LABEL.work}</span>}
           {mission && task.size && <span className="orch-task-size" title="What the task is worth when its result is accepted">{SIZE_LABEL[task.size]}</span>}
+          {criteria && <span className="orch-task-size" title={`${criteria.passed} of ${criteria.total} acceptance criteria reported passed`}>{criteria.passed}/{criteria.total} criteria</span>}
           {decision && <span className="orch-task-decision" title={decisionSummary(decision).lines.join("\n")}>{decisionSummary(decision).label} {decision.id.slice(0, 10)}</span>}
           {step && <span className="orch-task-step" title={step}>{step}</span>}
           {reportedStage && !step && <span className="orch-task-stage" title={reportedStage}>{reportedStage}</span>}
