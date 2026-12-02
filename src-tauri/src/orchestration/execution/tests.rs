@@ -29,6 +29,7 @@ fn closing_tasks_worker(
                 summary: "Done; closing turn still busy".into(),
                 files_modified: vec![],
                 verdict: None,
+                criteria: Vec::new(),
             },
         )
         .unwrap();
@@ -295,6 +296,7 @@ fn tasks_resumed_worker_uses_the_common_spawn_lease_after_reporting() {
                 summary: "Resumed turn reported".into(),
                 files_modified: vec![],
                 verdict: None,
+                criteria: Vec::new(),
             },
         )
         .unwrap();
@@ -328,6 +330,7 @@ fn a_settled_worker_finishes_its_closing_turn_before_its_process_is_freed() {
                 summary: "Done".into(),
                 files_modified: vec![],
                 verdict: None,
+                criteria: Vec::new(),
             },
         )
         .unwrap();
@@ -380,6 +383,7 @@ fn an_open_gate_keeps_its_idle_worker_but_a_blocked_report_ends_it() {
                 summary: "Cannot continue".into(),
                 files_modified: vec![],
                 verdict: None,
+                criteria: Vec::new(),
             },
         )
         .unwrap();
@@ -523,7 +527,7 @@ fn both_provider_error_streams_settle_once_and_late_reports_cannot_overwrite_the
             store.worker_disconnected(&attempt.worker_chat_key, None).unwrap();
             assert_eq!(latest(&store, &attempt.id).execution.state, ExecutionState::CapacityBlocked);
             assert_eq!(store.snapshot(None).unwrap().notifications.len(), 1);
-            assert!(store.report_worker(&attempt.worker_chat_key, WorkerReport { attempt_id: attempt.id, outcome: WorkerOutcome::Completed, summary:"Late completion".into(), files_modified:vec![], verdict: None }).is_err());
+            assert!(store.report_worker(&attempt.worker_chat_key, WorkerReport { attempt_id: attempt.id, outcome: WorkerOutcome::Completed, summary:"Late completion".into(), files_modified:vec![], verdict: None, criteria: Vec::new() }).is_err());
         }
 }
 

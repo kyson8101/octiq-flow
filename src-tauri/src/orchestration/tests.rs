@@ -488,6 +488,7 @@ fn a_blocked_task_is_replaced_once_by_its_coordinator() {
                 summary: "Review failed".into(),
                 files_modified: vec![],
                 verdict: None,
+                criteria: Vec::new(),
             },
         )
         .unwrap();
@@ -579,6 +580,7 @@ pub(crate) fn settled_worker(
                 summary: "done".into(),
                 files_modified: Vec::new(),
                 verdict: None,
+                criteria: Vec::new(),
             },
         )
         .unwrap();
@@ -707,6 +709,86 @@ fn a_retry_brief_carries_the_task_s_decisions_and_only_those() {
         "an open gate is not decided"
     );
     assert!(!brief.contains("Pause the run?"));
+}
+
+/// The task is the last thing a worker reads: a retry of an assigned,
+/// carded task, with a manager's brief and an earlier gate's decision, still
+/// ends with its own spec.
+#[test]
+fn a_worker_prompt_ends_with_the_task_after_every_brief() {
+    let root = crate::test_dir::TestDir::new("task-last");
+    let team = root.join("team.json");
+    let _team = crate::team::use_test_path(team.clone());
+    let agent = |value| crate::team::save(&team, serde_json::from_value(value).unwrap()).unwrap();
+    let ada = agent(json!({
+        "name": "Ada", "role": "Builds the parser", "agent": "codex", "model": "gpt-5.6-terra",
+    }));
+    agent(json!({
+        "name": "Bo", "role": "Reviews", "agent": "codex", "model": "gpt-5.6-terra",
+        "reportsTo": ada.id,
+    }));
+    let store = OrchestrationStore::default();
+    let run = run(&store);
+    let task = store
+        .create_carded_task(
+            "chat:master",
+            run.id.clone(),
+            "Show destinations".into(),
+            "Badge each row.\nKeep the order.".into(),
+            Vec::new(),
+            None,
+            None,
+            Some(TaskAssignee {
+                id: ada.id.clone(),
+                name: ada.name.clone(),
+            }),
+            None,
+            Some(TaskCard {
+                problem: "Rows hide where a chat goes".into(),
+                goal: "Say it on the row".into(),
+                acceptance: vec!["Badges show".into(), "Tests pass".into()],
+            }),
+            None,
+        )
+        .unwrap();
+    let first = start_task(&store, &task.id);
+    let gate = store
+        .create_gate(
+            &first.worker_chat_key,
+            run.id.clone(),
+            Some(task.id.clone()),
+            "Which badge colour?".into(),
+            vec![],
+        )
+        .unwrap();
+    store
+        .resolve_gate("chat:master", gate.id.clone(), "The accent".into())
+        .unwrap();
+    let previous = store
+        .snapshot(Some(&run.id))
+        .unwrap()
+        .attempts
+        .into_iter()
+        .find(|a| a.id == first.id)
+        .unwrap();
+
+    let prompt = store.launch_prompt(&run, &task, &first, &first, Some(&previous), "workspace");
+
+    let own = "Your task\nTitle: Show destinations\nProblem: Rows hide where a chat goes\nGoal: Say it on the row\n";
+    let at = prompt.find(own).expect("the task block");
+    assert!(prompt[at..].contains("\nA1. Badges show\nA2. Tests pass\n"));
+    assert!(prompt.ends_with("Spec:\nBadge each row.\nKeep the order."));
+    // Every brief is there, and every one is ahead of the task.
+    for brief in [
+        "Builds the parser",
+        "Bo",
+        &format!("Previous attempt {} stopped", first.id),
+        "Decisions already made for this task",
+    ] {
+        let found = prompt.find(brief).unwrap_or_else(|| panic!("{brief}"));
+        assert!(found < at, "{brief} follows the task");
+    }
+    assert_eq!(prompt.matches("\nYour task\n").count(), 1);
 }
 
 pub(crate) fn launch_for(task_id: &str) -> WorkerLaunch {
@@ -1434,6 +1516,7 @@ fn report(
             summary: "Checked".into(),
             files_modified: vec![],
             verdict,
+            criteria: Vec::new(),
         },
     )
 }
@@ -1482,6 +1565,7 @@ fn a_check_task_releases_its_dependants_only_on_a_passing_verdict() {
                 summary: "Environment down".into(),
                 files_modified: vec![],
                 verdict: None,
+                criteria: Vec::new(),
             },
         )
         .unwrap();
@@ -1570,6 +1654,7 @@ fn a_review_that_finished_but_failed_its_check_holds_what_depends_on_it() {
                     summary: "Review completed: NOT RELEASE-READY".into(),
                     files_modified: vec![],
                     verdict,
+                    criteria: Vec::new(),
                 },
             )
             .unwrap();
@@ -1685,6 +1770,7 @@ fn a_backup_takes_over_a_task_only_through_the_person_and_never_beside_a_live_wo
                 summary: "Provider limit".into(),
                 files_modified: vec![],
                 verdict: None,
+                criteria: Vec::new(),
             },
         )
         .unwrap();
@@ -2489,6 +2575,7 @@ pub(super) fn finish_attempt(store: &OrchestrationStore, attempt: Attempt, outco
                 summary: format!("{outcome:?}"),
                 files_modified: Vec::new(),
                 verdict: None,
+                criteria: Vec::new(),
             },
         )
         .unwrap();
@@ -3749,6 +3836,7 @@ fn settlement_time_is_separate_from_later_metadata_changes() {
                 summary: "done".into(),
                 files_modified: Vec::new(),
                 verdict: None,
+                criteria: Vec::new(),
             },
         )
         .unwrap();
@@ -3783,6 +3871,7 @@ fn finished_and_old_workers_remain_read_only() {
                 summary: "done".into(),
                 files_modified: Vec::new(),
                 verdict: None,
+                criteria: Vec::new(),
             },
         )
         .unwrap();
@@ -4030,6 +4119,7 @@ fn dependencies_become_ready_only_after_their_prerequisite_completes() {
                 summary: "done".into(),
                 files_modified: vec!["a.rs".into()],
                 verdict: None,
+                criteria: Vec::new(),
             },
         )
         .unwrap();
@@ -4072,6 +4162,7 @@ fn only_the_active_attempt_can_settle_a_task() {
                 summary: "late".into(),
                 files_modified: Vec::new(),
                 verdict: None,
+                criteria: Vec::new(),
             },
         )
         .unwrap_err();
@@ -4103,6 +4194,7 @@ fn a_worker_cannot_report_for_someone_elses_attempt() {
                 summary: "not mine".into(),
                 files_modified: Vec::new(),
                 verdict: None,
+                criteria: Vec::new(),
             },
         )
         .unwrap_err();
@@ -4128,6 +4220,7 @@ fn a_reported_block_can_be_retried_but_an_open_gate_cannot() {
                 summary: "needs a different approach".into(),
                 files_modified: Vec::new(),
                 verdict: None,
+                criteria: Vec::new(),
             },
         )
         .unwrap();
@@ -4140,6 +4233,7 @@ fn a_reported_block_can_be_retried_but_an_open_gate_cannot() {
                 summary: "late completion".into(),
                 files_modified: Vec::new(),
                 verdict: None,
+                criteria: Vec::new(),
             },
         )
         .unwrap_err();
@@ -4236,6 +4330,7 @@ fn a_settled_block_does_not_consume_a_concurrency_slot() {
                 summary: "blocked".into(),
                 files_modified: Vec::new(),
                 verdict: None,
+                criteria: Vec::new(),
             },
         )
         .unwrap();
@@ -4282,6 +4377,7 @@ fn pending_safety_card_keeps_its_worker_attempt_resumable() {
             summary: "Waiting for upload decision".into(),
             files_modified: vec![],
             verdict: None,
+            criteria: Vec::new(),
         },
     );
     crate::safety_block::forget_chat(&attempt.worker_chat_key);
@@ -4335,6 +4431,7 @@ fn a_reported_block_stays_settled_after_a_server_restart() {
                 summary: "blocked".into(),
                 files_modified: Vec::new(),
                 verdict: None,
+                criteria: Vec::new(),
             },
         )
         .unwrap();

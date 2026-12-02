@@ -548,6 +548,7 @@ mod tests {
                     summary: "Reported".into(),
                     files_modified: Vec::new(),
                     verdict: None,
+                    criteria: Vec::new(),
                 },
             )
             .unwrap();

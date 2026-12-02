@@ -657,3 +657,35 @@ asks nothing at all (the host refuses an agent with work in progress).
 sorted by activity, and a row that only changed position used to be
 somewhere else on the next frame. Positions are read as the order changes,
 never on every render.
+
+### A task card's acceptance criteria are binding
+
+Criterion `A<n>` is the nth line of `task.card.acceptance`. A report answers
+them in `criteria`: `[{ "id": "A1", "passes": true, "evidence": "…" }]`,
+evidence one line, not empty after trim, at most 500 characters.
+`orchestration_worker_report` and `orchestration_report_confirm` take the
+same list, and `orchestration/criteria.rs` (`judge`) is the one place it is
+accepted or refused, before anything is written:
+
+1. No card, or no acceptance lines: `criteria` is ignored.
+2. `completed`: exactly one entry for each of `A1..An`. A missing, unknown or
+   repeated id and empty evidence are refused, naming the ids.
+3. A `work` task `completed`: every `passes` is true.
+4. A check, review or acceptance task: verdict `pass` needs every `passes`
+   true; verdict `fail` takes any.
+5. `failed` or `blocked`: optional; what is given is validated the same way
+   and kept.
+6. A coordinator's confirmation of a proposed report: these same rules.
+
+What is accepted is stored on the attempt (`Attempt::criteria`, absent when
+empty) in the card's order, and both agent reads and the run detail carry it.
+They are reported facts, like the summary and the verdict: nothing else is
+derived or stored from them. The MCP server refuses an unknown field of
+either tool by name, so a misspelt `criteria` is not read as none.
+
+**A worker's prompt ends with its task.** `launch_prompt`
+(`orchestration/prompts.rs`) gathers every brief (assignee, peer request,
+manager, previous attempt, earlier decisions) and puts them ahead of one
+"Your task" block: title, problem, goal, `A1..An`, spec. A new brief goes in
+`briefs`; nothing is appended to the finished prompt. A batch worker's prompt
+likewise ends with its head task and candidates.

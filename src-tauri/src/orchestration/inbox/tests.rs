@@ -90,6 +90,7 @@ fn a_failed_report_is_urgent_and_a_completed_one_waits() {
                     summary: "the result".into(),
                     files_modified: vec![],
                     verdict: None,
+                    criteria: Vec::new(),
                 },
             )
             .unwrap();
@@ -220,6 +221,7 @@ fn settled_worker_updates_are_cancelled_but_requests_and_reports_survive() {
                 summary: "done".into(),
                 files_modified: vec![],
                 verdict: None,
+                criteria: Vec::new(),
             },
         )
         .unwrap();
@@ -646,6 +648,7 @@ fn progress_coalesces_but_decisions_and_reports_remain_durable() {
                 summary: "done".into(),
                 files_modified: vec![],
                 verdict: None,
+                criteria: Vec::new(),
             },
         )
         .unwrap();
@@ -895,6 +898,7 @@ fn settled_worker_cannot_receive_a_stale_notification() {
                 summary: "done".into(),
                 files_modified: vec![],
                 verdict: None,
+                criteria: Vec::new(),
             },
         )
         .unwrap();

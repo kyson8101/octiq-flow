@@ -222,6 +222,7 @@ fn native_decision_visibility_is_scoped_and_does_not_invent_action_or_approval()
                 summary: "Upload remains blocked".into(),
                 files_modified: vec![],
                 verdict: None,
+                criteria: Vec::new(),
             },
         )
         .unwrap();
@@ -293,6 +294,7 @@ fn a_claude_auto_mode_refusal_is_recorded_and_offers_no_approval() {
                 summary: "Auto mode refused `eas update`; the person must run it.".into(),
                 files_modified: vec![],
                 verdict: None,
+                criteria: Vec::new(),
             },
         )
         .unwrap();
@@ -818,6 +820,7 @@ fn a_retry_in_the_same_chat_starts_its_own_outage_group() {
                 summary: "`git fetch` was refused during the outage.".into(),
                 files_modified: vec![],
                 verdict: None,
+                criteria: Vec::new(),
             },
         )
         .unwrap();
@@ -933,6 +936,7 @@ fn an_outage_notice_for_a_settled_attempt_is_not_delivered() {
                 summary: "Done without `git fetch`, which the outage refused.".into(),
                 files_modified: vec![],
                 verdict: None,
+                criteria: Vec::new(),
             },
         )
         .unwrap();
@@ -1116,6 +1120,7 @@ fn registered_service_lifetime_is_independent_of_completed_task() {
                 summary: "Frontend started".into(),
                 files_modified: vec![],
                 verdict: None,
+                criteria: Vec::new(),
             },
         )
         .unwrap();
@@ -1194,6 +1199,7 @@ fn restart_invalidates_services_and_native_cards_without_reopening_finished_task
                 summary: "Unaffected work completed".into(),
                 files_modified: vec![],
                 verdict: None,
+                criteria: Vec::new(),
             },
         )
         .unwrap();
@@ -1227,6 +1233,7 @@ fn settle(store: &OrchestrationStore, attempt: &Attempt, outcome: WorkerOutcome)
                 summary: "Settled".into(),
                 files_modified: vec![],
                 verdict: None,
+                criteria: Vec::new(),
             },
         )
         .unwrap();

@@ -59,6 +59,7 @@ pub(crate) fn settle(store: &OrchestrationStore, attempt: &Attempt, outcome: Wor
                 summary: "done".into(),
                 files_modified: Vec::new(),
                 verdict: None,
+                criteria: Vec::new(),
             },
         )
         .unwrap();

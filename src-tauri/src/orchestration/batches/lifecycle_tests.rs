@@ -86,6 +86,7 @@ fn dirty_worktree_blocks_lane_notifies_owner_and_task_cleanup_keeps_it() {
                 summary: "done".into(),
                 files_modified: vec![],
                 verdict: None,
+                criteria: Vec::new(),
             },
         )
         .unwrap();

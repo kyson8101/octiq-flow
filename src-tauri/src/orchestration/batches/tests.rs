@@ -145,6 +145,7 @@ fn one_batch_per_agent_across_runs_then_fifo_and_fresh_identity() {
                 summary: "done".into(),
                 files_modified: vec![],
                 verdict: None,
+                criteria: Vec::new(),
             },
         )
         .unwrap();
@@ -292,6 +293,7 @@ fn persons_start_is_preserved_in_queue_and_uses_no_retry_at_reservation() {
                     summary: "Fixture failure".into(),
                     files_modified: vec![],
                     verdict: None,
+                    criteria: Vec::new(),
                 },
             )
             .unwrap();

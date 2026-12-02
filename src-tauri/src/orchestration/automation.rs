@@ -853,6 +853,7 @@ mod tests {
                     summary: "Done".into(),
                     files_modified: vec![],
                     verdict: None,
+                    criteria: Vec::new(),
                 },
             )
             .unwrap();
@@ -945,6 +946,7 @@ mod tests {
                     summary: "Needs another approach".into(),
                     files_modified: vec![],
                     verdict: None,
+                    criteria: Vec::new(),
                 },
             )
             .unwrap();

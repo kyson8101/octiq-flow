@@ -1421,12 +1421,37 @@ const ORCHESTRATION_BATCH_CLAIM = {
   inputSchema: { type: "object", properties: { taskIds: { type: "array", items: { type: "string" }, minItems: 1, maxItems: 6 } }, required: ["taskIds"] },
 };
 
+// One acceptance line as a report answers it; both ways of settling an attempt
+// take the same list, and the host decides whether it fits the task.
+const CRITERION = {
+  type: "object",
+  properties: {
+    id: { type: "string", description: "A1, A2, ...: the line's 1-based position in the task card's acceptance list." },
+    passes: { type: "boolean" },
+    evidence: { type: "string", description: "What shows it, for example the command and its result. One line, not empty, at most 500 characters." },
+  },
+  required: ["id", "passes", "evidence"],
+  additionalProperties: false,
+};
+
+const CRITERIA = {
+  type: "array",
+  items: CRITERION,
+  description:
+    "What was found for each of the task card's acceptance criteria. With outcome completed on a " +
+    "task that lists them: exactly one entry for each, or the host refuses the report naming the " +
+    "ids to fix. Completed work needs every passes true; a check, review or acceptance verdict " +
+    "pass needs the same, and verdict fail takes any. Optional with failed or blocked, and on a " +
+    "task with no acceptance criteria.",
+};
+
 const ORCHESTRATION_WORKER_REPORT = {
   name: "orchestration_worker_report",
   description:
     "Settle the worker attempt owned by this chat exactly once. This structured report, " +
     "not a prose answer, completes or blocks the task and unlocks its dependants. A stale " +
-    "or foreign attempt is rejected.",
+    "or foreign attempt is rejected. When the task card lists acceptance criteria, a " +
+    "completed report answers every one in `criteria`.",
   inputSchema: {
     type: "object",
     properties: {
@@ -1435,6 +1460,7 @@ const ORCHESTRATION_WORKER_REPORT = {
       summary: { type: "string", description: "What changed, what was verified, and anything left." },
       filesModified: { type: "array", items: { type: "string" }, description: "Changed file paths, or an empty list." },
       verdict: { type: "string", enum: ["pass", "fail"], description: "For a review, check or acceptance task: whether what you checked passed. Required with outcome completed when the task's kind is check, review or acceptance; the host refuses the report without it. Finishing a review that found blocking problems is outcome completed with verdict fail, which keeps dependent tasks waiting. Omit for ordinary work." },
+      criteria: CRITERIA,
     },
     required: ["attemptId", "outcome", "summary", "filesModified"],
   },
@@ -1517,7 +1543,8 @@ const ORCHESTRATION_REPORT_CONFIRM = {
     "sandbox could not call orchestration_worker_report. Name that exact attemptId and " +
     "proposalId. The outcome and, for a check, review or acceptance task, the verdict are " +
     "your own judgement of the words; nothing is inferred from them, and only verdict pass " +
-    "releases dependants. A new worker turn withdraws the proposal.",
+    "releases dependants. When the task card lists acceptance criteria, `criteria` is your " +
+    "judgement of each, under the worker report's rules. A new worker turn withdraws the proposal.",
   inputSchema: {
     type: "object",
     properties: {
@@ -1525,10 +1552,24 @@ const ORCHESTRATION_REPORT_CONFIRM = {
       proposalId: { type: "string", description: "attempt.proposedReport.id, exactly as the snapshot shows it." },
       outcome: { type: "string", enum: ["completed", "failed", "blocked"] },
       verdict: { type: "string", enum: ["pass", "fail"], description: "Required with outcome completed when the task's kind is check, review or acceptance." },
+      criteria: CRITERIA,
     },
     required: ["attemptId", "proposalId", "outcome"],
   },
 };
+
+// A report whose arguments are checked here: a misspelt field dropped on the
+// way would read as a report that never said it.
+const REPORT_TOOLS = new Set([ORCHESTRATION_WORKER_REPORT, ORCHESTRATION_REPORT_CONFIRM]);
+
+function unknownReportFields(tool, supplied) {
+  const unknown = Object.keys(supplied).filter((key) => !Object.hasOwn(tool.inputSchema.properties, key));
+  for (const [index, entry] of (Array.isArray(supplied.criteria) ? supplied.criteria : []).entries()) {
+    unknown.push(...Object.keys(Object(entry)).filter((key) => !Object.hasOwn(CRITERION.properties, key))
+      .map((key) => `criteria[${index}].${key}`));
+  }
+  return unknown;
+}
 
 const ORCHESTRATION_RELAY_SEND = {
   name: "orchestration_relay_send",
@@ -2038,6 +2079,10 @@ async function handle(msg) {
             outcome: hostOutcome("validation"),
             content: [{ type: "text", text: `No tool called ${msg.params?.name || ""}` }],
           });
+        }
+        const unknown = REPORT_TOOLS.has(tool) ? unknownReportFields(tool, msg.params.arguments || {}) : [];
+        if (unknown.length) {
+          return reply(msg.id, { isError: true, outcome: hostOutcome("validation"), content: [{ type: "text", text: `Unknown field(s): ${unknown.join(", ")}. ${tool.name} takes: ${Object.keys(tool.inputSchema.properties).join(", ")}; each criteria entry takes: ${Object.keys(CRITERION.properties).join(", ")}.` }] });
         }
         try {
           const action = msg.params.name.slice("orchestration_".length);

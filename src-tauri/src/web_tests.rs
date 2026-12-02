@@ -1654,6 +1654,7 @@ async fn an_agent_with_work_running_is_not_removed_by_the_tool_or_by_the_page() 
                 summary: "Done".into(),
                 files_modified: Vec::new(),
                 verdict: None,
+                criteria: Vec::new(),
             },
         )
         .unwrap();

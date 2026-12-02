@@ -229,3 +229,39 @@ test("a task names its worker's MCP servers as an agent does, and only a person'
   assert.equal(requests[1].body.action, "task_create");
   assert.deepEqual(requests[1].body.args.workerServers, ["higgsfield", "sume"]);
 });
+
+test("both report tools carry criteria, and an unknown field is refused by name before the host", async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "octiq-report-criteria-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const requests = [];
+  const server = http.createServer(async (req, res) => {
+    let body = "";
+    for await (const chunk of req) body += chunk;
+    requests.push(JSON.parse(body));
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ result: {} }));
+  });
+  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const master = { OCTIQ_CHAT_KEY: "chat:master", OCTIQ_CHAT_CAPABILITY: "secret-one", OCTIQ_HOOK_PORT: String(server.address().port) };
+  const worker = { ...master, OCTIQ_CHAT_KEY: "chat:orch-1", OCTIQ_ORCHESTRATION_ATTEMPT: "attempt_1" };
+  const criteria = [{ id: "A1", passes: true, evidence: "node --test passed" }];
+  const reports = [
+    ["orchestration_worker_report", { attemptId: "attempt_1", outcome: "completed", summary: "done", filesModified: [] }, worker],
+    ["orchestration_report_confirm", { attemptId: "attempt_1", proposalId: "proposal_1", outcome: "completed" }, master],
+  ];
+  for (const [name, args, env] of reports) {
+    const before = requests.length;
+    await call(root, env, "tools/call", { name, arguments: { ...args, criteria } });
+    assert.deepEqual(requests[before].args.criteria, criteria, name);
+    for (const [bad, named] of [
+      [{ ...args, criterias: criteria }, /Unknown field\(s\): criterias\./],
+      [{ ...args, criteria: [...criteria, { id: "A2", passed: true, evidence: "x" }] }, /Unknown field\(s\): criteria\[1\]\.passed\./],
+    ]) {
+      const refused = await call(root, env, "tools/call", { name, arguments: bad });
+      assert.equal(refused.isError, true, name);
+      assert.match(refused.content[0].text, named);
+    }
+    assert.equal(requests.length, before + 1, `${name}: a refused call never reaches the host`);
+  }
+});

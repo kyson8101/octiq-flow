@@ -146,7 +146,7 @@ fn only_the_coordinator_confirms_the_current_proposal_with_its_own_verdict() {
     turn_ends(&store, &attempt, WORDS);
     let proposal = current(&store, &run, &attempt).proposed_report.unwrap();
     let confirm = |actor: &str, id: &str, outcome, verdict| {
-        store.confirm_proposed_report(actor, &attempt.id, id, outcome, verdict)
+        store.confirm_proposed_report(actor, &attempt.id, id, outcome, verdict, Vec::new())
     };
 
     // The worker cannot settle through its own proposal, nor can another
@@ -250,6 +250,7 @@ fn a_new_turn_withdraws_the_proposal_and_a_stale_attempt_cannot_be_confirmed() {
         &first.id,
         WorkerOutcome::Completed,
         Some(Verdict::Pass),
+        Vec::new(),
     );
     assert!(withdrawn.unwrap_err().contains("no proposed report"));
 
@@ -263,6 +264,7 @@ fn a_new_turn_withdraws_the_proposal_and_a_stale_attempt_cannot_be_confirmed() {
         &first.id,
         WorkerOutcome::Completed,
         Some(Verdict::Pass),
+        Vec::new(),
     );
     assert!(stale.unwrap_err().contains("not this attempt's current"));
 
@@ -276,6 +278,7 @@ fn a_new_turn_withdraws_the_proposal_and_a_stale_attempt_cannot_be_confirmed() {
                 summary: "Reported myself".into(),
                 files_modified: vec![],
                 verdict: Some(Verdict::Pass),
+                criteria: Vec::new(),
             },
         )
         .unwrap();
@@ -285,6 +288,7 @@ fn a_new_turn_withdraws_the_proposal_and_a_stale_attempt_cannot_be_confirmed() {
         &second.id,
         WorkerOutcome::Completed,
         Some(Verdict::Fail),
+        Vec::new(),
     );
     assert!(late.unwrap_err().contains("already settled"));
     assert_eq!(
@@ -315,6 +319,7 @@ fn a_proposal_of_a_superseded_attempt_cannot_settle_the_task() {
         &proposal.id,
         WorkerOutcome::Completed,
         Some(Verdict::Pass),
+        Vec::new(),
     );
     assert!(stale.unwrap_err().contains("stale"));
     assert_eq!(
