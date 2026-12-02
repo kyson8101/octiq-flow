@@ -4479,6 +4479,7 @@ impl OrchestrationStore {
                 task.kind,
                 report.outcome,
                 report.verdict,
+                criteria::split(data, task),
                 report.criteria,
             )?;
             let checked = WorkerReport {
@@ -4630,8 +4631,14 @@ impl OrchestrationStore {
                     task.kind.name()
                 ));
             }
-            let criteria =
-                criteria::judge(task.card.as_ref(), task.kind, outcome, verdict, criteria)?;
+            let criteria = criteria::judge(
+                task.card.as_ref(),
+                task.kind,
+                outcome,
+                verdict,
+                criteria::split(data, task),
+                criteria,
+            )?;
             let now = now_ms();
             let checked = WorkerReport {
                 attempt_id: attempt.id.clone(),

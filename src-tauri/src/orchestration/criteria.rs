@@ -5,7 +5,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::{TaskCard, TaskKind, Verdict, WorkerOutcome};
+use super::{Stored, Task, TaskCard, TaskKind, Verdict, WorkerOutcome};
 
 /// The longest a line of evidence may be, in characters.
 const EVIDENCE_MAX: usize = 500;
@@ -26,14 +26,38 @@ pub(super) fn id(index: usize) -> String {
     format!("A{}", index + 1)
 }
 
+/// Whether `task`'s own assignee has split it: some task of the run is a
+/// subtask of it, made by an attempt of this task (`Task::split_by`) that ran
+/// as the agent who holds the task now. A split a previous owner made does
+/// not speak for the one who took the task over.
+pub(super) fn split(data: &Stored, task: &Task) -> bool {
+    let Some(owner) = task.assignee.as_ref() else {
+        return false;
+    };
+    data.tasks.values().any(|part| {
+        part.run_id == task.run_id
+            && part.parent_task_id.as_deref() == Some(task.id.as_str())
+            && part
+                .split_by
+                .as_ref()
+                .and_then(|id| data.attempts.get(id))
+                .is_some_and(|by| {
+                    by.task_id == task.id && by.assignee.as_ref().is_some_and(|a| a.id == owner.id)
+                })
+    })
+}
+
 /// Judge a report's `criteria` against the task's card, before anything is
 /// written. What it returns is what the attempt stores, in the card's order.
-/// A task with no acceptance lines takes none and refuses nothing.
+/// A task with no acceptance lines takes none and refuses nothing. A `split`
+/// task (`split`) owes none on completion and may report any as not passing:
+/// its subtasks have not done the work yet. What it does send is checked.
 pub(super) fn judge(
     card: Option<&TaskCard>,
     kind: TaskKind,
     outcome: WorkerOutcome,
     verdict: Option<Verdict>,
+    split: bool,
     reported: Vec<CriterionResult>,
 ) -> Result<Vec<CriterionResult>, String> {
     let total = card.map_or(0, |card| card.acceptance.len());
@@ -65,8 +89,9 @@ pub(super) fn judge(
             answered[index] = Some(CriterionResult { evidence, ..entry });
         }
     }
-    // Only a completed report owes an answer to every line.
-    let missing: Vec<&str> = if outcome == WorkerOutcome::Completed {
+    // Only a completed report of the work itself answers for the lines.
+    let owed = outcome == WorkerOutcome::Completed && !split;
+    let missing: Vec<&str> = if owed {
         ids.iter()
             .zip(&answered)
             .filter(|(_, answer)| answer.is_none())
@@ -104,7 +129,7 @@ pub(super) fn judge(
         .filter(|answer| !answer.passes)
         .map(|answer| answer.id.as_str())
         .collect();
-    if outcome == WorkerOutcome::Completed && !failing.is_empty() {
+    if owed && !failing.is_empty() {
         if !kind.requires_verdict() {
             return Err(format!(
                 "Reported as not passing: {}. A completed work task needs every acceptance criterion to pass: report failed or blocked, or fix it first.",

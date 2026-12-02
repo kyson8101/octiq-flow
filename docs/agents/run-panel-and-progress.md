@@ -677,6 +677,17 @@ accepted or refused, before anything is written:
    and kept.
 6. A coordinator's confirmation of a proposed report: these same rules.
 
+**A task its assignee has split owes no criteria** (`criteria::split`, passed
+to `judge`). Split means some task of the run has this task as
+`parentTaskId` and a `splitBy` attempt of this task that ran as the agent who
+holds it now. On its `completed` report rules 2–4 ask nothing: criteria are
+optional and `passes: false` is accepted, while unknown or repeated ids and bad
+evidence are still refused. The report says "split done", before the subtasks
+have run; the lead judges the parent's criteria from the subtasks' results,
+and the host already makes dependants wait for the subtasks. A task the
+coordinator made under a parent is not a split, and neither is a previous
+owner's split of a task since reassigned.
+
 What is accepted is stored on the attempt (`Attempt::criteria`, absent when
 empty) in the card's order, and both agent reads and the run detail carry it.
 They are reported facts, like the summary and the verdict: nothing else is

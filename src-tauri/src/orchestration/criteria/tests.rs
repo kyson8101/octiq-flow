@@ -1,5 +1,7 @@
 use super::super::tests::{launch_for, run};
-use super::super::{agent_view, Access, Attempt, OrchestrationStore, Run, Task, TaskStatus};
+use super::super::{
+    agent_view, Access, Attempt, OrchestrationStore, Run, Task, TaskAssignee, TaskStatus,
+};
 use super::super::{WorkerLaunch, WorkerReport};
 use super::*;
 
@@ -34,6 +36,7 @@ fn completed(reported: Vec<CriterionResult>) -> Result<Vec<CriterionResult>, Str
         TaskKind::Work,
         WorkerOutcome::Completed,
         None,
+        false,
         reported,
     )
 }
@@ -48,6 +51,7 @@ fn a_task_without_acceptance_lines_takes_no_criteria_and_refuses_nothing() {
                 TaskKind::Work,
                 WorkerOutcome::Completed,
                 None,
+                false,
                 reported,
             );
             assert_eq!(kept, Ok(Vec::new()));
@@ -123,6 +127,7 @@ fn a_verdict_pass_needs_every_criterion_and_a_verdict_fail_takes_any() {
                 kind,
                 WorkerOutcome::Completed,
                 Some(verdict),
+                false,
                 reported,
             )
         };
@@ -144,7 +149,16 @@ fn a_verdict_pass_needs_every_criterion_and_a_verdict_fail_takes_any() {
 fn a_failed_or_blocked_report_may_answer_some_lines_but_is_still_checked() {
     let task_card = card(&["Badges show", "Tests pass"]);
     for outcome in [WorkerOutcome::Failed, WorkerOutcome::Blocked] {
-        let with = |reported| judge(Some(&task_card), TaskKind::Work, outcome, None, reported);
+        let with = |reported| {
+            judge(
+                Some(&task_card),
+                TaskKind::Work,
+                outcome,
+                None,
+                false,
+                reported,
+            )
+        };
         assert_eq!(with(Vec::new()), Ok(Vec::new()));
         assert_eq!(with(vec![unmet("A2")]), Ok(vec![unmet("A2")]));
         assert!(with(vec![unmet("A3")]).unwrap_err().contains("unknown id"));
@@ -302,4 +316,173 @@ fn the_coordinators_confirmation_answers_to_the_same_rules() {
         stored(&store, &run, &attempt).criteria,
         vec![met("A1"), met("A2")]
     );
+}
+
+#[test]
+fn a_split_task_owes_no_line_but_what_it_sends_is_still_checked() {
+    let task_card = card(&["Badges show", "Tests pass"]);
+    for (kind, verdict) in [
+        (TaskKind::Work, None),
+        (TaskKind::Review, Some(Verdict::Pass)),
+    ] {
+        let with = |reported| {
+            judge(
+                Some(&task_card),
+                kind,
+                WorkerOutcome::Completed,
+                verdict,
+                true,
+                reported,
+            )
+        };
+        assert_eq!(with(Vec::new()), Ok(Vec::new()));
+        assert_eq!(with(vec![unmet("A2")]), Ok(vec![unmet("A2")]));
+        assert!(with(vec![unmet("A3")]).unwrap_err().contains("unknown id"));
+        assert!(with(vec![unmet("A1"), unmet("A1")])
+            .unwrap_err()
+            .contains("given more than once"));
+        assert!(with(vec![said("A1", false, " ")])
+            .unwrap_err()
+            .contains("empty evidence"));
+    }
+}
+
+fn agent(id: &str) -> TaskAssignee {
+    TaskAssignee {
+        id: id.into(),
+        name: id.into(),
+    }
+}
+
+/// A carded task held by the manager `agent_ada`.
+fn managed(store: &OrchestrationStore, run: &Run) -> Task {
+    store
+        .create_task_full(
+            "chat:master",
+            run.id.clone(),
+            "Badge every list".into(),
+            "Badge them".into(),
+            Vec::new(),
+            None,
+            None,
+            Some(agent("agent_ada")),
+            None,
+            Some(card(&["Badges show", "Tests pass"])),
+            None,
+            TaskKind::Work,
+        )
+        .unwrap()
+}
+
+/// A task under `parent`: its manager's split when `actor` is that manager's
+/// chat, an ordinary task of the plan when it is the coordinator.
+fn part(store: &OrchestrationStore, run: &Run, actor: &str, parent: &Task) {
+    store
+        .create_task_for(
+            actor,
+            run.id.clone(),
+            "Badge one list".into(),
+            "Badge it".into(),
+            Vec::new(),
+            Some(parent.id.clone()),
+            None,
+            Some(agent("agent_cy")),
+            None,
+        )
+        .unwrap();
+}
+
+fn done(
+    store: &OrchestrationStore,
+    attempt: &Attempt,
+    outcome: WorkerOutcome,
+    criteria: Vec<CriterionResult>,
+) -> Result<Task, String> {
+    store.report_worker(
+        &attempt.worker_chat_key,
+        WorkerReport {
+            attempt_id: attempt.id.clone(),
+            outcome,
+            summary: "Split".into(),
+            files_modified: Vec::new(),
+            verdict: None,
+            criteria,
+        },
+    )
+}
+
+#[test]
+fn a_manager_that_split_its_task_completes_it_without_meeting_the_card() {
+    for reported in [Vec::new(), vec![unmet("A2")]] {
+        let store = OrchestrationStore::default();
+        let run = run(&store);
+        let task = managed(&store, &run);
+        let manager = running(&store, &task, Access::Auto);
+        part(&store, &run, &manager.worker_chat_key, &task);
+        let settled = done(&store, &manager, WorkerOutcome::Completed, reported.clone()).unwrap();
+        assert_eq!(settled.status, TaskStatus::Completed);
+        assert_eq!(stored(&store, &run, &manager).criteria, reported);
+    }
+}
+
+#[test]
+fn only_the_holders_own_split_excuses_the_card() {
+    let store = OrchestrationStore::default();
+    let run = run(&store);
+    let task = managed(&store, &run);
+    let first = running(&store, &task, Access::Auto);
+    // The coordinator's task under the same parent is not a split.
+    part(&store, &run, "chat:master", &task);
+    let refused = |attempt: &Attempt| {
+        done(&store, attempt, WorkerOutcome::Completed, Vec::new()).unwrap_err()
+    };
+    assert!(refused(&first).contains("missing: A1, A2"));
+
+    // Ada splits and stops, and Bo takes the task over: Ada's split does not
+    // answer for Bo, who is doing the work.
+    part(&store, &run, &first.worker_chat_key, &task);
+    done(&store, &first, WorkerOutcome::Blocked, Vec::new()).unwrap();
+    store
+        .reassign_task(
+            "chat:master",
+            &task.id,
+            (None, Some(agent("agent_bo")), None),
+            "Bo takes it over.".into(),
+        )
+        .unwrap();
+    let second = running(&store, &task, Access::Auto);
+    assert!(refused(&second).contains("missing: A1, A2"));
+}
+
+#[test]
+fn a_confirmation_knows_of_an_earlier_attempts_split() {
+    let store = OrchestrationStore::default();
+    let run = run(&store);
+    let task = managed(&store, &run);
+    let first = running(&store, &task, Access::Auto);
+    part(&store, &run, &first.worker_chat_key, &task);
+    done(&store, &first, WorkerOutcome::Blocked, Vec::new()).unwrap();
+    // The same manager again, read-only this time.
+    let second = running(&store, &task, Access::Read);
+    store
+        .observe_worker_event(
+            &second.worker_chat_key,
+            &serde_json::json!({"type": "turn.completed"}),
+        )
+        .unwrap();
+    store
+        .propose_worker_report(&second.worker_chat_key, "The split stands.")
+        .unwrap();
+    let proposal = stored(&store, &run, &second).proposed_report.unwrap();
+    let settled = store
+        .confirm_proposed_report(
+            "chat:master",
+            &second.id,
+            &proposal.id,
+            WorkerOutcome::Completed,
+            None,
+            Vec::new(),
+        )
+        .unwrap();
+    assert_eq!(settled.status, TaskStatus::Completed);
 }
