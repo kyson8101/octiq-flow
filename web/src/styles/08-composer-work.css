@@ -325,6 +325,22 @@
   text-overflow: ellipsis;
 }
 
+/* The draft starts with `!`. A neutral tint, never the accent: nothing is
+   running yet. */
+.composer-command {
+  flex: 0 0 auto;
+  padding: 1px 7px;
+  border-radius: var(--r-sm);
+  background: color-mix(in srgb, var(--fg-0) 7%, transparent);
+  color: var(--fg-1);
+  font-family: var(--mono);
+  font-size: 11px;
+  line-height: 1.6;
+  animation: composer-command-in 150ms ease-out;
+}
+@keyframes composer-command-in { from { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .composer-command { animation: none; } }
+
 /* The chat waits on the person: the agent is parked on a card. Said where
    "thinking…" was, in the decision colour and never the accent, which is a
    turn in flight and is not what this is. */

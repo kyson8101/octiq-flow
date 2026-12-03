@@ -2189,6 +2189,45 @@ fn event_contract_normalizes_different_full_stops() {
     assert!(pi_completed.turn_finished);
 }
 
+/// A `!` message means the same whoever reads it.
+#[test]
+fn every_provider_is_told_that_a_bang_message_is_a_command() {
+    const RULE: &str = "A user message that starts with `!` is a shell command: run it verbatim";
+    let mcp = Some(Path::new("octiq-ask.json"));
+    let claude = |front_desk: bool, mcp: Option<&'static Path>| {
+        provider_for(AgentKind::Claude).build_command(&AgentCommand {
+            mcp_config: mcp,
+            front_desk,
+            ..codex_request(false, &[])
+        })
+    };
+    assert!(claude(false, mcp).contains(RULE));
+    assert!(claude(false, None).contains(RULE));
+
+    // Codex: what the app-server is handed, and the `exec` command line.
+    assert!(codex_developer_instructions(None, None, None, None, true, false).contains(RULE));
+    let exec = codex_exec_command(&codex_request(false, &[]), &CODEX);
+    assert!(exec.contains(RULE), "{exec}");
+
+    let dir = crate::test_dir::TestDir::new("pi-bang");
+    let pi_mcp = dir.join("octiq-ask.json");
+    let pi = |front_desk| {
+        pi_launch(&AgentCommand {
+            mcp_config: Some(&pi_mcp),
+            ..codex_request(front_desk, &[])
+        })
+        .1
+    };
+    assert!(pi(false).contains(RULE));
+    assert!(antigravity_rules(AntigravityRole::Chat(Access::Read)).contains(RULE));
+
+    // A front desk has no shell to run it with.
+    assert!(!claude(true, mcp).contains(RULE));
+    assert!(!codex_exec_command(&codex_request(true, &[]), &CODEX).contains(RULE));
+    assert!(!pi(true).contains(RULE));
+    assert!(!antigravity_rules(AntigravityRole::FrontDesk).contains(RULE));
+}
+
 /// The person's preferences end every provider's system prompt — the
 /// front desk's and a clean chat's too — and nothing changes without them.
 #[test]
@@ -2221,10 +2260,13 @@ fn every_provider_carries_the_persons_preferences() {
     );
     assert!(system.contains("Reply in Malay."), "{desk}");
 
-    // No OctiqFlow MCP at all: the preferences still go in, on their own.
+    // No OctiqFlow MCP at all: the preferences still go in, last.
     let bare = claude(false, None, prefs);
     assert!(
-        bare.contains(&format!("--append-system-prompt {quoted}")),
+        bare.contains(&format!(
+            "--append-system-prompt {}",
+            sh_quote(&with_preferences(BANG_COMMAND_PROMPT, prefs))
+        )),
         "{bare}"
     );
 

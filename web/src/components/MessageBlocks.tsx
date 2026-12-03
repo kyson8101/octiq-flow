@@ -20,6 +20,7 @@ import { turnFold } from "../lib/turnFold";
 import { folderLabel, rowFolders } from "../lib/folderHead";
 import { TerminalRunContext } from "./RunCommand";
 import { clipMessage } from "../lib/clip";
+import { bangCommand } from "../lib/bangCommand";
 import { ConfigPanel, isConfigUsage } from "./ConfigPanel";
 import { RollingText } from "./RollingNumber";
 
@@ -527,15 +528,28 @@ export function Chevron({ open }: { open: boolean }) {
  *  is the answer under it. So a long message shows its head and offers the
  *  rest. Nothing is hidden for good: the button puts the whole thing back, and
  *  a message that already fits is drawn exactly as before, with no button. */
-export function UserText({ text }: { text: string }) {
+export function UserText({ text, opens = false }: {
+  text: string;
+  /** These words are the start of the person's own message, so a `!` there
+   *  makes it a command (`lib/bangCommand`). */
+  opens?: boolean;
+}) {
   const [open, setOpen] = useReadingState<boolean>("open", false);
-  const { head, clipped } = useMemo(() => clipMessage(text), [text]);
+  const command = opens ? bangCommand(text) : null;
+  const words = command ?? text;
+  const { head, clipped } = useMemo(() => clipMessage(words), [words]);
+  const draw = (shown: string) => command === null
+    ? <Prose text={shown} animate={false} />
+    : <div className="user-command" title="Sent as a shell command">
+        <span className="user-command-mark" aria-hidden="true">$</span>
+        <code className="user-command-text">{shown}</code>
+      </div>;
 
-  if (!clipped) return <Prose text={text} animate={false} />;
+  if (!clipped) return draw(words);
 
   return (
     <div className={`clip ${open ? "is-open" : "is-cut"}`}>
-      <Prose text={open ? text : head} animate={false} />
+      {draw(open ? words : head)}
       <button
         className="clip-more"
         type="button"

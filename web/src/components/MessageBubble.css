@@ -8,6 +8,31 @@
   align-items: flex-end;
 }
 
+/* A `!` message, drawn as the command it is. The ink is the bubble's own, so
+   it reads in every appearance mode; a long path wraps rather than scrolling
+   the page. Not a `pre`, which would stretch the bubble to the whole column. */
+.msg-user .msg-body:has(.user-command) { border-radius: var(--r-md); }
+.user-command {
+  display: flex;
+  gap: 9px;
+  min-width: 0;
+  font-family: var(--mono);
+  font-size: 12.5px;
+  line-height: 1.55;
+}
+/* Not selectable: what you drag over is the command alone. */
+.user-command-mark { flex: 0 0 auto; opacity: .55; user-select: none; }
+.user-command-text {
+  min-width: 0;
+  font: inherit;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.clip.is-cut .user-command-text {
+  -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 24px), transparent);
+  mask-image: linear-gradient(to bottom, #000 calc(100% - 24px), transparent);
+}
+
 /* The line under your own message: what became of it, then what you can do
    about it. One quiet line in grey: nothing here is a turn in flight, and
    nothing asks. No container on it: it is as wide as its words, and an

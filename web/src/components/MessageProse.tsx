@@ -14,7 +14,7 @@ import { rehypeWordFade } from "../lib/wordfade";
 import { ContextReport } from "./ContextReport";
 import { parseContextReport } from "../lib/contextReport";
 import { RunCommand } from "./RunCommand";
-import { fencedCodeClosed, isShellFence, shellCommand } from "../lib/shellRun";
+import { fencedCodeClosed, runnableCommand } from "../lib/shellRun";
 import { copyText } from "../lib/clipboard";
 import { CopyBit, CopyIcon } from "./CopyBit";
 import { ProseLink } from "./ProseLink";
@@ -59,8 +59,8 @@ function CodeBlock({ children, node }: {
       <div className="code-head">
         <span className="code-lang">{lang || "text"}</span>
         <div className="code-actions">
-          {closed && isShellFence(lang) && typeof child?.props?.children === "string" &&
-            <RunCommand command={shellCommand(lang, child.props.children)} />}
+          {closed && typeof child?.props?.children === "string" &&
+            <RunCommand command={runnableCommand(child.props.className ?? "", child.props.children)} />}
           <button
             className="code-copy"
             type="button"

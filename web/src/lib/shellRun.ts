@@ -1,6 +1,15 @@
-/** Only explicitly labelled shell fences can start a terminal. */
+/** The fences labelled as shell. A `text` or unlabelled one is judged by its
+ *  lines instead (`looksLikeShell`); any other label never runs. */
 export function isShellFence(language: string): boolean {
   return ["bash", "sh", "zsh", "shell", "console"].includes(language);
+}
+
+/** What a closed fence's Run would send, or `""` for no Run. `className` is the
+ *  code element's own: a label this app cannot read is still a label. */
+export function runnableCommand(className: string, text: string): string {
+  const label = /(?:^|\s)language-(\S*)/.exec(className)?.[1] ?? "";
+  if (isShellFence(label)) return shellCommand(label, text);
+  return (label === "" || label === "text") && looksLikeShell(text) ? shellCommand(label, text) : "";
 }
 
 /** Check the parser's own source range, not the whole Markdown block. The
@@ -43,6 +52,63 @@ function continuation(command: string): boolean | null {
     }
   }
   return !!quote || escaped;
+}
+
+const COMMAND_WORDS = new Set((
+  "apt apt-get awk brew bun cargo cat cd chmod chown claude code codex cp curl cut " +
+  "deno df diff docker docker-compose dotnet du echo export find gh git go gradle " +
+  "grep gunzip gzip head helm java kill kubectl launchctl ln ls make mkdir mv mvn " +
+  "node npm npx open pip pip3 pkill pnpm printf ps pwd python python3 rg rm rmdir rsync " +
+  "rustc rustup scp sed sleep sort source ssh sudo systemctl tail tar tee terraform " +
+  "touch unzip uv wc wget which xargs yarn zip"
+).split(" "));
+
+/** `VAR=value ` in front of a command. */
+const ASSIGNMENTS = /^(?:[A-Za-z_]\w*=(?:"(?:\\.|[^"\\])*"|'[^']*'|[^\s"']*)\s+)+/;
+
+/** Words a sentence has and a command, outside its quotes, almost never does:
+ *  "make sure the server is up" starts with a command word too. */
+const PROSE_WORDS = /(?:^|\s)(?:the|an|and|or|of|is|are|was|be|to|it|we|you|your|our|my|this|that|then|with|from|how|why|what|can|should|will|please|sure)(?=\s|$)/i;
+
+/** One logical command that reads as a command, not as a sentence, a line of a
+ *  tool's output or a line of code that happens to start with a command word. */
+function readsAsCommand(command: string): boolean {
+  const line = command.trim().replace(ASSIGNMENTS, "");
+  const word = line.split(/\s/, 1)[0];
+  if (!COMMAND_WORDS.has(word) && !/^\.\.?\/\S/.test(word)) return false;
+  // A listing of files (`./src/app.ts`) is output, not a script to start.
+  if (line === word && /^\.\.?\/.*\.(?!(?:sh|command|py|ps1|cmd|bat|exe)$)\w+$/.test(word)) return false;
+  // `export default App` is JavaScript.
+  if (word === "export" && !/^export(?:\s+-\w+)*(?:\s+[A-Za-z_]\w*(?:=.*)?)?$/s.test(line)) return false;
+  // `git version 2.39.5`, `cargo 1.80.0`, `npm ERR! code ENOENT`.
+  if (/^\S+\s+(?:version\s+)?v?\d+\.\d+\.\d+(?![.\d])/.test(line)) return false;
+  if (/^npm\s+(?:ERR!|WARN\b|warn\b|error\b|notice\b)/.test(line)) return false;
+  const bare = line.replace(/"(?:\\.|[^"\\])*"|'[^']*'/g, '""').replace(/(^|\s)#.*/g, "$1").trimEnd();
+  return !PROSE_WORDS.test(bare)
+    // A sentence's end, an assignment with spaces, a call, or code left open.
+    && !/[A-Za-z]{2}[.?!:]$/.test(bare)
+    && !/\s=\s/.test(bare)
+    && !/\w\(/.test(bare)
+    && !/(?:^|[^\\])[;{(]$/.test(bare);
+}
+
+/** For a fence nobody labelled as shell (`text`, or no label): true only when
+ *  every command in it is plainly one. One line of anything else, a heredoc, a
+ *  substitution or something left open declines the whole block. */
+export function looksLikeShell(text: string): boolean {
+  let current = "";
+  let last = "";
+  for (const line of text.replace(/\r\n/g, "\n").split("\n")) {
+    if (!current && /^\s*(?:#|$)/.test(line)) continue;
+    current = current ? `${current}\n${line}` : line;
+    const open = continuation(current);
+    if (open === null) return false;
+    if (open) continue;
+    if (!readsAsCommand(current)) return false;
+    last = current;
+    current = "";
+  }
+  return !current && !!last && !/(?:&&|\|)\s*$/.test(last);
 }
 
 /** console is a transcript, not an unlabelled script: require a recognizable

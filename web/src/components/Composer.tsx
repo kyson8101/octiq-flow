@@ -50,6 +50,7 @@ import { ROW_FITS, rowFit, type RowFit } from "../lib/composerFit";
 import { WAIT_WORDS, type ChatHold } from "../lib/chatWait";
 import { type TurnWaits } from "../lib/turnClock";
 import { commandToken, replaceCommandToken, withCommandTrigger } from "../lib/commandMenu";
+import { opensCommand } from "../lib/bangCommand";
 import { AGENT_NAME, effortSteps, providerFor, type AccessLevel, type AgentCommand, type Effort, type ModelChoice, type Provider } from "../lib/agentProviders";
 
 // Kept as exports while the components that use the picker migrate. Their
@@ -971,6 +972,14 @@ export function Composer({
         })()}
         </BackgroundNote>
         </span>
+
+        {/* What a leading `!` will do, said while it can still be taken back.
+            On this row, which already stands this tall, so nothing moves. */}
+        {opensCommand(text) && (
+          <span className="composer-command" title="A message that starts with ! is run as a shell command">
+            <span aria-hidden="true">$</span> command
+          </span>
+        )}
 
         {/* Software keyboards have no Up/Down history keys. On touch screens
             their equivalent sits at the right of this eyebrow: close to the

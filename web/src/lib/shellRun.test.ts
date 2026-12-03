@@ -1,5 +1,57 @@
 import { describe, expect, it } from "vitest";
-import { isShellFence, shellCommand } from "./shellRun";
+import { isShellFence, looksLikeShell, runnableCommand, shellCommand } from "./shellRun";
+
+const REPRO = [
+  "cd /Users/me/projects/app",
+  "git push origin development",
+  "git checkout main && git pull origin main",
+  "git merge development",
+  "git push origin main",
+  "git checkout development",
+].join("\n");
+
+describe("a fence not labelled as shell", () => {
+  it("runs a plain script whole, as it was written", () => {
+    for (const label of ["", "language-text"])
+      expect(runnableCommand(label, `${REPRO}\n`)).toBe(REPRO);
+    expect(runnableCommand("language-text", "pwd\r\nls\r\n")).toBe("pwd\nls");
+  });
+  it("keeps comments, assignments and continued lines inside a script", () => {
+    for (const text of [
+      "# publish\nVAR=1 git push\n\n./scripts/check.sh --all",
+      "git log \\\n  --oneline",
+      "git commit -m 'fix the thing\n\nand why it is needed'",
+      "git commit -m \"this is the fix\" # to be pushed",
+    ]) expect(looksLikeShell(text)).toBe(true);
+  });
+  it("declines a block when any part of it is not plainly a command", () => {
+    for (const text of [
+      `${REPRO}\nThen wait for CI.`,
+      "make sure the server is running",
+      "find out why it fails.",
+      "open settings and save",
+      "./src/app.ts\n./src/main.ts",
+      "export default App",
+      "go handle(conn)",
+      "$ git status\nOn branch main",
+      "git version 2.39.5",
+      "npm ERR! code ENOENT",
+      '{\n  "name": "app"\n}',
+      "node = Node()",
+      "cat <<'EOF'\nrm -rf /\nEOF",
+      "echo $(date)",
+      "echo 'unfinished",
+      "git fetch &&",
+      "git push \\",
+      "# nothing to run",
+      "\n\n",
+    ]) expect(looksLikeShell(text), text).toBe(false);
+  });
+  it("is not offered under any other label", () => {
+    for (const label of ["language-json", "language-javascript", "language-c++", "language-powershell"])
+      expect(runnableCommand(label, "git status")).toBe("");
+  });
+});
 
 describe("shell code blocks", () => {
   it("offers Run only for the five explicit shell languages", () => {
