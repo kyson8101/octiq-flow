@@ -1585,7 +1585,9 @@ fn a_checkout_the_ledger_records_elsewhere_is_listed_not_proposed() {
         crate::paths::canonicalize(&moved).unwrap()
     );
     assert!(
-        listed.reason.contains(attempt.cwd.trim_end_matches('/')),
+        listed
+            .reason
+            .contains(attempt.cwd.trim_end_matches(std::path::is_separator)),
         "{}",
         listed.reason
     );
