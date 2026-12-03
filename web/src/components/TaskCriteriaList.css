@@ -1,0 +1,20 @@
+/* A started task's acceptance criteria with each reported result. A pass is
+   calm, a fail is the danger colour on its mark only, and the words keep the
+   card's own ink. */
+.task-criteria { margin: 0; padding: 0; list-style: none; display: grid; gap: 4px; }
+.task-criteria li { display: grid; grid-template-columns: 11px minmax(0, 1fr); column-gap: 7px; color: var(--fg-1); line-height: 1.45; overflow-wrap: anywhere; }
+.task-criteria-mark { display: grid; place-items: center; width: 11px; height: 11px; margin-top: .2em; color: color-mix(in oklab, var(--ok) 80%, var(--fg-1)); }
+.task-criteria li[data-state="failed"] > .task-criteria-mark { color: var(--danger); }
+.task-criteria li[data-state="unreported"] > .task-criteria-mark { box-sizing: border-box; width: 9px; height: 9px; margin: .35em 1px 0; border: 1px solid var(--fg-3); border-radius: 3px; }
+.task-criteria-evidence { grid-column: 2; min-width: 0; }
+.task-criteria-evidence > summary { width: fit-content; color: var(--fg-3); font-size: 10.5px; cursor: pointer; transition: color 150ms ease-out; }
+.task-criteria-evidence > summary:hover { color: var(--fg-1); }
+.task-criteria-evidence > p { margin: 4px 0 2px; color: var(--fg-2); font-size: 11.5px; line-height: 1.5; white-space: pre-wrap; }
+.task-criteria-evidence[open] > p { animation: enter-fade var(--enter-duration) var(--enter-ease); }
+@media (max-width: 859.98px), (pointer: coarse) {
+  .task-criteria-evidence > summary { padding-block: 8px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .task-criteria-evidence > summary { transition: none; }
+  .task-criteria-evidence[open] > p { animation: none; }
+}

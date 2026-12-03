@@ -523,6 +523,11 @@ export type OrchestrationAttempt = {
   branch: string;
   isWorktree: boolean;
   summary?: string;
+  /** What the worker reported of each acceptance criterion of the task's
+   *  card. `id` is "A" and the criterion's 1-based place in
+   *  `task.card.acceptance`. Absent when nothing was reported. Read through
+   *  `lib/taskCriteria`. */
+  criteria?: AttemptCriterion[];
   filesModified: string[];
   finishedAt?: number;
   archivedAt?: number | null;
@@ -554,7 +559,9 @@ export type OrchestrationAttempt = {
   updatedAt: number;
 };
 
-/** `agent_usage::TokenUsage`: `input` and `output` are the whole of each, and
+export type AttemptCriterion = { id: string; passes: boolean; evidence: string };
+
+/** `agent_usage::TokenUsage`:`input` and `output` are the whole of each, and
  *  the other three are parts already inside them. */
 export type AttemptUsage = { input: number; cachedInput?: number; cacheWrite?: number; output: number; reasoning?: number };
 
