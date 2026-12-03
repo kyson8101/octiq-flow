@@ -78,9 +78,13 @@ impl HostPreview {
         }
     }
 
-    /// The turn ended. A clean one writes its closing words; any other keeps
-    /// the previous preview, so what this turn had submitted is withdrawn.
+    /// The turn ended. However it ended, that is the chat's latest activity.
+    /// A clean one also writes its closing words; any other keeps the
+    /// previous preview, so what this turn had submitted is withdrawn.
     pub(crate) fn turn_ended(&mut self, session_key: &str, key: &str, closing: Option<&str>) {
+        if let Some(id) = own_row(session_key, key) {
+            announce_turn_ends(crate::chat_index::record_turn_end(id, ended_now()));
+        }
         let Some(id) = Self::chat_id(session_key, key) else {
             return;
         };
@@ -95,6 +99,61 @@ impl HostPreview {
             }
             None => PreviewBatch::global().withdraw(id),
         }
+    }
+}
+
+/// The index row a turn of `key` is activity of: the chat's own voice, a
+/// worker's included (a row it does not have is nothing to move).
+fn own_row<'a>(session_key: &str, key: &'a str) -> Option<&'a str> {
+    key.strip_prefix("chat:").filter(|_| session_key == key)
+}
+
+fn ended_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_millis() as i64)
+}
+
+/// The turn of `key` ended with its process, with no full stop read: a crash,
+/// a kill, a Stop. The same activity as a full stop. The preview stays as it
+/// was. Written on a thread of its own: nothing about the exit waits on it.
+pub(super) fn turn_ended_with_its_process(session_key: &str, key: &str) {
+    let Some(id) = own_row(session_key, key) else {
+        return;
+    };
+    let (id, at) = (id.to_owned(), ended_now());
+    std::thread::spawn(move || announce_turn_ends(crate::chat_index::record_turn_end(&id, at)));
+}
+
+/// Tell every page which rows a turn's end moved, or say once per run of
+/// failures that the write is owed (`settle_turn_ends`).
+fn announce_turn_ends(written: Result<Vec<String>, String>) {
+    static FAILING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    match written {
+        Ok(moved) => {
+            FAILING.store(false, std::sync::atomic::Ordering::Relaxed);
+            for id in moved {
+                announce_index_change(&id, false);
+            }
+        }
+        Err(error) => {
+            if !FAILING.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                crate::unsaved::say("when a chat was last active", error);
+            }
+        }
+    }
+}
+
+/// `dispatch::settle_owed`'s door for turn ends a failed write left behind.
+/// Err while any is still owed.
+pub(crate) fn settle_turn_ends() -> Result<(), ()> {
+    if crate::chat_index::turn_ends_owed() {
+        announce_turn_ends(crate::chat_index::write_turn_ends());
+    }
+    if crate::chat_index::turn_ends_owed() {
+        Err(())
+    } else {
+        Ok(())
     }
 }
 

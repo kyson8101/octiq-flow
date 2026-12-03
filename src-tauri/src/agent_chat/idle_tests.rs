@@ -435,6 +435,175 @@ fn a_turn_that_did_not_end_cleanly_leaves_the_previous_preview() {
         .any(|(id, _, _)| id == "orch-abc"));
 }
 
+/// The loss: only the open tab knew a turn had ended in a chat it did not
+/// show, so the next read of the index (opening the chat is one) put its row
+/// back down the list.
+#[test]
+fn opening_a_chat_whose_turn_ended_off_screen_does_not_move_it_down_the_list() {
+    let answered = "turn-end-order-answered-test";
+    let newer = "turn-end-order-newer-test";
+    let saved = |id: &str, at: i64| {
+        crate::chat_index::upsert(
+            serde_json::from_value(
+                json!({"id": id, "projectId": "p", "title": "t", "createdAt": at, "updatedAt": at}),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+    };
+    for (id, at) in [(answered, 1_000), (newer, 2_000)] {
+        let _ = crate::chat_index::remove(id);
+        saved(id, at);
+    }
+    let row = || {
+        crate::chat_index::list()
+            .into_iter()
+            .find(|chat| chat.id == answered)
+            .unwrap()
+    };
+    let order = || -> Vec<String> {
+        crate::chat_index::list()
+            .into_iter()
+            .map(|chat| chat.id)
+            .filter(|id| id == answered || id == newer)
+            .collect()
+    };
+    // Ticked off by its own agent before the turn that did so had ended.
+    crate::chat_index::complete(answered, 1_500, crate::chat_index::starts(answered)).unwrap();
+    let key = format!("chat:{answered}");
+    HostPreview::default().turn_ended(&key, &key, None);
+    let ended = row().updated_at;
+    assert_eq!(order(), [answered, newer]);
+    assert!(row().is_done(), "the tick covers the turn that earned it");
+    // Opening it, then a save from a tab that never heard of the turn.
+    crate::chat_index::mark_read(answered, ended).unwrap();
+    saved(answered, 1_000);
+    assert_eq!(row().updated_at, ended);
+    assert_eq!(order(), [answered, newer]);
+    for id in [answered, newer] {
+        let _ = crate::chat_index::remove(id);
+    }
+}
+
+/// A listed chat last active long ago, with a session started by the real
+/// `start_session` over a shell stand-in: it reads stdin up to the prompt,
+/// then runs `after`.
+fn working_on_a_stand_in(id: &str, after: &str) -> (Arc<ChatManager>, String) {
+    let _ = crate::chat_index::remove(id);
+    crate::chat_index::upsert(
+        serde_json::from_value(
+            json!({"id": id, "projectId": "p", "title": "t", "createdAt": 1_000, "updatedAt": 1_000}),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let manager = Arc::new(ChatManager::default());
+    let key = format!("chat:{id}");
+    launch_seam::set(format!(
+        r#"sh -c 'while read -r l; do case "$l" in *turnendmarker*) break;; esac; done; {after}'"#
+    ));
+    start_session(
+        manager.clone(),
+        Voice::host(key.clone()),
+        String::new(),
+        ChatAgent::Claude,
+        None,
+        None,
+        Some("turnendmarker".into()),
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        Some(format!("user-{id}")),
+        true,
+        None,
+    )
+    .unwrap();
+    (manager, key)
+}
+
+fn last_active(id: &str) -> i64 {
+    crate::chat_index::list()
+        .into_iter()
+        .find(|chat| chat.id == id)
+        .unwrap()
+        .updated_at
+}
+
+fn until(what: &str, done: impl Fn() -> bool) {
+    let started = Instant::now();
+    while !done() {
+        assert!(started.elapsed() < Duration::from_secs(30), "no {what}");
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn session_of(manager: &ChatManager, key: &str) -> Arc<Mutex<ChatSession>> {
+    manager.sessions.lock().unwrap()[key].clone()
+}
+
+/// The losses: the reader no longer records the full stop it reads, or a
+/// process reaped between turns counts as activity.
+#[test]
+fn a_full_stop_moves_the_row_and_reaping_the_idle_process_does_not() {
+    let id = "turn-end-reader-test";
+    // No closing words: a preview written here would hold the shared batch's
+    // writer for `MIN_GAP` under the preview tests running beside this one.
+    let (manager, key) = working_on_a_stand_in(
+        id,
+        r#"echo "{\"type\":\"result\",\"subtype\":\"success\"}"; cat >/dev/null"#,
+    );
+    until("recorded full stop", || last_active(id) > 1_000);
+    assert!(manager.has_process(&key), "the reader's, not the reaper's");
+    let session = session_of(&manager, &key);
+    until("idle session", || {
+        session.lock().unwrap().still_for().is_some()
+    });
+    let ended = last_active(id);
+    thread::sleep(Duration::from_millis(20));
+    assert!(end_process_when(&manager, &key, Some(Duration::ZERO)).unwrap());
+    // The reader and the reaper have both let go of the session.
+    until("reaped process", || Arc::strong_count(&session) == 1);
+    thread::sleep(Duration::from_millis(300));
+    assert_eq!(last_active(id), ended);
+    let _ = crate::chat_index::remove(id);
+}
+
+/// The loss: a turn that never reaches a full stop leaves its chat read and
+/// where it was.
+#[test]
+fn a_turn_that_ends_with_its_process_moves_the_row() {
+    // It dies by itself.
+    let id = "turn-end-exit-test";
+    let (_manager, _key) = working_on_a_stand_in(id, "exit 3");
+    until("record of the exit", || last_active(id) > 1_000);
+    let _ = crate::chat_index::remove(id);
+
+    // It is killed, and another process has the chat before it is reaped.
+    let id = "turn-end-killed-test";
+    let (manager, key) = working_on_a_stand_in(id, "cat >/dev/null");
+    assert_eq!(last_active(id), 1_000);
+    assert_eq!(chat_restart_impl(&manager, key.clone()).unwrap(), 1);
+    manager
+        .sessions
+        .lock()
+        .unwrap()
+        .insert(key.clone(), still_session(false, Duration::ZERO));
+    until("record of the kill", || last_active(id) > 1_000);
+    end_process(&manager, &key).unwrap();
+    let _ = crate::chat_index::remove(id);
+
+    // It is stopped, and goes without sending the cut-off turn's full stop.
+    let id = "turn-end-stopped-test";
+    let (manager, key) = working_on_a_stand_in(id, "read -r l; exit 0");
+    assert_eq!(last_active(id), 1_000);
+    chat_interrupt_impl(&manager, key).unwrap();
+    until("record of the stop", || last_active(id) > 1_000);
+    let _ = crate::chat_index::remove(id);
+}
+
 #[test]
 fn a_clear_wins_over_text_already_taken_out_of_the_queue() {
     // The reviewer's probe: the writer has drained its text and is about

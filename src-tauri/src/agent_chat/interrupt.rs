@@ -19,6 +19,7 @@ pub(super) fn interrupt_persistent_turn(
     session.auto_plan_attribution = AutoPlanAttribution::Unattributed;
     if session.codex.is_some() {
         write_codex_interrupt_locked(session)?;
+        session.stop_unanswered |= session.busy;
         session.turn_ended();
         return Ok(());
     }
@@ -35,6 +36,7 @@ pub(super) fn interrupt_persistent_turn(
     // clock starts here rather than at whatever `result` the agent may or may
     // not send after being cut off. A session that stopped and was never
     // spoken to again is exactly what the sweeper is for.
+    session.stop_unanswered |= session.busy;
     session.turn_ended();
     Ok(())
 }

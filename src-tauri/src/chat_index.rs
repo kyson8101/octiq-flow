@@ -117,13 +117,13 @@ pub struct ChatMeta {
     /// (`agent_chat::chat_complete_impl`), and holds until the chat is
     /// started again.
     ///
-    /// `updated_at` is the PAGE's clock: every open tab stamps it when it
-    /// sees a turn end and saves the row, a moment after the host ticked the
-    /// chat for that same turn. Left to `is_done` alone, the turn that earned
-    /// the tick would retire it. While this is set a save moves `done_at` up
-    /// with the activity it carries instead (`upsert`), and the next start of
-    /// the chat takes tick and hold away together (`reopen`). A tick made by
-    /// hand is never held.
+    /// `updated_at` is raised for a turn's end by the host (`record_turn_end`)
+    /// and by a tab showing the chat, either a moment after the host ticked
+    /// the chat for that same turn. Left to `is_done` alone, the turn that
+    /// earned the tick would retire it. While this is set both writes move
+    /// `done_at` up with the activity they carry, and the next start of the
+    /// chat takes tick and hold away together (`reopen`). A tick made by hand
+    /// is never held.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub done_held: bool,
     /// Soft-deleted chats stay in the index, but not in the active list. The
@@ -517,7 +517,8 @@ pub fn upsert(mut meta: ChatMeta) -> Result<(), String> {
             // are not ordered against each other. Take the later of the two
             // rather than letting whichever lands last win outright, the same
             // rule `mark_read` itself applies.
-            let read_at = match (existing.read_at, meta.read_at) {
+            let sent_read = meta.read_at.map(|at| not_ahead(at, existing.updated_at));
+            let read_at = match (existing.read_at, sent_read) {
                 (Some(a), Some(b)) => Some(a.max(b)),
                 (a, b) => a.or(b),
             };
@@ -528,6 +529,12 @@ pub fn upsert(mut meta: ChatMeta) -> Result<(), String> {
             // the activity this save carries retires the tick by itself,
             // through `is_done`.
             let done_held = existing.done_held;
+            // Activity never goes back. A save can be older than what the
+            // host has recorded since (`record_turn_end`), from a tab that has
+            // not heard of it, and a rename or a pin there must not put the
+            // chat further down the list.
+            meta.updated_at =
+                not_ahead(meta.updated_at, existing.updated_at).max(existing.updated_at);
             // A completion's tick outlasts the page's own record of the turn
             // that earned it (see `done_held`).
             let done_at = match existing.done_at {
@@ -591,6 +598,10 @@ pub fn upsert(mut meta: ChatMeta) -> Result<(), String> {
             meta.agent_title = false;
             meta.done_at = None;
             meta.done_held = false;
+            let now = now_ms();
+            meta.created_at = meta.created_at.min(now);
+            meta.updated_at = meta.updated_at.min(now);
+            meta.read_at = meta.read_at.map(|at| at.min(now));
             meta.latest_response_version = 0;
             meta.launch = meta.launch.take().and_then(LaunchPlan::checked);
             index.chats.push(meta);
@@ -848,6 +859,7 @@ pub fn mark_read(id: &str, at: i64) -> Result<(), String> {
     let Some(existing) = index.chats.iter_mut().find(|c| c.id == id) else {
         return Ok(());
     };
+    let at = not_ahead(at, existing.updated_at);
     let next = existing.read_at.map_or(at, |prev| prev.max(at));
     if existing.read_at == Some(next) {
         return Ok(());
@@ -856,14 +868,87 @@ pub fn mark_read(id: &str, at: i64) -> Result<(), String> {
     write(&index)
 }
 
+/// Turn ends the host has seen that the index does not carry yet: chat id and
+/// when. Empty unless a write is under way or has failed.
+static TURN_ENDS: Mutex<BTreeMap<String, i64>> = Mutex::new(BTreeMap::new());
+
+/// A chat's turn reached its full stop at `at`. That is activity
+/// (`updated_at`, what the list is sorted by), and the host records it: a page
+/// writes back only the chat it has on screen, so a turn that ended anywhere
+/// else was known to open tabs alone, and the next read of this index (opening
+/// the chat is one) put its row back down.
+///
+/// Answers every chat whose row moved. A failed write stays owed
+/// (`write_turn_ends`).
+pub fn record_turn_end(id: &str, at: i64) -> Result<Vec<String>, String> {
+    {
+        let mut owed = TURN_ENDS.lock().unwrap_or_else(|e| e.into_inner());
+        let held = owed.entry(id.to_string()).or_insert(at);
+        *held = (*held).max(at);
+    }
+    write_turn_ends()
+}
+
+/// Whether a turn end is still to be written.
+pub fn turn_ends_owed() -> bool {
+    !TURN_ENDS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .is_empty()
+}
+
+/// Write every turn end still owed, in one pass. A chat the index does not
+/// list, or has trashed, has no row to move and is dropped.
+pub fn write_turn_ends() -> Result<Vec<String>, String> {
+    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let owed = TURN_ENDS.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    if owed.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut index = read_checked().map_err(|_| {
+        crate::profile::available()
+            .err()
+            .unwrap_or_else(|| "the chat index could not be read".to_string())
+    })?;
+    let mut moved = Vec::new();
+    for (id, at) in &owed {
+        let Some(chat) = index
+            .chats
+            .iter_mut()
+            .find(|chat| chat.id == *id && chat.deleted_at.is_none())
+        else {
+            continue;
+        };
+        if *at <= chat.updated_at {
+            continue;
+        }
+        chat.updated_at = *at;
+        // A completion's tick covers the turn that earned it, whichever of
+        // the two is written first (see `done_held`).
+        if chat.done_held {
+            chat.done_at = chat.done_at.map(|done| done.max(*at));
+        }
+        moved.push(id.clone());
+    }
+    if !moved.is_empty() {
+        write(&index)?;
+    }
+    // A later turn that ended meanwhile is still owed.
+    TURN_ENDS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .retain(|id, at| owed.get(id) != Some(at));
+    Ok(moved)
+}
+
 /// Tick a chat off, or take the tick back. The one writer of `done_at`, for
 /// the same reason `mark_read` is the one writer of `read_at`: the full save
 /// carries a whole row that may have been assembled before this was decided,
 /// and a pin or a rename must not be able to answer a question nobody asked it.
 ///
-/// `at` is when the person ticked it — the caller's clock, not this one's, so
-/// the tick is stamped at the moment it was made rather than the moment it
-/// arrived. `None` clears it. A chat the index does not know about is not an
+/// `at` is when the person ticked it — the caller's clock, so the tick is
+/// stamped at the moment it was made rather than the moment it arrived, but
+/// never ahead of this one (`not_ahead`). `None` clears it. A chat the index does not know about is not an
 /// error: as with `mark_read`, the mark simply has nothing to attach to.
 pub fn set_done(id: &str, at: Option<i64>) -> Result<(), String> {
     crate::lead_threads::require_disposable(id)?;
@@ -875,6 +960,7 @@ pub fn set_done(id: &str, at: Option<i64>) -> Result<(), String> {
     let Some(existing) = index.chats.iter_mut().find(|c| c.id == id) else {
         return Ok(());
     };
+    let at = at.map(|at| not_ahead(at, existing.updated_at));
     if existing.done_at == at && !existing.done_held {
         return Ok(());
     }
@@ -1089,6 +1175,14 @@ fn purge_expired_at(now: i64) -> Result<Vec<String>, String> {
 
 fn has_expired(deleted_at: i64, now: i64) -> bool {
     now.saturating_sub(deleted_at) >= DELETED_CHAT_TTL_MS
+}
+
+/// A time a page sends, held to what can have happened: no later than this
+/// machine's clock, or the activity the row already carries. A browser whose
+/// clock runs ahead would otherwise date activity, and read or tick it, before
+/// it happens, and the next turn the host ends would sit under those marks.
+fn not_ahead(at: i64, recorded: i64) -> i64 {
+    at.min(now_ms().max(recorded))
 }
 
 fn now_ms() -> i64 {
@@ -1990,6 +2084,65 @@ pub(crate) mod tests {
         })
         .unwrap();
         assert_eq!(read_at(), Some(900), "a newer one is taken");
+    }
+
+    #[test]
+    fn a_browser_running_ahead_cannot_hide_a_turn_that_ends_later() {
+        let _own = alone("ahead-clock");
+        let ahead = now_ms() + 3_600_000;
+        // A chat first saved, and one saved again, by that browser.
+        for (id, earlier) in [("ahead-new", None), ("ahead-held", Some(100))] {
+            if let Some(at) = earlier {
+                upsert(meta(id, at)).unwrap();
+            }
+            upsert(ChatMeta {
+                created_at: ahead,
+                read_at: Some(ahead),
+                ..meta(id, ahead)
+            })
+            .unwrap();
+            mark_read(id, ahead).unwrap();
+            set_done(id, Some(ahead)).unwrap();
+            let row = || list().into_iter().find(|c| c.id == id).unwrap();
+            let seen = row();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            record_turn_end(id, now_ms()).unwrap();
+            let after = row();
+            assert!(
+                after.updated_at > seen.updated_at,
+                "{id}: the turn moved it"
+            );
+            assert!(after.updated_at > after.read_at.unwrap(), "{id}: unread");
+            assert!(
+                after.updated_at > after.done_at.unwrap(),
+                "{id}: tick retired"
+            );
+            assert!(after.updated_at > after.created_at, "{id}: began before it");
+        }
+    }
+
+    #[test]
+    fn activity_already_recorded_ahead_of_the_clock_can_still_be_read_and_ticked() {
+        let _own = alone("ahead-recorded");
+        let id = "ahead-recorded";
+        let ahead = now_ms() + 3_600_000;
+        // Written before saves were held to this clock.
+        upsert(meta(id, 100)).unwrap();
+        {
+            let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            let mut index = read_checked().unwrap();
+            index
+                .chats
+                .iter_mut()
+                .find(|c| c.id == id)
+                .unwrap()
+                .updated_at = ahead;
+            write(&index).unwrap();
+        }
+        mark_read(id, ahead).unwrap();
+        set_done(id, Some(ahead)).unwrap();
+        let row = list().into_iter().find(|c| c.id == id).unwrap();
+        assert_eq!((row.read_at, row.done_at), (Some(ahead), Some(ahead)));
     }
 
     #[test]

@@ -76,7 +76,7 @@ import {
 } from "./lib/chatIndex";
 import { chatIndexFeed, type IndexReading } from "./lib/chatIndexFeed";
 import { isChatDone } from "./lib/chatFilter";
-import { isUnread } from "./lib/unread";
+import { isUnread, readStamp } from "./lib/unread";
 import { recall, remember } from "./lib/remember";
 import { forgetChatPlace } from "./lib/chatPlace";
 import { chatReadingStates } from "./lib/chatReadingState";
@@ -2389,9 +2389,9 @@ export default function App() {
     if (switchChat) switchTo(switchChat, null, next);
   }, [switchChat, switchTo]);
   // The chat on screen counts as read, and stays that way for as long as it
-  // is the one on screen — this covers both opening it (its own `updatedAt`
-  // is already older than `now`) and it picking up NEW activity while being
-  // watched (an agent finishing a turn, a second device's send landing).
+  // is the one on screen — this covers both opening it and it picking up NEW
+  // activity while being watched (an agent finishing a turn, a second
+  // device's send landing). Either way the mark reaches the activity shown.
   //
   // The second half matters most: without it, a chat you watched finish would
   // flash unread the moment you switched away, because `readAt` was only ever
@@ -2403,8 +2403,8 @@ export default function App() {
   //
   // "On screen" is literal: with a task beside it and no room for both, the
   // pane that is not showing is not read.
-  const markRead = useCallback((id: string) => {
-    const at = Date.now();
+  const markRead = useCallback(({ id, updatedAt }: Pick<Conversation, "id" | "updatedAt">) => {
+    const at = readStamp(updatedAt);
     markChatRead(id, at);
     setConversations((prev) => {
       const list = prev.map((conv) => (conv.id === id ? { ...conv, readAt: at } : conv));
@@ -2414,12 +2414,12 @@ export default function App() {
   }, []);
   useEffect(() => {
     if (!mainShown || !openRecord || !isUnread(openRecord, null)) return;
-    markRead(openRecord.id);
+    markRead(openRecord);
   }, [openRecord?.id, openRecord?.updatedAt, openRecord?.readAt, mainShown, markRead]);
   // The task beside the main chat, on the same terms.
   useEffect(() => {
     if (!besideShown || !besideConversation || !isUnread(besideConversation, null)) return;
-    markRead(besideConversation.id);
+    markRead(besideConversation);
   }, [besideShown, besideConversation?.id, besideConversation?.updatedAt, besideConversation?.readAt, markRead]);
 
   // The chat area's width, measured rather than inferred from the window: the
@@ -2694,8 +2694,14 @@ export default function App() {
         announce("done", id, lastSaid(s.messages));
         const held = conversationsRef.current.find((conversation) => conversation.id === id);
         if (!held) continue;
+        // A turn that ended in a chat no pane shows is the host's to record:
+        // it keeps that row's activity and preview and announces them with
+        // chat-index-changed. A time only this tab held would put the row up
+        // here, and the next read of the index (opening the chat is one)
+        // would put it back down.
+        if (!screenChats.current.has(id) || !catchUp.current.holds(keyFor(id))) continue;
         const finishedAt = Date.now();
-        const response = screenChats.current.has(id) ? latestAgentResponse(s.messages)?.text ?? held.latestResponse : held.latestResponse;
+        const response = latestAgentResponse(s.messages)?.text ?? held.latestResponse;
         const completed = { ...held, latestResponse: response, updatedAt: finishedAt };
         setConversations((current) => {
           const existing = current.find((conversation) => conversation.id === id);
@@ -2706,11 +2712,7 @@ export default function App() {
           saveConversations(next);
           return next;
         });
-        // A turn that ended in a chat no pane shows is not read by this tab:
-        // the host keeps that chat's preview itself (latestResponseVersion) and
-        // announces it with chat-index-changed. This tab never fetches a page
-        // for a preview and never writes one it did not see on screen.
-        if (screenChats.current.has(id) && catchUp.current.holds(keyFor(id))) saveIndexEntry({
+        saveIndexEntry({
           id: completed.id,
           projectId: completed.projectId,
           title: completed.title,

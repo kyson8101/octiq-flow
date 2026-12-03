@@ -114,7 +114,30 @@ when 0).
   preview is the older one until the chat's next preview.
 - **Bounded and ordered**: trimmed, at most 420 characters plus `…` (what the
   page draws today), the version increments by one on every change and never
-  on identical words. `updatedAt` is not touched.
+  on identical words. A preview write does not touch `updatedAt`.
+- **The host records when a turn ended.** `HostPreview::turn_ended`, however
+  the turn ended and for a worker's chat too, raises the listed row's
+  `updatedAt` (`chat_index::record_turn_end`) and announces
+  `chat-index-changed`. `updatedAt` is what the list is sorted by, a page
+  writes back only the chat it has on screen, and a time only an open tab held
+  was lost at the next read of the index: opening the chat put its row back
+  down. The page raises it locally only for the chat it writes back.
+  `chat_index::upsert` never lowers it, so a tab that has not heard of the turn
+  cannot either. A failed write is owed (`profile_status.owed` names
+  `chat activity`, retried by `dispatch::settle_owed`); a restart before the
+  folder is back loses it.
+- **A turn that ends with its process is a turn end too.** A crash, a kill, or
+  a Stop whose full stop never came: the exit reaper records it
+  (`turn_ended_with_its_process`, on a thread of its own, preview untouched)
+  when the session was busy or had a Stop unanswered
+  (`ChatSession::turn_unfinished`). A process ended between turns, an idle
+  reaping included, records nothing. A server that is itself stopped records
+  nothing for the turns it takes with it.
+- **A page's clock cannot run the row ahead.** `updatedAt`, `readAt` and
+  `doneAt` sent by a page are held to the host's clock, or to the activity the
+  row already carries (`chat_index::not_ahead`). A page marks a chat read up
+  to the activity it showed, never to its own "now" (`lib/unread.ts`
+  `readStamp`).
 - **A browser save can never rewind it.** `chat_index::upsert` takes a save's
   `latestResponse` only when the save's `latestResponseVersion` equals the
   host's (a page that has heard the current preview may refine its text) and,
