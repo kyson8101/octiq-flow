@@ -610,6 +610,21 @@ pub fn upsert(mut meta: ChatMeta) -> Result<(), String> {
     write(&index)
 }
 
+/// Date a listed chat's activity at `at`, earlier included. `upsert` never
+/// moves it back, so this is how a test makes a chat old.
+#[cfg(test)]
+pub fn set_activity_for_test(id: &str, at: i64) -> Result<(), String> {
+    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut index = read_checked().map_err(|_| "the chat index could not be read".to_owned())?;
+    let chat = index
+        .chats
+        .iter_mut()
+        .find(|chat| chat.id == id)
+        .ok_or_else(|| format!("no chat {id} to date"))?;
+    chat.updated_at = at;
+    write(&index)
+}
+
 /// The longest preview the host keeps, in characters: what the page shows
 /// of a response in a list row, with the ellipsis the page adds past it.
 pub const PREVIEW_MAX_CHARS: usize = 420;

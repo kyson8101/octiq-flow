@@ -669,9 +669,7 @@ fn actual_sweep_strips_only_builds_then_removes_and_chat_recovers_same_path() {
         Some(0)
     );
     r.age(15);
-    let mut meta = crate::chat_index::find("lifespan-chat").unwrap().unwrap();
-    meta.updated_at = now() - 15 * DAY;
-    crate::chat_index::upsert(meta).unwrap();
+    crate::chat_index::set_activity_for_test("lifespan-chat", now() - 15 * DAY).unwrap();
     let head = git::text(&r.work, &["rev-parse", "HEAD"]).unwrap();
     // The first pass must not authorize dropping ignored originals later.
     fs::remove_dir_all(Path::new(&r.work).join("source")).unwrap();
@@ -2900,9 +2898,7 @@ fn merged_work_inside_the_short_period_or_in_use_is_kept() {
     let store = Store::default();
     sweep_checked(&svc, &store, &checks()).unwrap();
     assert!(Path::new(&r.work).exists(), "not idle for a day yet");
-    let mut meta = crate::chat_index::find("lifespan-chat").unwrap().unwrap();
-    meta.updated_at = now() - 2 * DAY;
-    crate::chat_index::upsert(meta).unwrap();
+    crate::chat_index::set_activity_for_test("lifespan-chat", now() - 2 * DAY).unwrap();
     // A process with its cwd or an open file in the folder keeps it.
     WORK.with(|w| *w.borrow_mut() = PathBuf::from(&r.work));
     let using = Checks {
