@@ -121,11 +121,12 @@ message starts it again and takes the tick away.
   status `completed`; Antigravity `result` status `SUCCESS` with no refusal
   added this turn. A process that resumed an Antigravity conversation cannot
   tell old refusals from new, and reads the first as new: no tick.
-- **The tick holds against the page's own clock.** `updated_at` is stamped by
-  every open tab when it sees a turn end, a moment after the host ticked the
-  chat for that same turn, which would retire the tick at once. So a
-  completion's tick is `chat_index::complete`, which sets `done_held`: a save
-  then moves `done_at` up with the activity it carries, and the next
+- **The tick holds against the turn's own end.** `updated_at` is stamped by
+  the host at a turn's full stop (`chat_index::record_turn_end`) and by a tab
+  showing the chat when it sees the turn end, either of which can come after
+  the tick for that same turn and would retire it at once. So a
+  completion's tick is `chat_index::complete`, which sets `done_held`: either
+  write then moves `done_at` up with the activity it carries, and the next
   `start_session` of the chat clears tick and hold together
   (`reopen_started_chat` → `chat_index::reopen`), whichever of the page's
   save and the start lands first. A tick made by hand (`set_done`) is never

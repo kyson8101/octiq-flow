@@ -528,6 +528,11 @@ pub fn upsert(mut meta: ChatMeta) -> Result<(), String> {
             // the activity this save carries retires the tick by itself,
             // through `is_done`.
             let done_held = existing.done_held;
+            // Activity never goes back. A save can be older than what the
+            // host has recorded since (`record_turn_end`), from a tab that has
+            // not heard of it, and a rename or a pin there must not put the
+            // chat further down the list.
+            meta.updated_at = meta.updated_at.max(existing.updated_at);
             // A completion's tick outlasts the page's own record of the turn
             // that earned it (see `done_held`).
             let done_at = match existing.done_at {
@@ -854,6 +859,79 @@ pub fn mark_read(id: &str, at: i64) -> Result<(), String> {
     }
     existing.read_at = Some(next);
     write(&index)
+}
+
+/// Turn ends the host has seen that the index does not carry yet: chat id and
+/// when. Empty unless a write is under way or has failed.
+static TURN_ENDS: Mutex<BTreeMap<String, i64>> = Mutex::new(BTreeMap::new());
+
+/// A chat's turn reached its full stop at `at`. That is activity
+/// (`updated_at`, what the list is sorted by), and the host records it: a page
+/// writes back only the chat it has on screen, so a turn that ended anywhere
+/// else was known to open tabs alone, and the next read of this index (opening
+/// the chat is one) put its row back down.
+///
+/// Answers every chat whose row moved. A failed write stays owed
+/// (`write_turn_ends`).
+pub fn record_turn_end(id: &str, at: i64) -> Result<Vec<String>, String> {
+    {
+        let mut owed = TURN_ENDS.lock().unwrap_or_else(|e| e.into_inner());
+        let held = owed.entry(id.to_string()).or_insert(at);
+        *held = (*held).max(at);
+    }
+    write_turn_ends()
+}
+
+/// Whether a turn end is still to be written.
+pub fn turn_ends_owed() -> bool {
+    !TURN_ENDS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .is_empty()
+}
+
+/// Write every turn end still owed, in one pass. A chat the index does not
+/// list, or has trashed, has no row to move and is dropped.
+pub fn write_turn_ends() -> Result<Vec<String>, String> {
+    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let owed = TURN_ENDS.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    if owed.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut index = read_checked().map_err(|_| {
+        crate::profile::available()
+            .err()
+            .unwrap_or_else(|| "the chat index could not be read".to_string())
+    })?;
+    let mut moved = Vec::new();
+    for (id, at) in &owed {
+        let Some(chat) = index
+            .chats
+            .iter_mut()
+            .find(|chat| chat.id == *id && chat.deleted_at.is_none())
+        else {
+            continue;
+        };
+        if *at <= chat.updated_at {
+            continue;
+        }
+        chat.updated_at = *at;
+        // A completion's tick covers the turn that earned it, whichever of
+        // the two is written first (see `done_held`).
+        if chat.done_held {
+            chat.done_at = chat.done_at.map(|done| done.max(*at));
+        }
+        moved.push(id.clone());
+    }
+    if !moved.is_empty() {
+        write(&index)?;
+    }
+    // A later turn that ended meanwhile is still owed.
+    TURN_ENDS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .retain(|id, at| owed.get(id) != Some(at));
+    Ok(moved)
 }
 
 /// Tick a chat off, or take the tick back. The one writer of `done_at`, for

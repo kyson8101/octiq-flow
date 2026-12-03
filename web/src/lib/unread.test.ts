@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isUnread } from "./unread";
+import { isUnread, readStamp } from "./unread";
 import type { Conversation } from "./store";
 
 const conversation = (over: Partial<Conversation> = {}): Conversation => ({
@@ -10,6 +10,14 @@ const conversation = (over: Partial<Conversation> = {}): Conversation => ({
   createdAt: 100,
   updatedAt: 100,
   ...over,
+});
+
+describe("readStamp", () => {
+  it("covers the activity being read even on a device behind the host's clock", () => {
+    // The loss: a mark older than the turn's end, written again every render.
+    const watched = conversation({ updatedAt: 5_000 });
+    expect(isUnread({ ...watched, readAt: readStamp(watched.updatedAt, 4_000) }, null)).toBe(false);
+  });
 });
 
 describe("isUnread", () => {

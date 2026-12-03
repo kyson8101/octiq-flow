@@ -435,6 +435,56 @@ fn a_turn_that_did_not_end_cleanly_leaves_the_previous_preview() {
         .any(|(id, _, _)| id == "orch-abc"));
 }
 
+/// The loss: only the open tab knew a turn had ended in a chat it did not
+/// show, so the next read of the index (opening the chat is one) put its row
+/// back down the list.
+#[test]
+fn opening_a_chat_whose_turn_ended_off_screen_does_not_move_it_down_the_list() {
+    let answered = "turn-end-order-answered-test";
+    let newer = "turn-end-order-newer-test";
+    let saved = |id: &str, at: i64| {
+        crate::chat_index::upsert(
+            serde_json::from_value(
+                json!({"id": id, "projectId": "p", "title": "t", "createdAt": at, "updatedAt": at}),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+    };
+    for (id, at) in [(answered, 1_000), (newer, 2_000)] {
+        let _ = crate::chat_index::remove(id);
+        saved(id, at);
+    }
+    let row = || {
+        crate::chat_index::list()
+            .into_iter()
+            .find(|chat| chat.id == answered)
+            .unwrap()
+    };
+    let order = || -> Vec<String> {
+        crate::chat_index::list()
+            .into_iter()
+            .map(|chat| chat.id)
+            .filter(|id| id == answered || id == newer)
+            .collect()
+    };
+    // Ticked off by its own agent before the turn that did so had ended.
+    crate::chat_index::complete(answered, 1_500, crate::chat_index::starts(answered)).unwrap();
+    let key = format!("chat:{answered}");
+    HostPreview::default().turn_ended(&key, &key, None);
+    let ended = row().updated_at;
+    assert_eq!(order(), [answered, newer]);
+    assert!(row().is_done(), "the tick covers the turn that earned it");
+    // Opening it, then a save from a tab that never heard of the turn.
+    crate::chat_index::mark_read(answered, ended).unwrap();
+    saved(answered, 1_000);
+    assert_eq!(row().updated_at, ended);
+    assert_eq!(order(), [answered, newer]);
+    for id in [answered, newer] {
+        let _ = crate::chat_index::remove(id);
+    }
+}
+
 #[test]
 fn a_clear_wins_over_text_already_taken_out_of_the_queue() {
     // The reviewer's probe: the writer has drained its text and is about

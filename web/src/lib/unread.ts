@@ -16,6 +16,14 @@
 // of the race.
 import type { Conversation } from "./store";
 
+/** When to stamp a chat read: this device's clock, but never before the
+ *  activity being read. The host stamps a turn's end with its own clock, and a
+ *  device running behind it would write a mark that leaves the chat unread,
+ *  and write it again on every render until its clock caught up. */
+export function readStamp(updatedAt: number, now: number): number {
+  return Math.max(now, updatedAt);
+}
+
 /** A chat with activity since it was last opened, on any device.
  *  `currentId` is whichever chat is on screen in this tab right now. */
 export function isUnread(conversation: Conversation, currentId: string | null): boolean {

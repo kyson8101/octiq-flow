@@ -298,6 +298,8 @@ const UNSENT: &str = "the messages that were not sent";
 pub(crate) const UNSENT_OWED: &str = "unsent messages";
 /// Chat previews a failed index write kept in memory (`PreviewBatch`).
 pub(crate) const PREVIEWS_OWED: &str = "chat previews";
+/// Turn ends a failed index write has not recorded yet (`record_turn_end`).
+pub(crate) const TURN_ENDS_OWED: &str = "chat activity";
 
 /// Tell every reader that two durable person turns now form one pending unit.
 /// The individual envelopes are kept so append-only replay and idempotency
@@ -3296,6 +3298,9 @@ pub(crate) fn settle_owed(manager: &ChatManager) -> Vec<&'static str> {
     if PreviewBatch::global().settle().is_err() {
         owed.push(PREVIEWS_OWED);
     }
+    if settle_turn_ends().is_err() {
+        owed.push(TURN_ENDS_OWED);
+    }
     owed
 }
 
@@ -3316,6 +3321,9 @@ pub(crate) fn owed(manager: &ChatManager) -> Vec<&'static str> {
     }
     if PreviewBatch::global().owes() {
         owed.push(PREVIEWS_OWED);
+    }
+    if crate::chat_index::turn_ends_owed() {
+        owed.push(TURN_ENDS_OWED);
     }
     owed
 }
