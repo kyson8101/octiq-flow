@@ -38,8 +38,9 @@ retired palette back to Dark.
 - **中国风** (`web/src/guofeng.css`): dark and cinematic. Ink-black night with
   a lens vignette at the edges only and faint film grain, 霞鹜文楷 (LXGW WenKai)
   for reading, Ma Shan Zheng brush lettering on the biggest headings, and
-  cinnabar seals with pressed edges (the 流 stamp, the agent's name tag, quote
-  rules). The ink is real brushwork drawn as SVG in `web/src/assets/ink/`
+  cinnabar seals with pressed edges (the 流 stamp, the agent's name tag) and a
+  faint cinnabar wash on quote cards (no mode draws a bar down a quote's
+  edge). The ink is real brushwork drawn as SVG in `web/src/assets/ink/`
   (飞白 dry-brush streaks cut by turbulence noise): the stroke behind the empty
   page's question, gold brush rules, the sidebar's ink edge, the open chat's
   mark, and ink-wash mountains in mist — full strength on the empty page,

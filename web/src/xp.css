@@ -313,7 +313,9 @@
 }
 
 :root[data-theme="xp"] .prose blockquote {
-  border-left: 3px solid #7f9db9;
+  border: 1px solid #aca899;
+  border-radius: 0;
+  background: #fbfaf5;
 }
 
 /* ---- Things that float: menus, sheets, dialogs ------------------------- */

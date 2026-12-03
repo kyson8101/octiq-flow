@@ -16,6 +16,7 @@ import { parseContextReport } from "../lib/contextReport";
 import { RunCommand } from "./RunCommand";
 import { fencedCodeClosed, isShellFence, shellCommand } from "../lib/shellRun";
 import { copyText } from "../lib/clipboard";
+import { CopyBit, CopyIcon } from "./CopyBit";
 import { ProseLink } from "./ProseLink";
 import { ProsePath } from "./ProsePath";
 import { ProseTable } from "./ProseTable";
@@ -80,6 +81,25 @@ function CodeBlock({ children, node }: {
       </div>
       <pre ref={ref}>{children}</pre>
     </div>
+  );
+}
+
+/** A quote, as a card whose words can be taken whole: agents put drafts and
+ *  messages meant for somewhere else in one. `innerText` keeps the blank line
+ *  between paragraphs; the button sits outside what is read. */
+export function QuoteBlock({ children }: { children?: React.ReactNode }) {
+  const body = useRef<HTMLDivElement>(null);
+  return (
+    <blockquote>
+      <CopyBit
+        className="quote-copy"
+        icon={<CopyIcon />}
+        idle="Copy the quote"
+        done="Copied"
+        read={() => ({ text: body.current?.innerText.trim() ?? null })}
+      />
+      <div className="quote-body" ref={body}>{children}</div>
+    </blockquote>
   );
 }
 
@@ -199,6 +219,7 @@ export const CONFIRM_WINDOW = 40;
  *  into something clickable. */
 const PROSE_COMPONENTS = {
   pre: CodeBlock,
+  blockquote: QuoteBlock,
   table: ProseTable,
   a: ProseLink,
   [PATH_TAG]: ProsePath,
