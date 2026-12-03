@@ -856,8 +856,8 @@ impl OrchestrationStore {
             .iter()
             .filter(|t| runtime.candidates.contains(&t.id))
             .collect();
-        let mut prompt = format!("You are the worker for OctiqFlow agent batch {} in run {}. The host owns this workspace and branch. Before doing task work call orchestration_batch_claim with the head task ID plus any candidates you choose to settle together, at most six tasks. The head is required. The tool returns an attemptId for EACH task: settle each separately with orchestration_worker_report. Unclaimed tasks stay queued. Work in {} on branch {}. Do not switch branches, create another worktree, push, deploy or restart. All task instructions and acceptance gates remain in effect.\n\nRun objective: {}\n\nHEAD TASK (full):\n{}\n\nQUEUED CANDIDATES (full):\n{}", batch.id, batch.run_id, runtime.plan.cwd, batch.branch, run.objective,
-            serde_json::to_string_pretty(head).map_err(|e| e.to_string())?, serde_json::to_string_pretty(&candidates).map_err(|e| e.to_string())?);
+        // The tasks end the prompt: every brief goes ahead of them.
+        let mut briefs = String::new();
         if let Some(assignee) = &head.assignee {
             if let Some((agent, brief)) = crate::team::assignee_brief(
                 &crate::team::default_path(),
@@ -870,9 +870,11 @@ impl OrchestrationStore {
                     &runtime.worker_chat_key,
                     &agent,
                 );
-                prompt.push_str(&format!("\n\n{brief}"));
+                briefs.push_str(&format!("\n\n{brief}"));
             }
         }
+        let prompt = format!("You are the worker for OctiqFlow agent batch {} in run {}. The host owns this workspace and branch. Before doing task work call orchestration_batch_claim with the head task ID plus any candidates you choose to settle together, at most six tasks. The head is required. The tool returns an attemptId for EACH task: settle each separately with orchestration_worker_report. For a task whose card lists acceptance criteria, that report carries `criteria`: one {{id, passes, evidence}} for each line of card.acceptance, with ids A1, A2 and so on in order; a completed report is refused unless it answers every one. Unclaimed tasks stay queued. Work in {} on branch {}. Do not switch branches, create another worktree, push, deploy or restart. All task instructions and acceptance gates remain in effect.{briefs}\n\nRun objective: {}\n\nHEAD TASK (full):\n{}\n\nQUEUED CANDIDATES (full):\n{}", batch.id, batch.run_id, runtime.plan.cwd, batch.branch, run.objective,
+            serde_json::to_string_pretty(head).map_err(|e| e.to_string())?, serde_json::to_string_pretty(&candidates).map_err(|e| e.to_string())?);
         self.mutate(|data| {
             if !data
                 .batches

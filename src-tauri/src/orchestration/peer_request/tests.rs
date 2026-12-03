@@ -202,6 +202,7 @@ fn report(store: &OrchestrationStore, attempt: &Attempt, summary: &str) -> Task 
                 summary: summary.into(),
                 files_modified: Vec::new(),
                 verdict: None,
+                criteria: Vec::new(),
             },
         )
         .unwrap()

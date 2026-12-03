@@ -377,6 +377,12 @@ fn compact(
                             ],
                         )
                     };
+                    // What the report said of each acceptance line is what the
+                    // coordinator reviews the result against: whole, and
+                    // bounded where it was accepted (`criteria::judge`).
+                    if !attempt.criteria.is_empty() {
+                        item.insert("criteria".into(), to_json(&attempt.criteria));
+                    }
                     // Held closing words are what the coordinator must act on;
                     // confirmed ones say who settled the task from them.
                     if let Some(proposal) = &attempt.proposed_report {

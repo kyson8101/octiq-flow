@@ -134,6 +134,7 @@ fn finish(store: &OrchestrationStore, attempt: &Attempt) {
                 summary: "Fixture finished".into(),
                 files_modified: vec![],
                 verdict: None,
+                criteria: Vec::new(),
             },
         )
         .unwrap();

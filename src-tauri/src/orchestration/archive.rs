@@ -227,6 +227,7 @@ mod tests {
                     summary: "Implemented and checked".into(),
                     files_modified: vec!["feature.rs".into()],
                     verdict: None,
+                    criteria: Vec::new(),
                 },
             )
             .unwrap();
@@ -333,13 +334,18 @@ mod tests {
             [settled.worker_chat_key.clone()]
         );
         // Another chat coordinates none of them.
-        assert!(store.settled_workers_coordinated_by("chat:other").is_empty());
+        assert!(store
+            .settled_workers_coordinated_by("chat:other")
+            .is_empty());
         // Only a Codex worker that learned its thread id has one to archive.
         let chats = codex_worker(store.clone(), &settled);
         assert_eq!(
             crate::codex_threads::worker_threads(
                 &chats,
-                &[settled.worker_chat_key.clone(), live.worker_chat_key.clone()]
+                &[
+                    settled.worker_chat_key.clone(),
+                    live.worker_chat_key.clone()
+                ]
             ),
             [THREAD.to_string()]
         );

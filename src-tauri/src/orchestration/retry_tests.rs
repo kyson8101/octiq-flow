@@ -138,6 +138,7 @@ impl Lead {
                     summary: "The build does not link".into(),
                     files_modified: Vec::new(),
                     verdict,
+                    criteria: Vec::new(),
                 },
             )
             .unwrap();
@@ -693,6 +694,7 @@ fn a_peer_requests_failure_waits_on_its_runs_coordinator_then_the_person() {
                 summary: "The volume is missing".into(),
                 files_modified: Vec::new(),
                 verdict: None,
+                criteria: Vec::new(),
             },
         )
         .unwrap();

@@ -91,6 +91,7 @@ fn coordinator_gate_cannot_resurrect_a_settled_attempt() {
                 summary: "done".into(),
                 files_modified: vec![],
                 verdict: None,
+                criteria: Vec::new(),
             },
         )
         .unwrap();

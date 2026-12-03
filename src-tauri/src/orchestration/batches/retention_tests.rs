@@ -47,6 +47,7 @@ fn registered_agent_worktree_is_managed_retained_then_returns_to_ordinary_lifesp
                 summary: "done".into(),
                 files_modified: vec![],
                 verdict: None,
+                criteria: Vec::new(),
             },
         )
         .unwrap();

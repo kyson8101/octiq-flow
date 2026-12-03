@@ -2532,6 +2532,7 @@ pub fn dispatch(svc: &Services, cmd: &str, args: Value) -> Result<Value, String>
                     summary: arg(&args, "summary")?,
                     files_modified: arg(&args, "filesModified")?,
                     verdict: arg(&args, "verdict")?,
+                    criteria: list_arg(&args, "criteria")?,
                 },
             )?;
             to_value(Ok(task))
@@ -2545,9 +2546,16 @@ pub fn dispatch(svc: &Services, cmd: &str, args: Value) -> Result<Value, String>
             let proposal: String = arg(&args, "proposalId")?;
             let outcome = arg(&args, "outcome")?;
             let verdict = arg(&args, "verdict")?;
+            let criteria: Vec<crate::orchestration::CriterionResult> = list_arg(&args, "criteria")?;
             let confirm = || {
-                svc.orchestrations
-                    .confirm_proposed_report(&actor, &attempt, &proposal, outcome, verdict)
+                svc.orchestrations.confirm_proposed_report(
+                    &actor,
+                    &attempt,
+                    &proposal,
+                    outcome,
+                    verdict,
+                    criteria.clone(),
+                )
             };
             // Decided while the worker's session is held idle: a message
             // reaching the worker cannot start a turn — which would withdraw

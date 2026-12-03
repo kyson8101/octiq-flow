@@ -646,6 +646,7 @@ fn report(store: &OrchestrationStore, attempt: &Attempt, outcome: WorkerOutcome)
                 summary: "Verified result".into(),
                 files_modified: vec![],
                 verdict: None,
+                criteria: Vec::new(),
             },
         )
         .unwrap();
@@ -866,6 +867,7 @@ fn retry_and_review_reuse_workspace_and_preserve_uncommitted_changes() {
                 summary: "late".into(),
                 files_modified: vec![],
                 verdict: None,
+                criteria: Vec::new(),
             }
         )
         .unwrap_err()
