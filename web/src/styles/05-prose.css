@@ -344,6 +344,76 @@
   line-height: 1.55;
 }
 
+/* A quote is usually something to take away (a draft, a message to send), so
+   it is a soft card with its own Copy, and no bar down one edge. The wash is a
+   mix rather than `--bg-1`, which inline code inside it already uses. */
+.prose blockquote {
+  margin: 12px 0;
+  padding: 12px 16px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  background: color-mix(in srgb, var(--fg-0) 4%, transparent);
+}
+
+.prose .quote-body > :first-child {
+  margin-top: 0;
+}
+
+.prose .quote-body > :last-child {
+  margin-bottom: 0;
+}
+
+.prose blockquote blockquote {
+  margin: 8px 0;
+  padding: 8px 12px;
+}
+
+/* Floated, so only the lines beside it give up width and none runs under it.
+   It is faded rather than removed, which keeps it in the tab order. */
+.quote-copy {
+  float: right;
+  margin: -6px -10px 2px 8px;
+  border: 0;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--fg-3);
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 150ms ease-out, color 150ms ease-out, background-color 150ms ease-out;
+}
+
+.quote-copy:hover {
+  background: var(--bg-2);
+  color: var(--fg-0);
+}
+
+.prose blockquote:hover > .quote-copy,
+.prose blockquote:focus-within > .quote-copy,
+.quote-copy:is(.is-done, .is-warn, .is-failed) {
+  opacity: 1;
+}
+
+.quote-copy.is-done { color: var(--ok); }
+.quote-copy.is-warn { color: var(--warn); }
+.quote-copy.is-failed { color: var(--danger); }
+
+/* One Copy per card: the outer one already takes what is quoted inside it. */
+.prose blockquote blockquote > .quote-copy {
+  display: none !important;
+}
+
+@media (hover: none) {
+  .quote-copy {
+    opacity: 1;
+  }
+}
+
+.prose hr {
+  margin: 16px 0;
+  border: 0;
+  border-top: 1px solid var(--border);
+}
+
 /* A table an agent wrote — see components/ProseTable for why it is in a box.
    The box, not the table, carries the frame: it is what stays still while the
    table is scrolled under it, so the border does not slide away with the last

@@ -194,7 +194,8 @@
 }
 
 :root[data-theme="cyberpunk"] .prose blockquote {
-  border-left: 2px solid var(--neon-magenta);
+  border-color: color-mix(in srgb, var(--neon-violet) 22%, var(--border));
+  background: color-mix(in srgb, var(--neon-violet) 7%, transparent);
 }
 
 /* ---- Sidebar and Settings navigation ------------------------------------- */
