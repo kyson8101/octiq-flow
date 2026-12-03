@@ -8,6 +8,7 @@ import { WorkspaceCleanupCard } from "./WorkspaceCleanupCard";
 import { ChatRequests } from "./ChatRequests";
 
 const draw = (card: CleanupCard = cleanupAsked, startOpen = false) => renderToStaticMarkup(<WorkspaceCleanupCard card={card} onAnswer={async () => {}} startOpen={startOpen} />);
+const rows = (html: string) => html.match(/<li class="cleanup-row[ "]/g)?.length ?? 0;
 const receipt: CleanupCard = { id: cleanupAsked.id, chatKey: cleanupAsked.chatKey, request: cleanupAsked, result: cleanupSettled };
 
 describe("the coordinator's cleanup card", () => {
@@ -42,7 +43,7 @@ describe("the coordinator's cleanup card", () => {
     expect(html.match(/END_OF_ITEM/g)).toHaveLength(55);
     expect(html).toContain("55 items");
     expect(html.match(/aria-expanded=/g)).toHaveLength(1);
-    const result = { ...receipt, result: { ...cleanupSettled, items: [{ ...cleanupSettled.items[0], reason: long }] } };
+    const result = { ...receipt, result: { ...cleanupSettled, items: [{ ...cleanupSettled.items[1], reason: long }] } };
     expect(draw(result, true)).toContain(long);
   });
 
@@ -55,7 +56,7 @@ describe("the coordinator's cleanup card", () => {
     expect(draw({ ...cleanupAsked, processing: true }).match(/disabled=""/g)).toHaveLength(2);
   });
 
-  it("shows live progress and each item's status even when the proposal was folded", () => {
+  it("shows live progress with only the kept item and its reason", () => {
     const card = {
       ...cleanupAsked, processing: true, approved: true, results: cleanupSettled.items,
       items: [...cleanupAsked.items, { ...cleanupAsked.items[0], id: "task-2", title: "Another worktree" }],
@@ -66,39 +67,76 @@ describe("the coordinator's cleanup card", () => {
     expect(html).toContain("2/3");
     expect(html).toContain("items completed");
     expect(html).toContain("is-processing");
-    expect(html).toContain(">Removed</p>");
-    expect(html).toContain(`Kept · ${cleanupSettled.items[1].reason}`);
-    expect(html).toContain(">Removing…</p>");
-    for (const item of card.items) expect(html).toContain(item.title);
-    expect(html).not.toContain("feature/client");
-    expect(html).not.toContain("aria-expanded");
-    expect(html).not.toContain('hidden=""');
+    expect(rows(html)).toBe(1);
+    expect(html).toContain(cleanupAsked.items[1].title);
+    expect(html).toContain(cleanupSettled.items[1].reason);
+    expect(html).not.toContain(cleanupAsked.items[0].title);
+    expect(html).not.toContain("Another worktree");
+    expect(html).toContain("Show all 3");
+    expect(html).toContain('aria-expanded="false"');
     expect(html).not.toContain("ask-card-dot");
     expect(html.match(/disabled=""/g)).toHaveLength(2);
+    const open = draw(card, true);
+    expect(rows(open)).toBe(4);
+    expect(open).toContain(">Removed</span>");
+    expect(open).toContain(">Removing…</span>");
+    expect(open).toContain("Another worktree");
+    expect(open).not.toContain("feature/client");
+  });
+
+  it("stays one progress line over 146 items, with only the kept one as a row", () => {
+    const items = Array.from({ length: 146 }, (_, i) => ({ ...cleanupAsked.items[0], id: `item-${i}`, title: `Worktree ${i}` }));
+    const results = [
+      ...items.slice(0, 42).map((item) => ({ id: item.id, status: "removed" as const, reason: "Done." })),
+      { id: "item-42", status: "kept" as const, reason: "It has uncommitted changes." },
+    ];
+    const card = { ...cleanupAsked, processing: true, approved: true, items, results };
+    const html = draw(card);
+    expect(html).toContain("43/146");
+    expect(html).toContain(`style="width:${(43 / 146) * 100}%"`);
+    expect(html).toContain("Show all 146");
+    expect(rows(html)).toBe(1);
+    expect(html).toContain("Worktree 42");
+    expect(html).toContain("It has uncommitted changes.");
+    expect(html).not.toContain(">Removed</span>");
+    expect(html).not.toContain(">Removing…</span>");
+    expect(rows(draw(card, true))).toBe(147);
+    const settled: CleanupCard = { id: card.id, chatKey: card.chatKey, request: card, result: { id: card.id, approved: true, items: [
+      ...results, ...items.slice(43).map((item) => ({ id: item.id, status: "removed" as const, reason: "Done." })),
+    ] } };
+    const open = draw(settled, true);
+    expect(open).toContain("145 removed · 1 kept");
+    expect(open).toContain(">145 removed</p>");
+    expect(open.match(/<strong>/g)).toHaveLength(1);
+    expect(open).toContain("Kept · It has uncommitted changes.");
+    expect(open).toContain("feature/client");
+    expect(open).not.toContain("Done.");
   });
 
   it("shows zero progress before the first item and keeps denial in view", () => {
     expect(draw({ ...cleanupAsked, processing: true, approved: true })).toContain("0/2");
-    const html = draw({ ...cleanupAsked, processing: true, approved: false });
-    expect(html).toContain("Keeping them…");
-    expect(html.match(/>Keeping…<\/p>/g)).toHaveLength(2);
-    expect(html).not.toContain("Removing…");
+    const denied = { ...cleanupAsked, processing: true, approved: false };
+    expect(draw(denied)).toContain("Keeping them…");
+    const open = draw(denied, true);
+    expect(open.match(/>Keeping…<\/span>/g)).toHaveLength(2);
+    expect(open).not.toContain("Removing…");
   });
 
-  it("restores the host's partial results on reload without needing to open details", () => {
-    const html = draw({ ...cleanupAsked, processing: true, approved: true, results: [cleanupSettled.items[0]] });
-    expect(html).toContain("Removing 3 worktrees…");
-    expect(html).toContain("1/2");
-    expect(html).toContain(">Removed</p>");
-    expect(html).toContain(">Removing…</p>");
+  it("restores the host's partial results on reload", () => {
+    const card = { ...cleanupAsked, processing: true, approved: true, results: [cleanupSettled.items[0]] };
+    expect(draw(card)).toContain("Removing 3 worktrees…");
+    expect(draw(card)).toContain("1/2");
+    expect(draw(card, true)).toContain(">Removed</span>");
+    expect(draw(card, true)).toContain(">Removing…</span>");
   });
 
   it("uses neutral progress on reload when the host has not supplied the answer", () => {
-    const html = draw({ ...cleanupAsked, processing: true, results: [cleanupSettled.items[0]] });
+    const card = { ...cleanupAsked, processing: true, results: [cleanupSettled.items[0]] };
+    const html = draw(card, true);
     expect(html).toContain("Working…");
     expect(html).toContain("1/2");
-    expect(html).toContain(">Removed</p>");
-    expect(html).toContain(">Waiting…</p>");
+    expect(html).toContain(">Removed</span>");
+    expect(html).toContain(">Waiting…</span>");
     expect(html).not.toContain("Removing");
     expect(html).not.toContain("Keeping");
     expect(html.match(/disabled=""/g)).toHaveLength(2);
@@ -112,7 +150,7 @@ describe("the coordinator's cleanup card", () => {
     expect(draw()).not.toContain('disabled=""');
   });
 
-  it("settles to a quiet folded line with every host reason behind its one disclosure", () => {
+  it("settles to a quiet folded line, removed items counted and kept ones with their reasons", () => {
     const html = draw(receipt);
     expect(html).toContain("1 removed · 1 kept");
     expect(html).toContain("is-settled");
@@ -120,8 +158,11 @@ describe("the coordinator's cleanup card", () => {
     expect(html).not.toContain("ask-card-dot");
     expect(html).toContain('aria-expanded="false"');
     const open = draw(receipt, true);
-    for (const item of cleanupSettled.items) expect(open).toContain(item.reason);
-    for (const item of cleanupAsked.items) expect(open).toContain(item.title);
+    expect(open).toContain(">1 removed</p>");
+    expect(open).not.toContain(cleanupSettled.items[0].reason);
+    expect(open).not.toContain(cleanupAsked.items[0].title);
+    expect(open).toContain(cleanupSettled.items[1].reason);
+    expect(open).toContain(cleanupAsked.items[1].title);
   });
 
   it("offers a dismiss on a settled result only", () => {
@@ -149,8 +190,9 @@ describe("the coordinator's cleanup card", () => {
 
   it("draws a remote result even when its proposal was never read", () => {
     const html = draw({ id: cleanupAsked.id, chatKey: cleanupAsked.chatKey, result: cleanupSettled }, true);
-    expect(html).toContain(cleanupSettled.items[0].id);
-    expect(html).toContain(cleanupSettled.items[0].reason);
+    expect(html).toContain(">1 removed</p>");
+    expect(html).toContain(cleanupSettled.items[1].id);
+    expect(html).toContain(cleanupSettled.items[1].reason);
   });
 
   it("carries the same pending identity that the badge reveals", () => {
