@@ -1,22 +1,30 @@
 // Exact socket contract: docs/subagent-worktree-lifecycle.md#coordinator-batch-cleanup-card.
 import { PendingRequests } from "./pendingRequests";
 
-export type ItemResult = { id: string; status: "removed" | "kept"; reason: string };
+/** "removed" is said by the host only of folders that were on disk and are gone;
+ *  "already-gone" closed a record whose folder this answer did not remove. */
+export type ItemResult = { id: string; status: "removed" | "kept" | "already-gone"; reason: string };
+/** A worktree folder of the batch's runs that is on disk and not on the card. */
+export type KeptWorktree = { runId: string; taskId?: string; title: string; path: string; reason: string };
 export type CleanupAsked = {
   id: string; chatKey: string; runIds: string[]; processing: boolean;
   results?: ItemResult[]; approved?: boolean;
+  keptWorktrees?: KeptWorktree[];
   items: {
     id: string; kind: "task-worktree" | "mission"; runId: string;
     taskId?: string; title: string;
     worktrees: {
       branch: string; path: string; headCommit: string; baseBranch: string;
       ignoredFileCount: number | null;
+      /** false: nothing to remove, only the record closes. An older host says nothing. */
+      folderPresent?: boolean;
     }[];
   }[];
 };
 export type CleanupSettled = {
   id: string; approved: boolean;
   items: ItemResult[];
+  keptWorktrees?: KeptWorktree[];
 };
 export type CleanupCard = CleanupAsked | {
   id: string; chatKey: string; result: CleanupSettled; request?: CleanupAsked;
@@ -143,21 +151,46 @@ function mergeResults(before: ItemResult[] = [], after: ItemResult[]): ItemResul
   return [...new Map([...before, ...after].map((item) => [item.id, item])).values()];
 }
 
+type Item = CleanupAsked["items"][number];
+export const folderOnDisk = (worktree: Item["worktrees"][number]): boolean => worktree.folderPresent !== false;
+/** The item has worktrees and none of their folders is there to remove. */
+export const onlyRecord = (item: Item): boolean => item.worktrees.length > 0 && !item.worktrees.some(folderOnDisk);
+
+const many = (count: number, one: string) => `${count} ${one}${count === 1 ? "" : "s"}`;
+
 export function cleanupAsk(request: CleanupAsked): string {
-  const folders = request.items.reduce((count, item) => count + item.worktrees.length, 0);
+  const worktrees = request.items.flatMap((item) => item.worktrees);
+  const folders = worktrees.filter(folderOnDisk).length;
+  const gone = worktrees.length - folders;
   const missions = request.items.filter((item) => item.kind === "mission").length;
   if (request.processing) {
     if (request.approved === undefined) return "Working…";
     if (request.approved === false) return "Keeping them…";
-    if (!folders) return `Closing ${missions} ${missions === 1 ? "mission" : "missions"}…`;
-    return `Removing ${folders} ${folders === 1 ? "worktree" : "worktrees"}…`;
+    if (folders) return `Removing ${many(folders, "worktree")}…`;
+    return gone ? `Closing ${many(request.items.length, "record")}…` : `Closing ${many(missions, "mission")}…`;
   }
-  if (!folders) return `Close ${missions} finished ${missions === 1 ? "mission" : "missions"}? Their work is merged.`;
-  return `Remove ${folders} finished ${folders === 1 ? "worktree" : "worktrees"}${missions ? ` and close ${missions} ${missions === 1 ? "mission" : "missions"}` : ""}? Their work is merged.`;
+  if (folders) {
+    const closing = missions ? ` and close ${many(missions, "mission")}` : "";
+    const already = gone ? ` ${gone} more ${gone === 1 ? "folder is" : "folders are"} already gone.` : "";
+    return `Remove ${many(folders, "finished worktree")}${closing}? Their work is merged.${already}`;
+  }
+  if (!gone) return `Close ${many(missions, "finished mission")}? Their work is merged.`;
+  return `Close ${many(request.items.length, "finished record")}? ${gone === 1 ? "Its folder is" : "Their folders are"} already gone, so no worktree is removed.`;
+}
+
+/** The folders a card leaves alone, as one short fact. Nothing for none. */
+export function cleanupLeft(kept: KeptWorktree[] | undefined): string {
+  return kept?.length ? `${many(kept.length, "other folder")} still on disk` : "";
 }
 
 export function cleanupOutcome(result: CleanupSettled): string {
-  if (!result.approved) return "Nothing removed · kept them all";
-  const removed = result.items.filter((item) => item.status === "removed").length;
-  return `${removed} removed · ${result.items.length - removed} kept`;
+  if (!result.approved) return ["Nothing removed · kept them all", cleanupLeft(result.keptWorktrees)].filter(Boolean).join(" · ");
+  const count = (status: ItemResult["status"]) => result.items.filter((item) => item.status === status).length;
+  const [removed, gone, kept] = [count("removed"), count("already-gone"), count("kept")];
+  return [
+    removed ? `${removed} removed` : "Nothing removed",
+    gone && `${gone} already gone`,
+    kept && `${kept} kept`,
+    cleanupLeft(result.keptWorktrees),
+  ].filter(Boolean).join(" · ");
 }

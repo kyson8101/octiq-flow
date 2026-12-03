@@ -349,7 +349,7 @@ existing `closeEligible` definition: its actual Close still runs every removal
 proof and may keep it with a reason. Swept folders can show `null` because they
 no longer have an inventory.
 No Abandon, Archive or unmerged work is proposed. No eligible items means
-`{status:"empty",text}` and no card. One outstanding batch per coordinator:
+`{status:"empty",text,keptWorktrees?}` and no card. One outstanding batch per coordinator:
 a repeated request returns that card unchanged.
 
 The host holds pending records in memory. Reconnect reads them; a server restart
@@ -377,23 +377,44 @@ type Asked = {
   id: string; chatKey: string; named?: true; runIds: string[]; processing: boolean;
   approved?: boolean; // Present only while processing; true for Approve, false for Deny.
   results: ItemResult[]; // Initially empty; completed items in processing order.
+  keptWorktrees?: KeptWorktree[]; // Omitted when empty.
   items: {
     id: string; kind: "task-worktree" | "mission"; runId: string;
     taskId?: string; title: string; runObjective: string;
     worktrees: {
       branch: string; path: string; headCommit: string; baseBranch: string;
       ignoredFileCount: number | null;
+      folderPresent: boolean; // false: nothing to remove, only the record closes.
     }[];
   }[];
 };
-type ItemResult = {id: string; status: "removed" | "kept"; reason: string};
+type ItemResult = {id: string; status: "removed" | "kept" | "already-gone"; reason: string};
+type KeptWorktree = {runId: string; taskId?: string; title: string; path: string; reason: string};
 type Settled = {
   id: string; approved: boolean;
   items: ItemResult[];
+  keptWorktrees?: KeptWorktree[]; // Those still on disk (or unreadable) at the answer.
 };
 ```
 
-Render one card listing **every item and every worktree**: task/mission title,
+**An item's status comes from the disk, never from a door's `Ok`**
+(`cleanup_request/disk.rs`). Each of the item's folders is looked at before its
+door and after it. `removed`: every folder was there before and is `NotFound`
+after. `kept`: a folder is still there or cannot be read (even when the door
+answered `Ok`), or the door refused. `already-gone`: the door answered `Ok` and
+nothing is on disk, but this answer did not remove all of it (a swept record, a
+folder removed by hand, a mission with no checkout); only the record closed.
+
+**`keptWorktrees` lists what the card does not take** (`cleanup_request/kept.rs`):
+every worktree folder, validation worktrees included, that the concerned runs
+record and that is on disk or unreadable and not on the card, each with the
+planner's reason or what the record itself says (not retained, abandoned,
+unmanaged, recorded as cleaned). A record whose folder is gone while its branch is
+checked out in another folder is not proposed; that folder is listed. A worktree
+no task or mission of these runs records or whose branch they name is not seen.
+
+Render one card listing **every item and every worktree**, and the
+`keptWorktrees` behind its disclosure: task/mission title,
 branch, path, merged HEAD and base branch, ignored-file count (`null` means
 unknown, never zero). A mission is one Close item containing all repository
 roots; an empty mission has `worktrees:[]` and closes only its record. Approve
@@ -409,10 +430,11 @@ inventory, path/start holds, profile, allocation, activity and merge checks).
 Mission membership and HEADs are checked before and after off-lock proof, and
 HEAD is checked again for each root. Changed items are kept with a reason.
 Like ordinary mission Close, an external filesystem race or late failure can
-leave an earlier mission root already removed; `kept` means the full item did
-not complete, and the reason reports the partial removal count. If all folders
-were removed before an error, status is `removed` and the reason preserves the
-host's error. The ledger's per-root delivery remains authoritative.
+leave an earlier mission root already removed; `kept` then means a folder of the
+item remains (or the door refused), and the reason reports the partial removal
+count. If all folders were there before and are gone despite an error, status is
+`removed` and the reason preserves the host's error. The ledger's per-root
+delivery remains authoritative.
 Lifecycle is released between items. Approve is save-first and refuses with the
 profile's words if unavailable; Deny removes nothing, even if saves fail.
 

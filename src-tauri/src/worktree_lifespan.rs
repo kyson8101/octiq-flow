@@ -1169,6 +1169,14 @@ fn status_hash(
     }
     Ok(format!("{:x}", h.finalize()))
 }
+/// Each linked checkout of `repo` that holds a branch, as (branch, folder).
+pub(crate) fn linked_branches(repo: &str) -> Result<Vec<(String, String)>, String> {
+    Ok(checkouts(repo)?
+        .into_iter()
+        .filter(|c| !c.primary)
+        .filter_map(|c| Some((c.branch?, c.path)))
+        .collect())
+}
 #[derive(Clone)]
 struct Checkout {
     path: String,

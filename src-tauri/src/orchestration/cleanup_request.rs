@@ -8,6 +8,12 @@ use super::*;
 use crate::git_ops::workflow::{WorkspaceMode, WorkspacePlan};
 use tokio::sync::oneshot;
 
+mod disk;
+mod kept;
+use disk::{Folder, Seen};
+pub use kept::{kept_text, KeptWorktree};
+use kept::{Checkouts, Reasons};
+
 pub const EVENT: &str = "orchestration-workspace-cleanup-request";
 
 #[derive(Clone, Debug, Serialize)]
@@ -23,7 +29,7 @@ pub struct Worktree {
     /// Whether the folder and the local branch were there when the card was
     /// made. The answer compares again: a folder or branch that appeared or
     /// went since is a different situation from the one the person approved.
-    #[serde(skip)]
+    /// The card says which items have no folder left to remove.
     pub(super) folder_present: bool,
     #[serde(skip)]
     pub(super) branch_present: bool,
@@ -63,6 +69,9 @@ pub struct Asked {
     pub named: bool,
     pub run_ids: Vec<String>,
     pub items: Vec<Item>,
+    /// Worktree folders of these runs that are on disk and not on the card.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub kept_worktrees: Vec<KeptWorktree>,
     pub processing: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub approved: Option<bool>,
@@ -88,6 +97,26 @@ pub struct Settled {
     pub id: String,
     pub approved: bool,
     pub items: Vec<ItemResult>,
+    /// The folders that stayed out of the card and are still on disk.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub kept_worktrees: Vec<KeptWorktree>,
+}
+
+/// What a proposal came to: the card, if anything is eligible, and the
+/// worktree folders of its runs that stay out of it.
+#[derive(Debug)]
+pub(crate) struct Proposal {
+    pub asked: Option<Asked>,
+    pub kept_worktrees: Vec<KeptWorktree>,
+}
+
+impl From<Asked> for Proposal {
+    fn from(asked: Asked) -> Self {
+        Self {
+            kept_worktrees: asked.kept_worktrees.clone(),
+            asked: Some(asked),
+        }
+    }
 }
 
 pub(super) fn same_plan(expected: &WorkspacePlan, actual: &WorkspacePlan) -> Result<(), String> {
@@ -399,6 +428,7 @@ impl OrchestrationStore {
         waiter: Option<oneshot::Sender<Settled>>,
     ) -> Result<Option<Asked>, String> {
         self.request_cleanup(chats, actor, Which::Coordinated(run_id), waiter)
+            .map(|proposal| proposal.asked)
     }
 
     pub(crate) fn request_cleanup(
@@ -407,7 +437,7 @@ impl OrchestrationStore {
         actor: &str,
         which: Which<'_>,
         waiter: Option<oneshot::Sender<Settled>>,
-    ) -> Result<Option<Asked>, String> {
+    ) -> Result<Proposal, String> {
         crate::profile::available()?;
         let Scope { runs, named, .. } = self.cleanup_scope(actor, which)?;
         // One outstanding batch per coordinator. Repeated calls cannot silently
@@ -417,9 +447,11 @@ impl OrchestrationStore {
             .into_iter()
             .find(|p| p.chat_key == actor)
         {
-            return Ok(Some(existing));
+            return Ok(existing.into());
         }
         let mut items = Vec::new();
+        let mut reasons = Reasons::default();
+        let mut checkouts = Checkouts::default();
         for run in &runs {
             if run.abandoned || run.status == RunStatus::Closed {
                 continue;
@@ -433,7 +465,7 @@ impl OrchestrationStore {
             let owner = owner.as_str();
             let snapshot = self.snapshot(Some(&run.id))?;
             for task in snapshot.tasks {
-                let Some(_ws) = task.workspace.as_ref().filter(|ws| {
+                let Some(proposed) = task.workspace.as_ref().filter(|ws| {
                     ws.state == WorkspaceState::Retained
                         && !ws.abandoned
                         && ws.plan.managed
@@ -441,38 +473,56 @@ impl OrchestrationStore {
                 }) else {
                     continue;
                 };
-                if self.refresh_workspace(owner, &task.id).is_err()
-                    && self.refresh_swept_cleanup_task(owner, &task.id).is_err()
-                {
+                let recorded = proposed.plan.checkout_root.clone();
+                let refreshed =
+                    self.refresh_workspace(owner, &task.id)
+                        .map(drop)
+                        .or_else(|error| {
+                            self.refresh_swept_cleanup_task(owner, &task.id)
+                                .map_err(|_| error)
+                        });
+                if let Err(error) = refreshed {
+                    reasons.note(
+                        &task.id,
+                        &recorded,
+                        format!("Its delivery could not be refreshed: {error}"),
+                    );
                     continue;
                 }
-                let _operation = self.workspace_ops.lock().map_err(|e| e.to_string())?;
+                let operation = self.workspace_ops.lock().map_err(|e| e.to_string())?;
                 let (_, task) = self.owned_task(owner, &task.id)?;
                 let ws = task.workspace.as_ref().ok_or("Workspace disappeared.")?;
-                {
+                let ready = {
                     let inner = self.inner.lock().map_err(|e| e.to_string())?;
-                    if super::workspaces::cleanup_ready(&inner.data, &task, ws, false).is_err() {
+                    super::workspaces::cleanup_ready(&inner.data, &task, ws, false)
+                };
+                drop(operation);
+                let tree = ready.and_then(|_| {
+                    let evidence = match ws.delivery.as_ref() {
+                        Some(e) if e.merged && !e.dirty => e,
+                        other => return Err(kept::undelivered(other, &ws.plan)),
+                    };
+                    chats.require_lifespan_idle(&ws.plan.checkout_root)?;
+                    let tree = worktree(&ws.plan, &evidence.head_sha)?;
+                    // The same ignored-file guard would refuse these. Unknown
+                    // is not permission; swept roots may have no inventory.
+                    if ws.swept_at.is_none() && tree.ignored_file_count != Some(0) {
+                        return Err(kept::ignored(tree.ignored_file_count));
+                    }
+                    crate::worktree_lifespan::validation_removal_proof(&ws.plan.checkout_root)?;
+                    Ok(tree)
+                });
+                let tree = match tree {
+                    Ok(tree) => tree,
+                    Err(error) => {
+                        reasons.note(&task.id, &ws.plan.checkout_root, error);
                         continue;
                     }
-                }
-                let Some(evidence) = ws.delivery.as_ref().filter(|e| e.merged && !e.dirty) else {
-                    continue;
                 };
-                drop(_operation);
-                if chats.require_lifespan_idle(&ws.plan.checkout_root).is_err() {
-                    continue;
-                }
-                let Ok(tree) = worktree(&ws.plan, &evidence.head_sha) else {
-                    continue;
-                };
-                // The same ignored-file guard would refuse these. Unknown is
-                // not permission; swept roots may have no inventory anymore.
-                if ws.swept_at.is_none() && tree.ignored_file_count != Some(0) {
-                    continue;
-                }
-                if crate::worktree_lifespan::validation_removal_proof(&ws.plan.checkout_root)
-                    .is_err()
-                {
+                // A record whose folder is not there, while its branch is
+                // checked out somewhere else, would only close the record and
+                // read as that checkout's removal. The checkout is listed.
+                if checkouts.elsewhere(&ws.plan).is_some() {
                     continue;
                 }
                 items.push(Item {
@@ -485,52 +535,22 @@ impl OrchestrationStore {
                     worktrees: vec![tree],
                 });
             }
-            if run.workspace_mode != WorkspaceMode::Mission
-                || self.refresh_mission(owner, &run.id).is_err()
-            {
+            if run.workspace_mode != WorkspaceMode::Mission {
                 continue;
             }
-            if !self
-                .coordinated_runs(owner)?
-                .iter()
-                .any(|r| r.run_id == run.id && r.close_eligible)
+            if let Some(item) =
+                self.mission_item(chats, owner, &run.id, &mut reasons, &mut checkouts)?
             {
-                continue;
-            }
-            let (run, plans) = {
-                let inner = self.inner.lock().map_err(|e| e.to_string())?;
-                let run = coordinator(&inner.data, &run.id, owner)?.clone();
-                let plans = super::mission::mission_plans(&inner.data, &run.id);
-                (run, plans)
-            };
-            let trees: Option<Vec<_>> = plans
-                .iter()
-                .map(|plan| {
-                    if chats.require_lifespan_idle(&plan.checkout_root).is_err() {
-                        return None;
-                    }
-                    let delivery = run
-                        .mission_delivery
-                        .iter()
-                        .find(|d| d.checkout_root == plan.checkout_root)?;
-                    worktree(plan, &delivery.evidence.head_sha).ok()
-                })
-                .collect();
-            if let Some(worktrees) = trees {
-                items.push(Item {
-                    id: format!("mission:{}", run.id),
-                    kind: Kind::Mission,
-                    run_id: run.id,
-                    task_id: None,
-                    title: run.objective.clone(),
-                    run_objective: run.objective,
-                    worktrees,
-                });
+                items.push(item);
             }
         }
+        let kept_worktrees = self.left_on_disk(&runs, &items, &reasons, &mut checkouts)?;
         crate::profile::available()?;
         if items.is_empty() {
-            return Ok(None);
+            return Ok(Proposal {
+                asked: None,
+                kept_worktrees,
+            });
         }
         let asked = Asked {
             id: format!("cleanup_{}", compact_id()),
@@ -538,13 +558,14 @@ impl OrchestrationStore {
             named,
             run_ids: runs.into_iter().map(|r| r.id).collect(),
             items,
+            kept_worktrees,
             processing: false,
             approved: None,
             results: Vec::new(),
         };
         let mut pending = self.cleanup_requests.lock().map_err(|e| e.to_string())?;
         if let Some(existing) = pending.values().find(|p| p.asked.chat_key == actor) {
-            return Ok(Some(existing.asked.clone()));
+            return Ok(existing.asked.clone().into());
         }
         pending.insert(
             asked.id.clone(),
@@ -558,7 +579,89 @@ impl OrchestrationStore {
             EVENT,
             &json!({ "state": "appeared", "id": asked.id, "request": asked }),
         );
-        Ok(Some(asked))
+        Ok(asked.into())
+    }
+
+    /// A mission is proposed whole or not at all: one worktree that cannot be
+    /// closed keeps all of them, each with its reason.
+    fn mission_item(
+        &self,
+        chats: &ChatManager,
+        owner: &str,
+        run_id: &str,
+        reasons: &mut Reasons,
+        checkouts: &mut Checkouts,
+    ) -> Result<Option<Item>, String> {
+        let refreshed = self.refresh_mission(owner, run_id).map(drop);
+        let blocker = match refreshed {
+            Err(error) => Some(format!("The mission could not be refreshed: {error}")),
+            Ok(()) => match self
+                .coordinated_runs(owner)?
+                .into_iter()
+                .find(|r| r.run_id == run_id)
+            {
+                Some(r) if r.close_eligible => None,
+                Some(r) => r.close_blocker,
+                None => Some("This mission is already closed.".into()),
+            },
+        };
+        let (run, plans) = {
+            let inner = self.inner.lock().map_err(|e| e.to_string())?;
+            let run = coordinator(&inner.data, run_id, owner)?.clone();
+            let plans = super::mission::mission_plans(&inner.data, run_id);
+            (run, plans)
+        };
+        if let Some(blocker) = blocker {
+            for plan in &plans {
+                reasons.note(run_id, &plan.checkout_root, blocker.clone());
+            }
+            return Ok(None);
+        }
+        let mut worktrees = Vec::new();
+        let mut blocked = Vec::new();
+        for plan in &plans {
+            let tree = chats
+                .require_lifespan_idle(&plan.checkout_root)
+                .and_then(|_| {
+                    let delivery = run
+                        .mission_delivery
+                        .iter()
+                        .find(|d| d.checkout_root == plan.checkout_root)
+                        .ok_or("No delivery has been recorded for it.")?;
+                    worktree(plan, &delivery.evidence.head_sha)
+                });
+            match tree {
+                // Left out for `left_on_disk` to list where it really is.
+                Ok(_) if checkouts.elsewhere(plan).is_some() => blocked.push((
+                    plan,
+                    "Its branch is checked out somewhere the ledger does not record.".into(),
+                )),
+                Ok(tree) => worktrees.push(tree),
+                Err(error) => blocked.push((plan, error)),
+            }
+        }
+        if let Some((first, why)) = blocked.first() {
+            let others = format!(
+                "Another worktree of this mission cannot be closed ({}: {why}), so none is proposed.",
+                first.checkout_root
+            );
+            for (plan, error) in &blocked {
+                reasons.note(run_id, &plan.checkout_root, error.clone());
+            }
+            for plan in &plans {
+                reasons.note(run_id, &plan.checkout_root, others.clone());
+            }
+            return Ok(None);
+        }
+        Ok(Some(Item {
+            id: format!("mission:{}", run.id),
+            kind: Kind::Mission,
+            run_id: run.id,
+            task_id: None,
+            title: run.objective.clone(),
+            run_objective: run.objective,
+            worktrees,
+        }))
     }
 
     /// A swept task cannot be inspected in a working tree. Refresh its
@@ -676,15 +779,18 @@ impl OrchestrationStore {
         tests::progress_emitted(self);
         let mut items = Vec::new();
         for item in &asked.items {
-            let before: Vec<bool> = item
-                .worktrees
-                .iter()
-                .map(|tree| fs::symlink_metadata(&tree.path).is_ok())
-                .collect();
-            let outcome = if !approve {
-                Err("The person declined; nothing was removed.".into())
+            let (status, reason) = if !approve {
+                (
+                    disk::KEPT,
+                    "The person declined; nothing was removed.".into(),
+                )
             } else {
-                (|| {
+                let before: Vec<_> = item
+                    .worktrees
+                    .iter()
+                    .map(|tree| Folder::look(&tree.path))
+                    .collect();
+                let outcome = (|| {
                     crate::profile::available()?;
                     let owner = self.cleanup_item_owner(&asked, &item.run_id)?;
                     match item.kind {
@@ -715,18 +821,20 @@ impl OrchestrationStore {
                             )
                             .map(|_| ()),
                     }
-                })()
-            };
-            let removed_now = item.worktrees.iter().zip(before).filter(|(tree, existed)|
-                *existed && matches!(fs::symlink_metadata(&tree.path), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
-            ).count();
-            let (status, reason) = match outcome {
-                Ok(()) => ("removed", "Removed through the existing Cleanup / Close guards.".into()),
-                Err(error) if approve && removed_now > 0 => (
-                    if removed_now == item.worktrees.len() { "removed" } else { "kept" },
-                    format!("{removed_now}/{} folders were removed before the host reported: {error}. The ledger's per-root delivery records show the remaining work.", item.worktrees.len())
-                ),
-                Err(error) => ("kept", error),
+                })();
+                #[cfg(test)]
+                tests::door_returned(item);
+                let folders: Vec<_> = item
+                    .worktrees
+                    .iter()
+                    .zip(before)
+                    .map(|(tree, before)| Seen {
+                        path: tree.path.clone(),
+                        before,
+                        after: Folder::look(&tree.path),
+                    })
+                    .collect();
+                disk::verdict(outcome, &folders)
             };
             let result = ItemResult {
                 id: item.id.clone(),
@@ -751,6 +859,12 @@ impl OrchestrationStore {
             id: id.into(),
             approved: approve,
             items,
+            kept_worktrees: asked
+                .kept_worktrees
+                .iter()
+                .filter(|kept| Folder::look(&kept.path) != Folder::Gone)
+                .cloned()
+                .collect(),
         };
         let waiting = self
             .cleanup_requests

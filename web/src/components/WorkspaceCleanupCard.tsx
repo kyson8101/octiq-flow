@@ -2,7 +2,7 @@ import { useState } from "react";
 import { ActionIcon } from "./ActionIcon";
 import { once, useInFlight } from "../lib/inFlight";
 import { dropHeld, repeatsAnother } from "../lib/pressGuard";
-import { cleanupAsk, cleanupFlight, cleanupOutcome, cleanupRequest, cleanupResult, type CleanupAsked, type CleanupCard, type ItemResult } from "../lib/workspaceCleanup";
+import { cleanupAsk, cleanupFlight, cleanupLeft, cleanupOutcome, cleanupRequest, cleanupResult, folderOnDisk, onlyRecord, type CleanupAsked, type CleanupCard, type ItemResult, type KeptWorktree } from "../lib/workspaceCleanup";
 import { FoldBody, FoldLine, FoldToggle, useFold } from "./CardFold";
 import { StatusDismiss } from "./ChatStatus";
 import "./WorkspaceCleanupCard.css";
@@ -42,7 +42,13 @@ export function WorkspaceCleanupCard({ card, onAnswer, onDismiss, startOpen = fa
   const completed = request?.items.filter((item) => results.has(item.id)).length ?? 0;
   const kept = request?.items.filter((item) => results.get(item.id)?.status === "kept") ?? [];
   const removed = result?.items.filter((item) => item.status === "removed").length ?? 0;
-  const waiting = request?.approved === undefined ? "Waiting…" : request.approved === false ? "Keeping…" : "Removing…";
+  const gone = result?.items.filter((item) => item.status === "already-gone").length ?? 0;
+  const left = result ? result.keptWorktrees : request?.keptWorktrees;
+  const waiting = (item: CleanupAsked["items"][number]) => request?.approved === undefined ? "Waiting…"
+    : request.approved === false ? "Keeping…" : onlyRecord(item) ? "Closing…" : "Removing…";
+  // With no folder to remove, the answer only closes records and says so.
+  const closing = !!request?.items.some(onlyRecord) && !request.items.some((item) => item.worktrees.some(folderOnDisk));
+  const approval = closing ? "Close all" : "Remove all";
   return (
     <div className={`ask-card workspace-cleanup-card${result ? " is-settled" : processing ? " is-processing" : ""}`}
       role={result || processing ? "group" : "alertdialog"} aria-label={result ? "Workspace cleanup result" : processing ? "Workspace cleanup progress" : "Remove finished worktrees"}
@@ -59,17 +65,18 @@ export function WorkspaceCleanupCard({ card, onAnswer, onDismiss, startOpen = fa
           <span style={{ width: `${count ? (completed / count) * 100 : 0}%` }} />
         </div>
         {kept.length > 0 && <ul className="cleanup-rows">
-          {kept.map((item) => <CleanupRow key={item.id} title={item.title} done={results.get(item.id)} waiting={waiting} />)}
+          {kept.map((item) => <CleanupRow key={item.id} title={item.title} done={results.get(item.id)} waiting={waiting(item)} />)}
         </ul>}
       </>}
       {!result && <FoldLine fold={fold} what={processing ? "all worktrees" : "worktrees to remove"}
-        labels={[processing ? `Show all ${count}` : `${count} ${count === 1 ? "item" : "items"}`]} />}
+        labels={[processing ? `Show all ${count}` : `${count} ${count === 1 ? "item" : "items"}`, cleanupLeft(left)]} />}
       <FoldBody fold={fold}>
         {processing ? <ul className="cleanup-rows">
-          {request?.items.map((item) => <CleanupRow key={item.id} title={item.title} done={results.get(item.id)} waiting={waiting} />)}
+          {request?.items.map((item) => <CleanupRow key={item.id} title={item.title} done={results.get(item.id)} waiting={waiting(item)} />)}
         </ul> : result ? <>
           {removed > 0 && <p className="cleanup-item cleanup-removed">{removed} removed</p>}
-          {result.items.filter((item) => item.status !== "removed").map((item) => (
+          {gone > 0 && <p className="cleanup-item cleanup-removed">{gone} already gone · no folder removed for {gone === 1 ? "it" : "them"}</p>}
+          {result.items.filter((item) => item.status === "kept").map((item) => (
             <div className="cleanup-item" key={item.id}>
               <strong>{originals.get(item.id)?.title ?? item.id}</strong>
               <p className="cleanup-item-status">Kept · {item.reason}</p>
@@ -82,6 +89,7 @@ export function WorkspaceCleanupCard({ card, onAnswer, onDismiss, startOpen = fa
             <CleanupDetails item={item} />
           </div>
         ))}
+        {!!left?.length && <KeptFolders kept={left} />}
       </FoldBody>
       {!result && <>
         {error && <p className="cleanup-error" role="alert">{error}</p>}
@@ -91,12 +99,31 @@ export function WorkspaceCleanupCard({ card, onAnswer, onDismiss, startOpen = fa
             <button type="button" className="ask-btn" disabled={busy} onClick={(event) => { if (!repeatsAnother(event)) void answer(false); }} data-icon-action title="Keep them" aria-label="Keep them">
               <ActionIcon name="keep" label="Keep them" />
             </button>
-            <button type="button" className="ask-btn is-primary" disabled={busy} onClick={(event) => { if (!repeatsAnother(event)) void answer(true); }} data-icon-action title="Remove all" aria-label="Remove all">
-              <ActionIcon name="delete" label="Remove all" />
+            <button type="button" className="ask-btn is-primary" disabled={busy} onClick={(event) => { if (!repeatsAnother(event)) void answer(true); }} data-icon-action title={approval} aria-label={approval}>
+              <ActionIcon name="delete" label={approval} />
             </button>
           </div>
         </div>
       </>}
+    </div>
+  );
+}
+
+const STATUS: Record<ItemResult["status"], string> = { removed: "Removed", kept: "Kept", "already-gone": "Already gone" };
+
+function KeptFolders({ kept }: { kept: KeptWorktree[] }) {
+  return (
+    <div className="cleanup-item">
+      <strong>Still on disk, not on this card</strong>
+      <ul className="cleanup-roots">
+        {kept.map((folder) => (
+          <li className="cleanup-root" key={folder.path}>
+            <span>{folder.title}</span>
+            <span className="cleanup-root-meta">{folder.path}</span>
+            <span className="cleanup-root-meta">{folder.reason}</span>
+          </li>
+        ))}
+      </ul>
     </div>
   );
 }
@@ -107,8 +134,8 @@ function CleanupRow({ title, done, waiting }: { title: string; done?: ItemResult
   return (
     <li className={`cleanup-row${done ? ` is-${done.status}` : ""}`}>
       <span className="cleanup-row-title" title={title}>{title}</span>
-      <span className="cleanup-row-status">{done ? done.status === "removed" ? "Removed" : "Kept" : waiting}</span>
-      {done && done.status !== "removed" && <p className="cleanup-row-reason">{done.reason}</p>}
+      <span className="cleanup-row-status">{done ? STATUS[done.status] : waiting}</span>
+      {done?.status === "kept" && <p className="cleanup-row-reason">{done.reason}</p>}
     </li>
   );
 }
@@ -122,7 +149,8 @@ function CleanupDetails({ item }: { item: CleanupAsked["items"][number] }) {
         <li className="cleanup-root" key={index}>
           <span className="cleanup-root-branch">{worktree.branch} → {worktree.baseBranch} · <span title={worktree.headCommit}>{worktree.headCommit.slice(0, 7)}</span></span>
           <span className="cleanup-root-meta">{worktree.path}</span>
-          {worktree.ignoredFileCount !== 0 && (
+          {!folderOnDisk(worktree) ? <span className="cleanup-root-meta">Folder already gone · only the record closes</span>
+          : worktree.ignoredFileCount !== 0 && (
             <span className="cleanup-root-warn">{worktree.ignoredFileCount === null
               ? "Ignored files unknown"
               : `${worktree.ignoredFileCount} ignored ${worktree.ignoredFileCount === 1 ? "file" : "files"} at stake`}</span>

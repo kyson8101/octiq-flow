@@ -33,6 +33,22 @@ describe("cleanup card reading", () => {
     expect(cleanupOutcome({ ...cleanupSettled, approved: false })).toBe("Nothing removed · kept them all");
   });
 
+  it("counts only folders that are there as removals", () => {
+    const [task, mission] = cleanupAsked.items;
+    const swept = { ...task, worktrees: [{ ...task.worktrees[0], folderPresent: false }] };
+    const mixed = { ...cleanupAsked, items: [swept, mission] };
+    expect(cleanupAsk(mixed)).toBe("Remove 2 finished worktrees and close 1 mission? Their work is merged. 1 more folder is already gone.");
+    const records = { ...cleanupAsked, items: [swept, { ...swept, id: "task-2" }] };
+    expect(cleanupAsk(records)).toBe("Close 2 finished records? Their folders are already gone, so no worktree is removed.");
+    expect(cleanupAsk({ ...records, processing: true, approved: true })).toBe("Closing 2 records…");
+  });
+
+  it("counts what was already gone apart from what was removed", () => {
+    const items = (["removed", "already-gone", "already-gone"] as const).map((status, index) => ({ id: `${index}`, status, reason: "." }));
+    expect(cleanupOutcome({ ...cleanupSettled, items })).toBe("1 removed · 2 already gone");
+    expect(cleanupOutcome({ ...cleanupSettled, items: items.slice(1) })).toBe("Nothing removed · 2 already gone");
+  });
+
   it("names the work in progress for removal, denial and record-only missions", () => {
     const processing = { ...cleanupAsked, processing: true, approved: true };
     expect(cleanupAsk(processing)).toBe("Removing 3 worktrees…");

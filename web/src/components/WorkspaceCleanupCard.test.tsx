@@ -177,7 +177,7 @@ describe("the coordinator's cleanup card", () => {
   it("keeps the complete all-removed outcome in the visible settled heading", () => {
     const items = Array.from({ length: 5 }, (_, i) => ({ id: `task-${i}`, status: "removed" as const, reason: "Done." }));
     const html = draw({ ...receipt, result: { ...cleanupSettled, items } });
-    expect(html).toContain('class="ask-card-title">5 removed · 0 kept</span>');
+    expect(html).toContain('class="ask-card-title">5 removed</span>');
     expect(html).not.toContain("Done.");
   });
 
@@ -193,6 +193,30 @@ describe("the coordinator's cleanup card", () => {
     expect(html).toContain(">1 removed</p>");
     expect(html).toContain(cleanupSettled.items[1].id);
     expect(html).toContain(cleanupSettled.items[1].reason);
+  });
+
+  it("never offers or reports a removal for records whose folders are already gone", () => {
+    const swept = { ...cleanupAsked.items[0], worktrees: [{ ...cleanupAsked.items[0].worktrees[0], folderPresent: false }] };
+    const keptWorktrees = [{ runId: "run-1", title: "Dirty task", path: "/repos/dirty", reason: "It has uncommitted changes." }];
+    const card = { ...cleanupAsked, items: [swept], keptWorktrees };
+    const folded = draw(card);
+    expect(folded).toContain('aria-label="Close all"');
+    expect(folded).not.toContain("Remove all");
+    expect(folded).toContain("1 other folder still on disk");
+    expect(folded).not.toContain("/repos/dirty");
+    const open = draw(card, true);
+    expect(open).toContain("Folder already gone · only the record closes");
+    expect(open).toContain("/repos/dirty");
+    expect(open).toContain("It has uncommitted changes.");
+    expect(draw({ ...card, processing: true, approved: true }, true)).toContain(">Closing…</span>");
+
+    const results = [{ id: swept.id, status: "already-gone" as const, reason: "The folder was already gone." }];
+    expect(draw({ ...card, processing: true, approved: true, results }, true)).toContain(">Already gone</span>");
+    const settled = draw({ id: card.id, chatKey: card.chatKey, request: card, result: { id: card.id, approved: true, items: results, keptWorktrees } }, true);
+    expect(settled).toContain("Nothing removed · 1 already gone · 1 other folder still on disk");
+    expect(settled).toContain("1 already gone · no folder removed for it");
+    expect(settled).toContain("/repos/dirty");
+    expect(settled).not.toContain("Kept ·");
   });
 
   it("carries the same pending identity that the badge reveals", () => {

@@ -20,6 +20,21 @@ pub(super) fn progress_emitted(store: &OrchestrationStore) {
     });
 }
 
+type AfterDoor = Box<dyn FnOnce(&Item)>;
+
+thread_local! {
+    // What the disk holds between a removal door's answer and the card
+    // looking at the item's folders.
+    static AFTER_DOOR: std::cell::RefCell<Option<AfterDoor>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+pub(super) fn door_returned(item: &Item) {
+    if let Some(hook) = AFTER_DOOR.with(|slot| slot.borrow_mut().take()) {
+        hook(item);
+    }
+}
+
 struct ProgressProbe;
 
 impl ProgressProbe {
@@ -244,8 +259,27 @@ fn empty_and_unsafe_workspaces_create_no_card() {
     fs::write(repo.dir.join("ignore"), "private.txt\n").unwrap();
     fs::write(Path::new(&ignored.cwd).join("private.txt"), "at stake").unwrap();
     recovered_gate(&store, &run, &gated_task.id);
-    assert!(ask(&store, &run).is_none());
+    let proposal = propose(&store, &run);
+    assert!(proposal.asked.is_none());
     assert!(store.cleanup_request_pending().unwrap().is_empty());
+    assert_eq!(
+        proposal.kept_worktrees.len(),
+        6,
+        "{:?}",
+        proposal.kept_worktrees
+    );
+    for (attempt, why) in [
+        (&live, "not retained"),
+        (&unmerged, "is not merged into main"),
+        (&dirty, "uncommitted changes"),
+        (&abandoned, "abandoned"),
+        (&gated, "decision"),
+        (&ignored, "1 ignored file"),
+    ] {
+        let kept = kept_for(&proposal.kept_worktrees, &attempt.task_id);
+        assert_eq!(Path::new(&kept.path), Path::new(&attempt.cwd));
+        assert!(kept.reason.contains(why), "{why}: {}", kept.reason);
+    }
     assert!(store
         .snapshot(Some(&run.id))
         .unwrap()
@@ -466,7 +500,7 @@ fn swept_task_uses_the_kept_head_and_current_base_without_rebuilding() {
     let card = ask(&store, &run).unwrap();
     assert_eq!(card.items[0].worktrees[0].ignored_file_count, None);
     let result = approve(&store, &card);
-    assert_eq!(result.items[0].status, "removed", "{:?}", result.items);
+    assert_eq!(result.items[0].status, "already-gone", "{:?}", result.items);
     assert!(!Path::new(&first.cwd).exists());
 }
 
@@ -537,7 +571,9 @@ fn ask_named(
     ids: &[&Run],
 ) -> Result<Option<Asked>, String> {
     let ids: Vec<String> = ids.iter().map(|r| r.id.clone()).collect();
-    store.request_cleanup(&ChatManager::default(), actor, Which::Named(&ids), None)
+    store
+        .request_cleanup(&ChatManager::default(), actor, Which::Named(&ids), None)
+        .map(|proposal| proposal.asked)
 }
 
 #[test]
@@ -681,7 +717,7 @@ fn a_mission_with_no_checkout_closes_on_approval_when_nothing_is_at_stake() {
     assert!(matches!(card.items[0].kind, Kind::Mission));
     assert!(card.items[0].worktrees.is_empty());
     let result = approve(&store, &card);
-    assert_eq!(result.items[0].status, "removed", "{:?}", result.items);
+    assert_eq!(result.items[0].status, "already-gone", "{:?}", result.items);
     assert_eq!(
         store.snapshot(Some(&run.id)).unwrap().runs[0].status,
         RunStatus::Closed
@@ -703,7 +739,7 @@ fn a_mission_whose_folder_is_gone_closes_even_with_no_saved_delivery() {
     let card = ask_named(&store, "chat:person", &[&run]).unwrap().unwrap();
     assert!(matches!(card.items[0].kind, Kind::Mission));
     let result = approve(&store, &card);
-    assert_eq!(result.items[0].status, "removed", "{:?}", result.items);
+    assert_eq!(result.items[0].status, "already-gone", "{:?}", result.items);
     assert_eq!(
         store.snapshot(Some(&run.id)).unwrap().runs[0].status,
         RunStatus::Closed
@@ -734,7 +770,7 @@ fn a_merged_mission_whose_folder_and_branch_are_both_gone_closes() {
     let card = ask_named(&store, "chat:person", &[&run]).unwrap().unwrap();
     assert!(matches!(card.items[0].kind, Kind::Mission));
     let result = approve(&store, &card);
-    assert_eq!(result.items[0].status, "removed", "{:?}", result.items);
+    assert_eq!(result.items[0].status, "already-gone", "{:?}", result.items);
     let saved = store.snapshot(Some(&run.id)).unwrap().runs[0].clone();
     assert_eq!(saved.status, RunStatus::Closed);
     assert_eq!(saved.mission_delivery.len(), 1);
@@ -1119,7 +1155,7 @@ fn a_swept_task_whose_branch_is_gone_too_is_cleaned_from_its_merged_delivery() {
     let card = ask(&store, &run).expect("a card for the swept task");
     assert_eq!(card.items.len(), 1, "{:?}", card.items);
     let result = approve(&store, &card);
-    assert_eq!(result.items[0].status, "removed", "{:?}", result.items);
+    assert_eq!(result.items[0].status, "already-gone", "{:?}", result.items);
     let state = task_workspace_state(&store, &run, &task.id);
     assert_eq!(state, WorkspaceState::Cleaned);
 }
@@ -1185,8 +1221,25 @@ fn a_folder_that_exists_is_never_treated_as_gone() {
     set_status(&store, &run, RunStatus::Completed);
     // The branch has an unmerged commit: still at stake, still kept.
     repo.commit(&first.cwd, "later.txt", "unmerged mission work");
-    let cards = ask_named(&store, "chat:person", &[&run]).unwrap();
-    assert!(cards.is_none(), "an unmerged mission is not proposed");
+    let proposal = store
+        .request_cleanup(
+            &ChatManager::default(),
+            "chat:person",
+            Which::Named(std::slice::from_ref(&run.id)),
+            None,
+        )
+        .unwrap();
+    assert!(
+        proposal.asked.is_none(),
+        "an unmerged mission is not proposed"
+    );
+    assert_eq!(proposal.kept_worktrees.len(), 1);
+    assert_eq!(proposal.kept_worktrees[0].task_id, None);
+    assert!(
+        proposal.kept_worktrees[0].reason.contains("merged"),
+        "{:?}",
+        proposal.kept_worktrees
+    );
     assert!(Path::new(&first.cwd).exists());
 }
 
@@ -1405,4 +1458,173 @@ fn a_mission_whose_container_moved_away_is_kept_not_closed() {
         RunStatus::Closed
     );
     assert!(moved.exists(), "nothing was touched");
+}
+
+// --- The status comes from the disk (feedback 66171afd) ---
+
+fn propose(store: &OrchestrationStore, run: &Run) -> Proposal {
+    store
+        .request_cleanup(
+            &ChatManager::default(),
+            "chat:master",
+            Which::Coordinated(Some(&run.id)),
+            None,
+        )
+        .unwrap()
+}
+
+fn kept_for<'a>(kept: &'a [KeptWorktree], task_id: &str) -> &'a KeptWorktree {
+    kept.iter()
+        .find(|k| k.task_id.as_deref() == Some(task_id))
+        .unwrap_or_else(|| panic!("{task_id} is not listed: {kept:?}"))
+}
+
+/// A merged, finished task whose delivery is saved and whose folder the sweep
+/// has taken: the kind of record every one of the 145 false removals was.
+fn swept(repo: &Repo, store: &OrchestrationStore, run: &Run) -> Attempt {
+    let (_, attempt) = prepare(store, run);
+    merged(repo, &attempt);
+    finish(store, &attempt);
+    store
+        .refresh_workspace("chat:master", &attempt.task_id)
+        .unwrap();
+    crate::git_ops::lifespan::remove(&repo.root, &attempt.cwd, false).unwrap();
+    store.lifespan_record_swept(&attempt.cwd, 100).unwrap();
+    attempt
+}
+
+#[test]
+fn a_door_that_answers_ok_while_the_folder_is_on_disk_reports_kept() {
+    let (repo, store, run) = setup(WorkspaceMode::Worktree);
+    let (_, first) = prepare(&store, &run);
+    merged(&repo, &first);
+    finish(&store, &first);
+    let card = ask(&store, &run).unwrap();
+    let (root, folder) = (repo.root.clone(), first.cwd.clone());
+    AFTER_DOOR.with(|slot| {
+        *slot.borrow_mut() = Some(Box::new(move |_| {
+            assert!(!Path::new(&folder).exists(), "the door removed it");
+            crate::git_ops::lifespan::git(&root, &["worktree", "add", "--detach", &folder])
+                .unwrap();
+        }))
+    });
+    let result = approve(&store, &card);
+    assert!(Path::new(&first.cwd).exists());
+    assert_eq!(result.items[0].status, "kept", "{:?}", result.items);
+    assert!(
+        result.items[0].reason.contains("still on disk"),
+        "{:?}",
+        result.items
+    );
+}
+
+#[test]
+fn a_batch_says_removed_only_of_the_folder_it_removed() {
+    let (repo, store, run) = setup(WorkspaceMode::Worktree);
+    let gone = swept(&repo, &store, &run);
+    let (_, real) = prepare(&store, &run);
+    merged(&repo, &real);
+    finish(&store, &real);
+    // A record that claims Cleaned while its folder is still there.
+    let (_, claimed) = prepare(&store, &run);
+    merged(&repo, &claimed);
+    finish(&store, &claimed);
+    store
+        .mutate(|data| {
+            data.tasks
+                .get_mut(&claimed.task_id)
+                .unwrap()
+                .workspace
+                .as_mut()
+                .unwrap()
+                .state = WorkspaceState::Cleaned;
+            Ok(())
+        })
+        .unwrap();
+    let card = ask(&store, &run).unwrap();
+    assert_eq!(card.items.len(), 2, "{:?}", card.items);
+    assert_eq!(card.kept_worktrees.len(), 1, "{:?}", card.kept_worktrees);
+    let listed = kept_for(&card.kept_worktrees, &claimed.task_id);
+    assert!(
+        listed.reason.contains("records this workspace as cleaned"),
+        "{}",
+        listed.reason
+    );
+    let result = approve(&store, &card);
+    let status = |attempt: &Attempt| {
+        result
+            .items
+            .iter()
+            .find(|i| i.id == format!("task:{}", attempt.task_id))
+            .map(|i| i.status.as_str())
+    };
+    assert_eq!(status(&real), Some("removed"), "{:?}", result.items);
+    assert!(!Path::new(&real.cwd).exists());
+    assert_eq!(status(&gone), Some("already-gone"), "{:?}", result.items);
+    assert_eq!(status(&claimed), None);
+    assert!(Path::new(&claimed.cwd).exists());
+    assert_eq!(result.kept_worktrees.len(), 1);
+    assert_eq!(
+        Path::new(&result.kept_worktrees[0].path),
+        Path::new(&claimed.cwd)
+    );
+}
+
+#[test]
+fn a_checkout_the_ledger_records_elsewhere_is_listed_not_proposed() {
+    let (repo, store, run) = setup(WorkspaceMode::Worktree);
+    let attempt = swept(&repo, &store, &run);
+    let moved = repo.dir.join("moved-checkout");
+    let moved = moved.to_string_lossy().into_owned();
+    repo.git(&["worktree", "add", &moved, &attempt.branch]);
+    let proposal = propose(&store, &run);
+    assert!(proposal.asked.is_none(), "{:?}", proposal.asked);
+    let listed = kept_for(&proposal.kept_worktrees, &attempt.task_id);
+    assert_eq!(
+        crate::paths::canonicalize(&listed.path).unwrap(),
+        crate::paths::canonicalize(&moved).unwrap()
+    );
+    assert!(
+        listed.reason.contains(attempt.cwd.trim_end_matches('/')),
+        "{}",
+        listed.reason
+    );
+    assert!(Path::new(&moved).exists());
+}
+
+/// The repository was reached under another name when the task was planned
+/// (a renamed folder left behind as a symlink): the identity guard refuses,
+/// and the folder must be told, not passed over.
+#[cfg(unix)]
+#[test]
+fn a_worktree_the_delivery_check_refuses_is_listed_with_the_refusal() {
+    let (repo, store, run) = setup(WorkspaceMode::Worktree);
+    let (_, first) = prepare(&store, &run);
+    merged(&repo, &first);
+    finish(&store, &first);
+    let alias = repo.dir.join("renamed-project");
+    std::os::unix::fs::symlink(&repo.root, &alias).unwrap();
+    store
+        .mutate(|data| {
+            data.tasks
+                .get_mut(&first.task_id)
+                .unwrap()
+                .workspace
+                .as_mut()
+                .unwrap()
+                .plan
+                .repository_root = alias.to_string_lossy().into_owned();
+            Ok(())
+        })
+        .unwrap();
+    let proposal = propose(&store, &run);
+    assert!(proposal.asked.is_none(), "{:?}", proposal.asked);
+    let listed = kept_for(&proposal.kept_worktrees, &first.task_id);
+    assert_eq!(Path::new(&listed.path), Path::new(&first.cwd));
+    assert!(
+        listed.reason.contains("different repository"),
+        "{}",
+        listed.reason
+    );
+    assert!(Path::new(&first.cwd).exists());
 }
