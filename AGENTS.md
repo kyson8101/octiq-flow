@@ -94,7 +94,11 @@ apart. Leave the Cargo feature as it is; these variables are a local override.
 
 ## Versioning
 
-Every release increments the patch version by one (`0.1.0` → `0.1.1`). The
+Versions are calendar versions, `YY.MM.N`: the two-digit year, the month,
+and a counter that starts at `0` with each month's first release and goes up
+by one per release in that month (`26.12.0`, `26.12.1`, then `27.1.0`). No
+leading zeros anywhere (`26.12.001` and `27.01.0` are not semver, and Cargo and
+npm both refuse them). The scheme replaced `0.3.55` on 2026-12-04. The
 single source of truth is `src-tauri/Cargo.toml`; update it and let Cargo refresh
 the `octiq-flow` entry in `src-tauri/Cargo.lock`. The web build reads the Cargo
 version automatically, so do not mirror the release version in

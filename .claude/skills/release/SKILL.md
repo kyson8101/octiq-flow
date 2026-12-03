@@ -120,7 +120,9 @@ failures block the release; known, triaged failures are named in the report.
 
 ## Step 3 — Version bump on `develop`
 
-Every release is the next patch version. The single source is
+The version is `YY.MM.N` (see AGENTS.md, Versioning): this release's year and
+month, and N one past the last release of that month, or `0` for the month's
+first release. No leading zeros. The single source is
 `src-tauri/Cargo.toml`:
 
 ```bash
