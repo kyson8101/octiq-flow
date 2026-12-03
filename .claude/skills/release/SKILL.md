@@ -177,6 +177,10 @@ those are listed in the report.
 
 ## Step 6 — Build both halves locally
 
+Build in the primary checkout with `main` checked out at the commit Step 4
+fast-forwarded to. A deploy is always built from `main`, never from `develop`
+or a task branch (the person, 2026-12-03).
+
 ```bash
 pnpm --dir web build
 cd src-tauri && cargo build --profile release-local --bin octiq-server
@@ -256,13 +260,16 @@ Close), never left open. A mission the host does not call eligible is listed.
 ## Local-only deploy
 
 Only when the person explicitly asks for a local deploy and NOT a release: run
-Steps 0, 2 (Mac only), 6 and 7, from the branch they name. Say plainly that
-`main`, npm and Windows were not touched.
+Steps 0, 2 (Mac only), 6 and 7, always from `main` (the person, 2026-12-03).
+Never deploy `develop` or a task branch; if what they want is not on `main`
+yet, say so and stop, because it needs a release first. Say plainly that npm
+and Windows were not touched.
 
 ## Rules
 
 - The order is fixed. Never tag before the restart is verified, never push
-  `main` before every platform built green, never release from a task branch.
+  `main` before every platform built green, never release or deploy from
+  anything but `main`.
 - Never force-push, rebase to get a push through, `--force` a worktree removal
   or `-D` a branch.
 - Never restart without asking in the same turn.
