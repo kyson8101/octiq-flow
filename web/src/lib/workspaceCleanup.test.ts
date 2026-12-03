@@ -1,10 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { applyCleanupEvent, CleanupRequests, cleanupAsk, cleanupOutcome, cleanupRequest, cleanupResult, type CleanupEvent } from "./workspaceCleanup";
+import { applyCleanupEvent, CleanupRequests, cleanupAsk, cleanupOutcome, cleanupRequest, cleanupResult, folderShare, type CleanupEvent } from "./workspaceCleanup";
 import { pendingReading, pendingLabel, pendingTone, WAIT_SOURCES } from "./pendingActions";
 import { EMPTY_ORCHESTRATION } from "./orchestration";
 import { waitingChats } from "./chatWait";
 
-import { cleanupAsked, cleanupSettled } from "./__fixtures__/workspaceCleanup";
+import { cleanupAsked, cleanupPartlyGone, cleanupSettled } from "./__fixtures__/workspaceCleanup";
 
 describe("cleanup card reading", () => {
   it("uses one batch identity for the badge, chat row and coordinator park", () => {
@@ -31,6 +31,34 @@ describe("cleanup card reading", () => {
   it("reports host outcomes and never calls a denial removed", () => {
     expect(cleanupOutcome(cleanupSettled)).toBe("1 removed · 1 kept");
     expect(cleanupOutcome({ ...cleanupSettled, approved: false })).toBe("Nothing removed · kept them all");
+  });
+
+  it("counts only folders that are there as removals", () => {
+    const [task, mission] = cleanupAsked.items;
+    const swept = { ...task, worktrees: [{ ...task.worktrees[0], folderPresent: false }] };
+    const mixed = { ...cleanupAsked, items: [swept, mission] };
+    expect(cleanupAsk(mixed)).toBe("Remove 2 finished worktrees and close 1 mission? Their work is merged. 1 more folder is already gone.");
+    const records = { ...cleanupAsked, items: [swept, { ...swept, id: "task-2" }] };
+    expect(cleanupAsk(records)).toBe("Close 2 finished records? Their folders are already gone, so no worktree is removed.");
+    expect(cleanupAsk({ ...records, processing: true, approved: true })).toBe("Closing 2 records…");
+  });
+
+  it("counts what was already gone apart from what was removed", () => {
+    const items = (["removed", "already-gone", "already-gone"] as const).map((status, index) => ({ id: `${index}`, status, reason: "." }));
+    expect(cleanupOutcome({ ...cleanupSettled, items })).toBe("1 removed · 2 already gone");
+    expect(cleanupOutcome({ ...cleanupSettled, items: items.slice(1) })).toBe("Nothing removed · 2 already gone");
+  });
+
+  it("never says nothing was removed when a folder went, and shows the part from the host's counts", () => {
+    const [part] = cleanupPartlyGone.items;
+    expect(cleanupOutcome(cleanupPartlyGone)).toBe("1 of 2 folders removed (partial)");
+    expect(folderShare(part.folders!)).toBe("1 of 2 folders removed · 1 already gone");
+    const stuck = { id: "2", status: "kept" as const, reason: "Nothing was removed.", folders: { total: 3, removedNow: 1, alreadyGone: 0, kept: 2 } };
+    expect(folderShare(stuck.folders)).toBe("1 of 3 folders removed · 2 kept");
+    const gone = { id: "3", status: "already-gone" as const, reason: ".", folders: { total: 1, removedNow: 0, alreadyGone: 1, kept: 0 } };
+    const items = [{ id: "1", status: "removed" as const, reason: "." }, part, stuck, gone];
+    expect(cleanupOutcome({ ...cleanupSettled, items })).toBe("1 removed · 2 of 5 folders removed (partial) · 1 already gone · 1 kept");
+    expect(cleanupOutcome({ ...cleanupSettled, items: [gone] })).toBe("Nothing removed · 1 already gone");
   });
 
   it("names the work in progress for removal, denial and record-only missions", () => {

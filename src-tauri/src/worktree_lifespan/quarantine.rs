@@ -97,36 +97,82 @@ fn present(path: &str) -> bool {
     fs::symlink_metadata(path).is_ok()
 }
 
+/// Where a checkout that is not at its own path may still be.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Aside {
+    No,
+    /// A record names the path and there is a folder at this quarantine path.
+    At(String),
+    /// It could not be told, and why. Unknown keeps.
+    Unknown(String),
+}
+
+/// One spelling of a recorded path, for matching only. Case is ignored: on a
+/// filesystem that ignores it both spellings are one folder, and where it does
+/// not, a doubt keeps.
+fn matched(path: &str) -> String {
+    crate::paths::canonical_target(Path::new(path))
+        .map(|p| crate::paths::simplified(&p).to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.into())
+        .to_lowercase()
+}
+
 /// Whether a quarantine record still names `original` with a folder at its
 /// quarantine path: that checkout is not gone, it is aside. Anything this
-/// cannot read is a yes (unknown keeps), and a record whose folder is gone
-/// (the removal finished, the record was not dropped) is not one.
-pub(crate) fn holds(original: &str) -> bool {
+/// cannot read is `Unknown`, and a record whose folder is gone (the removal
+/// finished, the record was not dropped) does not count.
+pub(crate) fn aside(original: &str) -> Aside {
+    let unknown = |why: String| Aside::Unknown(format!("the quarantine records: {why}"));
     let entries = match fs::read_dir(records_dir()) {
         Ok(entries) => entries,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return false,
-        Err(_) => return true,
+        // No folder of records, unless the whole profile is what went away.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return match crate::profile::available() {
+                Ok(_) => Aside::No,
+                Err(why) => unknown(why),
+            }
+        }
+        Err(e) => return unknown(e.to_string()),
     };
+    let wanted = matched(original);
+    let mut doubt = None;
     for entry in entries {
-        let Ok(entry) = entry else { return true };
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(e) => return unknown(e.to_string()),
+        };
         let name = entry.file_name().to_string_lossy().into_owned();
         if name.starts_with('.') || !name.ends_with(".json") {
             continue;
         }
-        let Ok(bytes) = fs::read(entry.path()) else {
-            return true;
+        let record = match fs::read(entry.path()) {
+            Ok(bytes) => serde_json::from_slice::<Record>(&bytes).map_err(|e| e.to_string()),
+            // Dropped since it was listed.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => Err(e.to_string()),
         };
-        match serde_json::from_slice::<Record>(&bytes) {
-            Ok(record) => {
-                if Path::new(&record.original) == Path::new(original) && present(&record.quarantine)
-                {
-                    return true;
-                }
+        let record = match record {
+            Ok(record) => record,
+            Err(why) => {
+                doubt = Some(unknown(format!("{name}: {why}")));
+                continue;
             }
-            Err(_) => return true,
+        };
+        if matched(&record.original) != wanted {
+            continue;
+        }
+        match fs::symlink_metadata(&record.quarantine) {
+            Ok(_) => return Aside::At(record.quarantine),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => doubt = Some(unknown(format!("{}: {e}", record.quarantine))),
         }
     }
-    false
+    doubt.unwrap_or(Aside::No)
+}
+
+/// Whether `original` is, or may be, aside in quarantine.
+pub(crate) fn holds(original: &str) -> bool {
+    aside(original) != Aside::No
 }
 
 /// The name a quarantine record trusts: the one this host makes, either the
@@ -144,6 +190,9 @@ thread_local! {
     /// Runs after the quarantine name was found free and before the move, so
     /// a test can make that name between the two.
     pub(super) static BEFORE_MOVE: std::cell::RefCell<Option<fn(&str)>> = const { std::cell::RefCell::new(None) };
+    /// Runs on the moved checkout before its proof, so a test can make the
+    /// proof fail and the way back be refused.
+    pub(super) static AFTER_MOVE: std::cell::RefCell<Option<fn(&str)>> = const { std::cell::RefCell::new(None) };
 }
 
 /// Whether anything holds the quarantined folder: a working folder or an open
@@ -220,6 +269,10 @@ pub(super) fn remove(
         Ok(record) => record,
         Err(why) => return Err(why),
     };
+    #[cfg(test)]
+    if let Some(hook) = AFTER_MOVE.with(|hook| hook.borrow_mut().take()) {
+        hook(&record.quarantine);
+    }
     if let Err(why) = held(&record.quarantine).and_then(|()| verify(&record.quarantine)) {
         return Err(put_back(&record, &why));
     }
@@ -297,7 +350,7 @@ fn put_back(record: &Record, why: &str) -> String {
     match restore(record) {
         Ok(()) => format!("{why}; the folder was put back and kept."),
         Err(e) => format!(
-            "{why}; the folder could not be put back ({e}). It stays at {} and the host tries again at its next sweep; nothing was removed.",
+            "{why}; the folder could not be put back ({e}). It stays at {} and the host tries again at its next sweep.",
             record.quarantine
         ),
     }

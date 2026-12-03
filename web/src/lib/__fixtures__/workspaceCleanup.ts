@@ -13,3 +13,8 @@ export const cleanupSettled: CleanupSettled = { id: "batch-1", approved: true, i
   { id: "task-1", status: "removed", reason: "The merged worktree was removed." },
   { id: "mission-1", status: "kept", reason: "A task still holds this mission. All folders remain." },
 ] };
+/** A mission of two roots: one removed now, the other gone before the answer. */
+export const cleanupPartlyGone: CleanupSettled = { id: "batch-1", approved: true, items: [
+  { id: "mission-1", status: "already-gone", reason: "One was removed now.",
+    folders: { total: 2, removedNow: 1, alreadyGone: 1, kept: 0 } },
+] };

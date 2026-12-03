@@ -26,6 +26,16 @@ mod raw;
 pub(crate) fn quarantine_holds(path: &str) -> bool {
     quarantine::holds(path)
 }
+pub(crate) use quarantine::Aside;
+/// Where the checkout recorded at `path` is, when a removal moved it aside.
+pub(crate) fn quarantine_aside(path: &str) -> Aside {
+    quarantine::aside(path)
+}
+/// The next removal on this thread runs `hook` on the checkout it moved aside.
+#[cfg(test)]
+pub(crate) fn after_quarantine_move(hook: fn(&str)) {
+    quarantine::AFTER_MOVE.with(|slot| *slot.borrow_mut() = Some(hook));
+}
 
 /// The same at-stake inventory used by every removal; unknown is never zero.
 pub(crate) fn at_stake_ignored_count(path: &str) -> Option<u64> {
@@ -1168,6 +1178,14 @@ fn status_hash(
         }
     }
     Ok(format!("{:x}", h.finalize()))
+}
+/// Each linked checkout of `repo` that holds a branch, as (branch, folder).
+pub(crate) fn linked_branches(repo: &str) -> Result<Vec<(String, String)>, String> {
+    Ok(checkouts(repo)?
+        .into_iter()
+        .filter(|c| !c.primary)
+        .filter_map(|c| Some((c.branch?, c.path)))
+        .collect())
 }
 #[derive(Clone)]
 struct Checkout {

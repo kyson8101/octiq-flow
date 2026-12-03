@@ -1992,6 +1992,9 @@ async fn orchestration_handler(
 /// its MCP deadline; the host-held card outlives this call and its result is
 /// delivered through the durable orchestration inbox.
 async fn workspace_cleanup_request(ctx: &Ctx, caller: HookCaller, args: Value) -> Response {
+    use crate::orchestration::cleanup_request::{kept_text, Proposal};
+    const NO_CARD: &str =
+        "No finished workspaces are eligible for Cleanup or mission Close. No card was created.";
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase", deny_unknown_fields)]
     struct Ask {
@@ -2073,8 +2076,8 @@ async fn workspace_cleanup_request(ctx: &Ctx, caller: HookCaller, args: Value) -
             tokio::spawn(async move {
                 let prepared = preparing.await;
                 let body = match prepared {
-                    Ok(Ok(Some(card))) => format!("The workspace cleanup card {} is now up for the person's decision. Nothing has been removed. Its result will arrive as a host notification.", card.id),
-                    Ok(Ok(None)) => "No finished workspaces are eligible for Cleanup or mission Close. No card was created.".into(),
+                    Ok(Ok(Proposal { asked: Some(card), .. })) => format!("The workspace cleanup card {} is now up for the person's decision. Nothing has been removed. Its result will arrive as a host notification.{}", card.id, kept_text(&card.kept_worktrees)),
+                    Ok(Ok(Proposal { asked: None, kept_worktrees })) => format!("{NO_CARD}{}", kept_text(&kept_worktrees)),
                     Ok(Err(error)) => format!("The workspace cleanup proposal failed; nothing was removed: {error}"),
                     Err(error) => format!("The workspace cleanup proposal did not finish; nothing was removed: {error}"),
                 };
@@ -2095,11 +2098,18 @@ async fn workspace_cleanup_request(ctx: &Ctx, caller: HookCaller, args: Value) -
         }
     };
     let asked = match prepared {
-        Ok(Ok(Some(asked))) => asked,
-        Ok(Ok(None)) => {
-            return respond(json!({"result": {
-                "status": "empty", "text": "No finished workspaces are eligible for Cleanup or mission Close. No card was created."
-            }}))
+        Ok(Ok(Proposal {
+            asked: Some(asked), ..
+        })) => asked,
+        Ok(Ok(Proposal {
+            asked: None,
+            kept_worktrees,
+        })) => {
+            let mut result = json!({"status": "empty", "text": NO_CARD});
+            if !kept_worktrees.is_empty() {
+                result["keptWorktrees"] = json!(kept_worktrees);
+            }
+            return respond(json!({ "result": result }));
         }
         Ok(Err(error)) => return hook_failed(StatusCode::BAD_REQUEST, error),
         Err(error) => return hook_failed(StatusCode::BAD_REQUEST, error.to_string()),
@@ -2110,7 +2120,7 @@ async fn workspace_cleanup_request(ctx: &Ctx, caller: HookCaller, args: Value) -
         }
     }
     respond(json!({"result": {"status": "pending", "request": asked,
-        "text": "The batch cleanup card is up. Nothing has been removed. End this turn; the person's decision and each item's removed/kept result arrive as a host notification turn. Do not request another batch while this card is pending."
+        "text": "The batch cleanup card is up. Nothing has been removed. End this turn; the person's decision and each item's removed / already-gone / kept result arrive as a host notification turn. keptWorktrees lists folders still on disk that are not on the card. Do not request another batch while this card is pending."
     }}))
 }
 

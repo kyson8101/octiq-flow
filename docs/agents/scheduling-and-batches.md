@@ -132,6 +132,12 @@ after that last read, during Git's own removal, is not stopped. Only who propose
 changes; the per-item guards still run, and the coordinator's own path is unchanged. Either way
 `require_user_chat` refuses workers by durable identity even after settlement;
 front desks and room seats (`HookCaller.session_key != chat_key`) are refused.
+**The card says `removed` only of a folder it saw go**: the status is read from
+the disk before and after the door (`removed` / `already-gone` / `kept`), never
+from the door's `Ok`, since a swept record's Cleanup and a record-only Close
+answer `Ok` and remove nothing (feedback 66171afd). A planner filter may drop a
+record from the card but not its folder from `keptWorktrees`
+(`cleanup_request/kept.rs`).
 A mission whose folder is gone (confirmed missing: real ancestors, listed parent without the entry; an offline volume, moved ancestor or link on the path keeps it) or never existed closes when nothing is at stake.
 Empty batches create no card. Pending records are host memory and are lost on
 server restart, never automatically approved. Codex returns pending immediately
