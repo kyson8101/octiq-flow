@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { isUnread, readStamp } from "./unread";
 import type { Conversation } from "./store";
 
@@ -13,10 +13,17 @@ const conversation = (over: Partial<Conversation> = {}): Conversation => ({
 });
 
 describe("readStamp", () => {
-  it("covers the activity being read even on a device behind the host's clock", () => {
-    // The loss: a mark older than the turn's end, written again every render.
+  // The device's own clock, behind and ahead of the host's 5,000.
+  afterEach(() => vi.useRealTimers());
+
+  it.each([4_000, 11_000])("reads exactly what was shown with the device at %i", (now) => {
+    vi.useFakeTimers({ now });
     const watched = conversation({ updatedAt: 5_000 });
-    expect(isUnread({ ...watched, readAt: readStamp(watched.updatedAt, 4_000) }, null)).toBe(false);
+    const readAt = readStamp(watched.updatedAt);
+    // Short of it: a mark written again every render.
+    expect(isUnread({ ...watched, readAt }, null)).toBe(false);
+    // Past it: a later turn the host ends would arrive already read.
+    expect(isUnread({ ...watched, readAt, updatedAt: 5_001 }, null)).toBe(true);
   });
 });
 

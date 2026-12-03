@@ -126,6 +126,18 @@ when 0).
   cannot either. A failed write is owed (`profile_status.owed` names
   `chat activity`, retried by `dispatch::settle_owed`); a restart before the
   folder is back loses it.
+- **A turn that ends with its process is a turn end too.** A crash, a kill, or
+  a Stop whose full stop never came: the exit reaper records it
+  (`turn_ended_with_its_process`, on a thread of its own, preview untouched)
+  when the session was busy or had a Stop unanswered
+  (`ChatSession::turn_unfinished`). A process ended between turns, an idle
+  reaping included, records nothing. A server that is itself stopped records
+  nothing for the turns it takes with it.
+- **A page's clock cannot run the row ahead.** `updatedAt`, `readAt` and
+  `doneAt` sent by a page are held to the host's clock, or to the activity the
+  row already carries (`chat_index::not_ahead`). A page marks a chat read up
+  to the activity it showed, never to its own "now" (`lib/unread.ts`
+  `readStamp`).
 - **A browser save can never rewind it.** `chat_index::upsert` takes a save's
   `latestResponse` only when the save's `latestResponseVersion` equals the
   host's (a page that has heard the current preview may refine its text) and,

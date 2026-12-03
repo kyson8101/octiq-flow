@@ -2389,9 +2389,9 @@ export default function App() {
     if (switchChat) switchTo(switchChat, null, next);
   }, [switchChat, switchTo]);
   // The chat on screen counts as read, and stays that way for as long as it
-  // is the one on screen — this covers both opening it (its own `updatedAt`
-  // is already older than `now`) and it picking up NEW activity while being
-  // watched (an agent finishing a turn, a second device's send landing).
+  // is the one on screen — this covers both opening it and it picking up NEW
+  // activity while being watched (an agent finishing a turn, a second
+  // device's send landing). Either way the mark reaches the activity shown.
   //
   // The second half matters most: without it, a chat you watched finish would
   // flash unread the moment you switched away, because `readAt` was only ever
@@ -2404,7 +2404,7 @@ export default function App() {
   // "On screen" is literal: with a task beside it and no room for both, the
   // pane that is not showing is not read.
   const markRead = useCallback(({ id, updatedAt }: Pick<Conversation, "id" | "updatedAt">) => {
-    const at = readStamp(updatedAt, Date.now());
+    const at = readStamp(updatedAt);
     markChatRead(id, at);
     setConversations((prev) => {
       const list = prev.map((conv) => (conv.id === id ? { ...conv, readAt: at } : conv));

@@ -2,11 +2,10 @@
 //
 // `readAt` lives on the server's index (`chat_index::mark_read`), so it is one
 // fact shared by every device — a chat read on the phone is not still flagged
-// unread on the laptop. `updatedAt` moves on a user SEND too (see the field's
-// own doc comment in store.ts), which matters here: opening a chat and then
-// sending something must not make it read as unread again the instant the
-// send lands, and it does not, because `readAt` was already bumped to "now"
-// by the open, and `updatedAt` moves no further back than that.
+// unread on the laptop. It says how far the activity has been SEEN: it is an
+// `updatedAt` this page showed, never this device's own clock. `updatedAt`
+// moves on a user SEND too (see the field's own doc comment in store.ts), and
+// the chat is on screen for that, so the send is marked read as it shows.
 //
 // The one case this cannot settle by itself is the chat CURRENTLY on screen.
 // Its `updatedAt` can outrun `readAt` in the gap between an agent's reply
@@ -16,12 +15,12 @@
 // of the race.
 import type { Conversation } from "./store";
 
-/** When to stamp a chat read: this device's clock, but never before the
- *  activity being read. The host stamps a turn's end with its own clock, and a
- *  device running behind it would write a mark that leaves the chat unread,
- *  and write it again on every render until its clock caught up. */
-export function readStamp(updatedAt: number, now: number): number {
-  return Math.max(now, updatedAt);
+/** How far showing a chat reads it: to the activity shown, and no further.
+ *  The host stamps a turn's end with its own clock. A mark taken from a device
+ *  running ahead would sit over turns nobody has seen; one from a device
+ *  running behind would leave the chat unread, written again every render. */
+export function readStamp(updatedAt: number): number {
+  return updatedAt;
 }
 
 /** A chat with activity since it was last opened, on any device.

@@ -82,13 +82,8 @@ impl HostPreview {
     /// A clean one also writes its closing words; any other keeps the
     /// previous preview, so what this turn had submitted is withdrawn.
     pub(crate) fn turn_ended(&mut self, session_key: &str, key: &str, closing: Option<&str>) {
-        // The chat's own voice, a worker's included: a row it does not have
-        // is nothing to move.
-        if let Some(id) = key.strip_prefix("chat:").filter(|_| session_key == key) {
-            let at = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |since| since.as_millis() as i64);
-            announce_turn_ends(crate::chat_index::record_turn_end(id, at));
+        if let Some(id) = own_row(session_key, key) {
+            announce_turn_ends(crate::chat_index::record_turn_end(id, ended_now()));
         }
         let Some(id) = Self::chat_id(session_key, key) else {
             return;
@@ -105,6 +100,29 @@ impl HostPreview {
             None => PreviewBatch::global().withdraw(id),
         }
     }
+}
+
+/// The index row a turn of `key` is activity of: the chat's own voice, a
+/// worker's included (a row it does not have is nothing to move).
+fn own_row<'a>(session_key: &str, key: &'a str) -> Option<&'a str> {
+    key.strip_prefix("chat:").filter(|_| session_key == key)
+}
+
+fn ended_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_millis() as i64)
+}
+
+/// The turn of `key` ended with its process, with no full stop read: a crash,
+/// a kill, a Stop. The same activity as a full stop. The preview stays as it
+/// was. Written on a thread of its own: nothing about the exit waits on it.
+pub(super) fn turn_ended_with_its_process(session_key: &str, key: &str) {
+    let Some(id) = own_row(session_key, key) else {
+        return;
+    };
+    let (id, at) = (id.to_owned(), ended_now());
+    std::thread::spawn(move || announce_turn_ends(crate::chat_index::record_turn_end(&id, at)));
 }
 
 /// Tell every page which rows a turn's end moved, or say once per run of

@@ -475,6 +475,11 @@ struct ChatSession {
     /// full stop has not been read yet. Set and cleared under this session's
     /// lock, and gone with the process: nothing else records an unwind.
     cut_off: CutOff,
+    /// A Stop cut off a turn whose full stop has not been read. The session
+    /// reads idle meanwhile (`turn_ended`), so this is what says a turn is
+    /// still unended if the process goes first, whatever `cut_off` says by
+    /// then.
+    stop_unanswered: bool,
     auto_plan_refused: bool,
     auto_plan_turn: AutoPlanTurn,
     auto_plan_attribution: AutoPlanAttribution,
@@ -972,6 +977,12 @@ impl ChatSession {
         }
         self.busy = false;
         self.last_active = Instant::now();
+    }
+
+    /// A turn is under way here, or was stopped and has not reached its
+    /// full stop. A process that ends now ends that turn with it.
+    fn turn_unfinished(&self) -> bool {
+        self.busy || self.stop_unanswered
     }
 
     /// How long this has been sitting still, or `None` while it is working.
@@ -3947,6 +3958,26 @@ pub(crate) mod start_seam {
     }
 }
 
+/// The command line the next start on this thread runs instead of the
+/// provider's, so a test drives the real reader and reaper over a shell
+/// stand-in.
+#[cfg(test)]
+pub(crate) mod launch_seam {
+    use std::cell::RefCell;
+
+    thread_local! {
+        static NEXT: RefCell<Option<String>> = const { RefCell::new(None) };
+    }
+
+    pub(crate) fn set(line: String) {
+        NEXT.with(|next| *next.borrow_mut() = Some(line));
+    }
+
+    pub(super) fn take() -> Option<String> {
+        NEXT.with(|next| next.borrow_mut().take())
+    }
+}
+
 /// A provider switch starts a fresh native session, but not a fresh user chat.
 /// The earlier turns are JSON made by the browser's provider-neutral reducer;
 /// keep them data here and put the actual new message last and unambiguous.
@@ -4766,6 +4797,8 @@ fn start_session_with_recovery(
         preferences: preferences.as_deref(),
     };
     let line = provider.build_command(&launch);
+    #[cfg(test)]
+    let line = launch_seam::take().unwrap_or(line);
     // What the provider reads from files rather than its command line:
     // Antigravity's plugin carrying OctiqFlow's MCP server and rules. A
     // launch that would have no way to report is refused, naming the file.
@@ -5066,6 +5099,7 @@ fn start_session_with_recovery(
         busy: has_prompt && (!prompt.trim().is_empty() || !images.is_empty()),
         last_active: Instant::now(),
         cut_off: CutOff::No,
+        stop_unanswered: false,
         auto_plan_refused: false,
         auto_plan_turn: AutoPlanTurn::default(),
         auto_plan_attribution: AutoPlanAttribution::Ready,
@@ -5800,18 +5834,25 @@ fn start_session_with_recovery(
         let key = key.clone();
         let session = session.clone();
         thread::spawn(move || {
-            let code = loop {
-                let status = {
+            let (code, mid_turn) = loop {
+                let ended = {
                     let Ok(mut s) = session.lock() else {
-                        break None;
+                        break (None, false);
                     };
-                    s.child.try_wait().ok().flatten()
+                    let status = s.child.try_wait().ok().flatten();
+                    status.map(|status| (status.code(), s.turn_unfinished()))
                 };
-                match status {
-                    Some(st) => break st.code(),
+                match ended {
+                    Some(ended) => break ended,
                     None => thread::sleep(std::time::Duration::from_millis(200)),
                 }
             };
+            // A crash, a kill or a Stop that no full stop answered ends the
+            // turn all the same. Before any early return: a replaced launch
+            // ended its turn too. A process reaped between turns adds nothing.
+            if mid_turn {
+                turn_ended_with_its_process(&session_key_for_exit, &key);
+            }
 
             // An old reaper must never remove a replacement that was started
             // under the same key. That was harmless while every process lived
@@ -6486,6 +6527,7 @@ fn end_turn_locked(
         codex.active_turn_id = None;
     }
     session.cut_off = CutOff::No;
+    session.stop_unanswered = false;
     session.turn_ended();
     let wrap_up = manager.completion_at_full_stop(session_key, session, clean);
     // A runtime switch the person asked for during this turn applies at this
