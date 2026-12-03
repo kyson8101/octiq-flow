@@ -1059,7 +1059,7 @@ export function Composer({
           onClose={() => setFilePicker(false)}
         />
       )}
-      <div className="composer-box">
+      <div className={opensCommand(text) ? "composer-box is-command" : "composer-box"}>
         {(attached.length > 0 || attachError || cleared || savingPastes > 0) && (
           <div className="attach">
             {attached.map((a) => (

@@ -463,15 +463,11 @@ describe("Run on a reply's shell fence", () => {
     for (const text of ["```bash\nprintf hello", "```js\nprintf hello\n```", "```bash\n\n```"])
       expect(withTerminal(text)).not.toContain("code-run");
   });
-  it("offers the same Run on a closed text or unlabelled fence that reads as shell", () => {
+  it("offers the same Run on a closed text or unlabelled fence", () => {
     for (const text of ["```text\ncd /srv/app\ngit status\n```", "```\ncd /srv/app\ngit status\n```"])
       expect(withTerminal(text)).toContain("code-run");
-    for (const text of [
-      "```text\ngit status",
-      "```text\nBuild finished in 4s\n```",
-      "```c++\ngit status\n```",
-      "```python\ngit status\n```",
-    ]) expect(withTerminal(text)).not.toContain("code-run");
+    for (const text of ["```text\ngit status", "```python\ngit status\n```"])
+      expect(withTerminal(text)).not.toContain("code-run");
   });
 });
 

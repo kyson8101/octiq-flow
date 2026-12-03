@@ -8,10 +8,18 @@
   align-items: flex-end;
 }
 
-/* A `!` message, drawn as the command it is. The ink is the bubble's own, so
-   it reads in every appearance mode; a long path wraps rather than scrolling
-   the page. Not a `pre`, which would stretch the bubble to the whole column. */
-.msg-user .msg-body:has(.user-command) { border-radius: var(--r-md); }
+/* A `!` message, drawn as the command it is: the code block's surface and
+   corners with a light red tint, never a solid fill. The ink is the ordinary
+   one, so it reads in every appearance mode; a long path wraps rather than
+   scrolling the page. Not a `pre`, which would stretch the bubble to the whole
+   column. Strong enough to hold against a mode's own bubble. */
+:root .msg.msg-user .msg-body:has(.user-command) {
+  border-color: color-mix(in srgb, var(--danger) 45%, var(--border));
+  border-radius: var(--r-md);
+  background: color-mix(in srgb, var(--danger) 8%, var(--bg-sunken));
+}
+/* A panel has no speech balloon's tail (Manga). */
+:root .msg.msg-user .msg-body:has(.user-command)::after { content: none; }
 .user-command {
   display: flex;
   gap: 9px;
@@ -21,7 +29,7 @@
   line-height: 1.55;
 }
 /* Not selectable: what you drag over is the command alone. */
-.user-command-mark { flex: 0 0 auto; opacity: .55; user-select: none; }
+.user-command-mark { flex: 0 0 auto; color: var(--danger); font-weight: 600; user-select: none; }
 .user-command-text {
   min-width: 0;
   font: inherit;

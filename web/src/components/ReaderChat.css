@@ -40,6 +40,7 @@
     padding: 4px;
   }
   #dock[data-reader-chat] .composer-box::before { display: none; }
+  #dock[data-reader-chat] .composer-box.is-command { border-color: color-mix(in srgb, var(--danger) 45%, var(--border)); }
   #dock[data-reader-chat] .composer-input {
     min-height: 44px;
     max-height: min(100px, 20dvh);

@@ -325,18 +325,26 @@
   text-overflow: ellipsis;
 }
 
-/* The draft starts with `!`. A neutral tint, never the accent: nothing is
-   running yet. */
+/* The draft starts with `!`. The command bubble's light red, never a solid fill
+   and never the accent: nothing is running yet. The chip's frame is inside the
+   height it had, and the box changes only its border's colour, so nothing
+   moves. The selectors outrank every mode's own composer frame. */
 .composer-command {
   flex: 0 0 auto;
-  padding: 1px 7px;
+  padding: 0 7px;
+  border: 1px solid color-mix(in srgb, var(--danger) 45%, var(--border));
   border-radius: var(--r-sm);
-  background: color-mix(in srgb, var(--fg-0) 7%, transparent);
+  background: color-mix(in srgb, var(--danger) 8%, var(--bg-sunken));
   color: var(--fg-1);
   font-family: var(--mono);
   font-size: 11px;
   line-height: 1.6;
   animation: composer-command-in 150ms ease-out;
+}
+.composer-command > span { color: var(--danger); font-weight: 600; }
+:root .composer .composer-box.is-command,
+:root .composer .composer-box.is-command:focus-within {
+  border-color: color-mix(in srgb, var(--danger) 45%, var(--border));
 }
 @keyframes composer-command-in { from { opacity: 0; } }
 @media (prefers-reduced-motion: reduce) { .composer-command { animation: none; } }

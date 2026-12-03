@@ -2234,7 +2234,6 @@ fn every_provider_is_told_that_a_bang_message_is_a_command() {
 fn every_provider_carries_the_persons_preferences() {
     let words = crate::personal_preferences::prompt("Reply in Malay.").unwrap();
     let prefs = Some(words.as_str());
-    let quoted = sh_quote(&words);
     let claude = |front_desk: bool, mcp: Option<&'static Path>, preferences| {
         provider_for(AgentKind::Claude).build_command(&AgentCommand {
             mcp_config: mcp,
