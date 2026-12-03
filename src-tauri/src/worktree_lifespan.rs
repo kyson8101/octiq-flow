@@ -26,6 +26,16 @@ mod raw;
 pub(crate) fn quarantine_holds(path: &str) -> bool {
     quarantine::holds(path)
 }
+pub(crate) use quarantine::Aside;
+/// Where the checkout recorded at `path` is, when a removal moved it aside.
+pub(crate) fn quarantine_aside(path: &str) -> Aside {
+    quarantine::aside(path)
+}
+/// The next removal on this thread runs `hook` on the checkout it moved aside.
+#[cfg(test)]
+pub(crate) fn after_quarantine_move(hook: fn(&str)) {
+    quarantine::AFTER_MOVE.with(|slot| *slot.borrow_mut() = Some(hook));
+}
 
 /// The same at-stake inventory used by every removal; unknown is never zero.
 pub(crate) fn at_stake_ignored_count(path: &str) -> Option<u64> {

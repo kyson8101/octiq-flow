@@ -100,7 +100,13 @@ fn word<T: std::fmt::Debug>(value: &T) -> String {
     format!("{value:?}").to_lowercase()
 }
 
+/// Why a checkout found in quarantine is kept.
+fn in_quarantine(recorded: &str) -> String {
+    format!("A removal moved this checkout aside from {recorded} and did not finish; it is in quarantine here. No cleanup card removes this folder.")
+}
+
 /// One spelling of a folder, so a symlinked parent does not list it twice.
+/// Case is left as it is: dropping an entry is the unsafe side.
 fn spelled(path: &str) -> String {
     crate::paths::canonical_target(Path::new(path))
         .map(|p| crate::paths::simplified(&p).to_string_lossy().into_owned())
@@ -112,21 +118,27 @@ fn spelled(path: &str) -> String {
 pub(super) struct Checkouts(BTreeMap<String, Vec<(String, String)>>);
 
 impl Checkouts {
-    /// Where the record's branch is checked out when its recorded folder is
-    /// not there. A repository Git cannot list answers nothing: this only ever
-    /// adds a folder to what is kept.
-    pub(super) fn elsewhere(&mut self, plan: &WorkspacePlan) -> Option<String> {
+    /// Every checkout, as (branch, path), of the record's branch when its
+    /// recorded folder is not there. Branch names are compared without case:
+    /// where the filesystem ignores it Git resolves both spellings to one
+    /// branch, and where it does not, a doubt keeps. A repository Git cannot
+    /// list answers nothing: this only ever adds a folder to what is kept.
+    pub(super) fn elsewhere(&mut self, plan: &WorkspacePlan) -> Vec<(String, String)> {
         if Folder::look(&plan.checkout_root) != Folder::Gone || plan.branch.is_empty() {
-            return None;
+            return Vec::new();
         }
+        let wanted = plan.branch.to_lowercase();
         self.0
             .entry(plan.repository_root.clone())
             .or_insert_with(|| {
                 crate::worktree_lifespan::linked_branches(&plan.repository_root).unwrap_or_default()
             })
             .iter()
-            .find(|(branch, path)| *branch == plan.branch && Folder::look(path) != Folder::Gone)
-            .map(|(_, path)| path.clone())
+            .filter(|(branch, path)| {
+                branch.to_lowercase() == wanted && Folder::look(path) != Folder::Gone
+            })
+            .cloned()
+            .collect()
     }
 }
 
@@ -227,26 +239,42 @@ impl OrchestrationStore {
                         ));
                     }
                 }
+                Folder::Aside(held) => {
+                    if listed.insert(spelled(&held)) {
+                        kept.push(entry(&held, in_quarantine(recorded)));
+                    }
+                }
                 Folder::Gone => {
-                    if let Some(real) = checkouts.elsewhere(&record.plan) {
-                        let cleaned = if record.state == WorkspaceState::Cleaned {
-                            " (and records it as cleaned)"
+                    let cleaned = if record.state == WorkspaceState::Cleaned {
+                        " (and records it as cleaned)"
+                    } else {
+                        ""
+                    };
+                    for (found, real) in checkouts.elsewhere(&record.plan) {
+                        let branch = &record.plan.branch;
+                        let here = if found == *branch {
+                            format!("its branch {branch} is checked out here.")
                         } else {
-                            ""
+                            format!("{found}, which differs from its branch {branch} only in case, is checked out here.")
                         };
                         moved.push(entry(
                             &real,
-                            format!("The ledger records this workspace at {recorded}{cleaned}, which is not there; its branch {} is checked out here. No cleanup card removes this folder.", record.plan.branch),
+                            format!("The ledger records this workspace at {recorded}{cleaned}, which is not there; {here} No cleanup card removes this folder."),
                         ));
                     }
                 }
             }
             for path in &record.validation_paths {
-                if Folder::look(path) != Folder::Gone && listed.insert(spelled(path)) {
-                    kept.push(entry(
-                        path,
+                let (found, reason) = match Folder::look(path) {
+                    Folder::Gone => continue,
+                    Folder::Aside(held) => (held, in_quarantine(path)),
+                    _ => (
+                        path.clone(),
                         "A validation worktree of this task; remove it before Cleanup.".into(),
-                    ));
+                    ),
+                };
+                if listed.insert(spelled(&found)) {
+                    kept.push(entry(&found, reason));
                 }
             }
         }

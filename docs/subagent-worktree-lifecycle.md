@@ -388,7 +388,12 @@ type Asked = {
     }[];
   }[];
 };
-type ItemResult = {id: string; status: "removed" | "kept" | "already-gone"; reason: string};
+type ItemResult = {
+  id: string; status: "removed" | "kept" | "already-gone"; reason: string;
+  folders?: FolderCounts; // Omitted on a declined item: no folder was looked at.
+};
+// The item's folders; removedNow + alreadyGone + kept = total.
+type FolderCounts = {total: number; removedNow: number; alreadyGone: number; kept: number};
 type KeptWorktree = {runId: string; taskId?: string; title: string; path: string; reason: string};
 type Settled = {
   id: string; approved: boolean;
@@ -399,19 +404,25 @@ type Settled = {
 
 **An item's status comes from the disk, never from a door's `Ok`**
 (`cleanup_request/disk.rs`). Each of the item's folders is looked at before its
-door and after it. `removed`: every folder was there before and is `NotFound`
-after. `kept`: a folder is still there or cannot be read (even when the door
-answered `Ok`), or the door refused. `already-gone`: the door answered `Ok` and
-nothing is on disk, but this answer did not remove all of it (a swept record, a
-folder removed by hand, a mission with no checkout); only the record closed.
+door and after it. A folder is gone only when its path is `NotFound` **and** no
+quarantine record still holds that checkout on disk (records that cannot be read
+leave it unreadable). `removed`: every folder was there before and is gone after.
+`kept`: a folder is still there, is aside in quarantine (the reason names where)
+or cannot be read, even when the door answered `Ok`; or the door refused.
+`already-gone`: the door answered `Ok` and nothing is on disk, but this answer
+did not remove all of it (a swept record, a folder removed by hand, a mission
+with no checkout). `kept` and `already-gone` items can have removed some folders:
+the page says how many from `folders`, never from the reason text.
 
 **`keptWorktrees` lists what the card does not take** (`cleanup_request/kept.rs`):
 every worktree folder, validation worktrees included, that the concerned runs
 record and that is on disk or unreadable and not on the card, each with the
 planner's reason or what the record itself says (not retained, abandoned,
 unmanaged, recorded as cleaned). A record whose folder is gone while its branch is
-checked out in another folder is not proposed; that folder is listed. A worktree
-no task or mission of these runs records or whose branch they name is not seen.
+checked out in another folder is not proposed; that folder is listed. Branch
+names are compared without case. A record whose checkout is in quarantine is not
+proposed either, and the quarantine folder is listed. A worktree no task or
+mission of these runs records or whose branch they name is not seen.
 
 Render one card listing **every item and every worktree**, and the
 `keptWorktrees` behind its disclosure: task/mission title,

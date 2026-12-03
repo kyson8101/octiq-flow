@@ -1,8 +1,8 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 vi.mock("../lib/bridge", () => ({ bridge: { invoke: vi.fn() } }));
-import { cleanupAsked, cleanupSettled } from "../lib/__fixtures__/workspaceCleanup";
-import { cleanupFlight, type CleanupCard } from "../lib/workspaceCleanup";
+import { cleanupAsked, cleanupPartlyGone, cleanupSettled } from "../lib/__fixtures__/workspaceCleanup";
+import { cleanupFlight, cleanupOutcome, folderRemoved, folderShare, type CleanupCard } from "../lib/workspaceCleanup";
 import { once } from "../lib/inFlight";
 import { WorkspaceCleanupCard } from "./WorkspaceCleanupCard";
 import { ChatRequests } from "./ChatRequests";
@@ -217,6 +217,27 @@ describe("the coordinator's cleanup card", () => {
     expect(settled).toContain("1 already gone · no folder removed for it");
     expect(settled).toContain("/repos/dirty");
     expect(settled).not.toContain("Kept ·");
+  });
+
+  it("shows a partly removed mission as partial, never as nothing removed", () => {
+    const [part] = cleanupPartlyGone.items;
+    const share = folderShare(part.folders!);
+    const settled = draw({ ...receipt, result: cleanupPartlyGone }, true);
+    expect(settled).toContain(cleanupOutcome(cleanupPartlyGone));
+    expect(settled).toContain(share);
+    expect(settled).toContain(cleanupAsked.items[1].title);
+    expect(settled).not.toContain("Nothing removed");
+    expect(settled).not.toContain("no folder removed");
+
+    const kept = { ...part, status: "kept" as const, reason: "The second root is in use." };
+    const open = draw({ ...receipt, result: { ...cleanupSettled, items: [kept] } }, true);
+    expect(open).toContain(folderShare(kept.folders!));
+    expect(open).toContain(kept.reason);
+
+    const running = { ...cleanupAsked, processing: true, approved: true };
+    expect(draw({ ...running, results: [part] }, true)).toContain(`>${folderRemoved(part.folders!)}</span>`);
+    expect(draw({ ...running, results: [part] }, true)).not.toContain(">Already gone</span>");
+    expect(draw({ ...running, results: [kept] })).toContain(folderShare(kept.folders!));
   });
 
   it("carries the same pending identity that the badge reveals", () => {

@@ -1563,6 +1563,20 @@ fn a_batch_says_removed_only_of_the_folder_it_removed() {
     assert_eq!(status(&gone), Some("already-gone"), "{:?}", result.items);
     assert_eq!(status(&claimed), None);
     assert!(Path::new(&claimed.cwd).exists());
+    // The page counts from these, never from the reason.
+    let folders = |attempt: &Attempt| {
+        let id = format!("task:{}", attempt.task_id);
+        let item = result.items.iter().find(|i| i.id == id).unwrap();
+        serde_json::to_value(item).unwrap()["folders"].clone()
+    };
+    assert_eq!(
+        folders(&real),
+        json!({ "total": 1, "removedNow": 1, "alreadyGone": 0, "kept": 0 })
+    );
+    assert_eq!(
+        folders(&gone),
+        json!({ "total": 1, "removedNow": 0, "alreadyGone": 1, "kept": 0 })
+    );
     assert_eq!(result.kept_worktrees.len(), 1);
     assert_eq!(
         Path::new(&result.kept_worktrees[0].path),
@@ -1592,6 +1606,93 @@ fn a_checkout_the_ledger_records_elsewhere_is_listed_not_proposed() {
         listed.reason
     );
     assert!(Path::new(&moved).exists());
+}
+
+/// Where the filesystem ignores case, Git resolves both spellings to one
+/// branch; where it does not, the doubt keeps.
+#[test]
+fn a_moved_checkout_whose_branch_differs_only_in_case_is_listed_not_proposed() {
+    let (repo, store, run) = setup(WorkspaceMode::Worktree);
+    let attempt = swept(&repo, &store, &run);
+    let moved = repo.dir.join("case-moved").to_string_lossy().into_owned();
+    repo.git(&["worktree", "add", &moved, &attempt.branch]);
+    let (prefix, leaf) = attempt.branch.rsplit_once('/').unwrap();
+    let alias = format!("{prefix}/{}", leaf.to_ascii_uppercase());
+    assert_ne!(alias, attempt.branch);
+    // Through a third name: one rename cannot change only the case everywhere.
+    for name in ["case-intermediate", alias.as_str()] {
+        crate::git_ops::lifespan::git(&moved, &["branch", "-m", name]).unwrap();
+    }
+    let proposal = propose(&store, &run);
+    assert!(proposal.asked.is_none(), "{:?}", proposal.asked);
+    let listed = kept_for(&proposal.kept_worktrees, &attempt.task_id);
+    assert_eq!(
+        crate::paths::canonicalize(&listed.path).unwrap(),
+        crate::paths::canonicalize(&moved).unwrap()
+    );
+    assert!(listed.reason.contains(&alias), "{}", listed.reason);
+}
+
+/// The proof of a moved checkout fails and the way back is refused: the old
+/// path is empty and the checkout is still on disk.
+fn lock_and_change(quarantine: &str) {
+    crate::git_ops::lifespan::git(quarantine, &["worktree", "lock", quarantine]).unwrap();
+    fs::write(Path::new(quarantine).join("late-change"), "late").unwrap();
+}
+
+#[test]
+fn a_checkout_left_in_quarantine_is_kept_not_removed() {
+    let (repo, store, run) = setup(WorkspaceMode::Worktree);
+    let (_, first) = prepare(&store, &run);
+    merged(&repo, &first);
+    finish(&store, &first);
+    let card = ask(&store, &run).unwrap();
+    crate::worktree_lifespan::after_quarantine_move(lock_and_change);
+    let result = approve(&store, &card);
+    let folder = Path::new(first.cwd.trim_end_matches(std::path::is_separator));
+    assert!(!folder.exists(), "the way back was refused");
+    let held = fs::read_dir(folder.parent().unwrap())
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| {
+            p.file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with(".octiq-removing-")
+                && p.join("late-change").exists()
+        })
+        .expect("the checkout is in quarantine");
+    let name = held.file_name().unwrap().to_string_lossy().into_owned();
+    let item = &result.items[0];
+    assert_eq!(item.status, "kept", "{}", item.reason);
+    assert!(item.reason.contains(&name), "{}", item.reason);
+    assert_eq!(
+        serde_json::to_value(item).unwrap()["folders"],
+        json!({ "total": 1, "removedNow": 0, "alreadyGone": 0, "kept": 1 })
+    );
+    // Another spelling of the recorded path finds it too.
+    let spelled =
+        folder.with_file_name(folder.file_name().unwrap().to_string_lossy().to_uppercase());
+    assert!(matches!(
+        Folder::look(&spelled.to_string_lossy()),
+        Folder::Aside(_)
+    ));
+    // A swept record of it is not proposed, even with no branch to find it by.
+    crate::git_ops::lifespan::git(&held.to_string_lossy(), &["checkout", "--detach"]).unwrap();
+    store
+        .mutate(|data| {
+            let task = data.tasks.get_mut(&first.task_id).unwrap();
+            let ws = task.workspace.as_mut().unwrap();
+            ws.swept_at = Some(100);
+            ws.state = WorkspaceState::Retained;
+            Ok(())
+        })
+        .unwrap();
+    let proposal = propose(&store, &run);
+    assert!(proposal.asked.is_none(), "{:?}", proposal.asked);
+    let listed = kept_for(&proposal.kept_worktrees, &first.task_id);
+    assert!(listed.path.ends_with(&name), "{}", listed.path);
+    assert!(listed.reason.contains("quarantine"), "{}", listed.reason);
 }
 
 /// The repository was reached under another name when the task was planned

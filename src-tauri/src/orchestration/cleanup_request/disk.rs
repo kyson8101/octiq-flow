@@ -3,32 +3,82 @@
 //! Cleanup, or a Close of a mission whose folder was already gone. Feedback
 //! 66171afd: 145 such records read "removed" while every real worktree stayed.
 
+use crate::worktree_lifespan::Aside;
+use serde::Serialize;
 use std::fs;
 
 /// Every folder of the item was there before the answer and is gone after it.
 pub(super) const REMOVED: &str = "removed";
-/// A folder is still on disk or cannot be read, or the host did not finish.
+/// A folder is still on disk (at its path or aside in quarantine) or cannot be
+/// read, or the host did not finish.
 pub(super) const KEPT: &str = "kept";
 /// The host finished and nothing of the item is on disk, but this answer did
 /// not remove all of it.
 pub(super) const ALREADY_GONE: &str = "already-gone";
 
-/// One folder as the disk answers. A read that failed is not "not there".
+/// One folder as the disk answers. A read that failed is not "not there", and
+/// neither is a checkout a removal moved aside and did not finish.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Folder {
     There,
+    /// Not at its path; its checkout is in quarantine at this one.
+    Aside(String),
     Gone,
     Unreadable(String),
 }
 
 impl Folder {
+    /// Reads the disk and the quarantine records. No lock Stop needs is held
+    /// by any caller.
     pub(super) fn look(path: &str) -> Self {
+        match Self::at(path) {
+            Self::Gone => match crate::worktree_lifespan::quarantine_aside(path) {
+                // A way back moves the folder, then drops its record: look
+                // once more so one that just returned is not read as gone.
+                Aside::No => Self::at(path),
+                Aside::At(held) => Self::Aside(held),
+                Aside::Unknown(why) => Self::Unreadable(why),
+            },
+            seen => seen,
+        }
+    }
+
+    fn at(path: &str) -> Self {
         match fs::symlink_metadata(path) {
             Ok(_) => Self::There,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Self::Gone,
             Err(e) => Self::Unreadable(e.to_string()),
         }
     }
+}
+
+/// An item's folders by what happened to them. `removed_now`, `already_gone`
+/// and `kept` add up to `total`. The page builds its sentences from these.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FolderCounts {
+    pub total: usize,
+    /// There before the answer and gone after it.
+    pub removed_now: usize,
+    /// Gone after it, and not seen there before it.
+    pub already_gone: usize,
+    /// Still on disk, aside in quarantine, or unreadable.
+    pub kept: usize,
+}
+
+pub(super) fn counts(folders: &[Seen]) -> FolderCounts {
+    let mut counts = FolderCounts {
+        total: folders.len(),
+        ..FolderCounts::default()
+    };
+    for folder in folders {
+        match (&folder.before, &folder.after) {
+            (Folder::There, Folder::Gone) => counts.removed_now += 1,
+            (_, Folder::Gone) => counts.already_gone += 1,
+            _ => counts.kept += 1,
+        }
+    }
+    counts
 }
 
 /// One of an item's folders, looked at before its door and after it.
@@ -42,15 +92,28 @@ pub(super) struct Seen {
 /// The status and reason of an approved item, from what its door answered and
 /// what the disk shows. `Ok` alone never says "removed".
 pub(super) fn verdict(outcome: Result<(), String>, folders: &[Seen]) -> (&'static str, String) {
-    let total = folders.len();
-    let removed = folders
-        .iter()
-        .filter(|f| f.before == Folder::There && f.after == Folder::Gone)
-        .count();
+    let FolderCounts {
+        total,
+        removed_now: removed,
+        ..
+    } = counts(folders);
     let partial = |error: &str| {
         format!("{removed}/{total} folders were removed before the host reported: {error}. The ledger's per-root delivery records show the remaining work.")
     };
     if let Some(left) = folders.iter().find(|f| f.after != Folder::Gone) {
+        if let Folder::Aside(held) = &left.after {
+            let said = outcome.err().map_or_else(
+                || "The host reported success.".into(),
+                |error| format!("The host reported: {error}"),
+            );
+            return (
+                KEPT,
+                format!(
+                    "{removed}/{total} folders were removed. {} is not at its path, but its checkout is still on disk in quarantine at {held}, so it is not counted as removed. {said}",
+                    left.path
+                ),
+            );
+        }
         let still = match &left.after {
             Folder::Unreadable(why) => format!(
                 "{} could not be read ({why}), so it is not counted as removed",
@@ -84,9 +147,9 @@ pub(super) fn verdict(outcome: Result<(), String>, folders: &[Seen]) -> (&'stati
         "This item has no worktree folder.".into()
     } else if folders
         .iter()
-        .any(|f| matches!(f.before, Folder::Unreadable(_)))
+        .any(|f| matches!(f.before, Folder::Unreadable(_) | Folder::Aside(_)))
     {
-        "A folder could not be read before this answer, so this batch does not claim it removed it."
+        "A folder could not be confirmed at its path before this answer, so this batch does not claim it removed it."
             .into()
     } else if removed == 0 {
         "The folder was already gone before this answer; this batch removed no folder.".into()
@@ -134,6 +197,25 @@ mod tests {
         assert_eq!(
             status(Ok(()), vec![seen(There, Gone), seen(There, There)]),
             KEPT
+        );
+        let held = || Folder::Aside("/work/.octiq-removing-1".into());
+        assert_eq!(status(Ok(()), vec![seen(There, held())]), KEPT);
+        assert_eq!(status(Ok(()), vec![seen(held(), Gone)]), ALREADY_GONE);
+        // Each folder is in exactly one count.
+        assert_eq!(
+            counts(&[
+                seen(There, Gone),
+                seen(Gone, Gone),
+                seen(held(), Gone),
+                seen(There, held()),
+                seen(There, There),
+            ]),
+            FolderCounts {
+                total: 5,
+                removed_now: 1,
+                already_gone: 2,
+                kept: 2,
+            }
         );
         // A late failure after every folder went keeps the old answer.
         assert_eq!(status(Err("late".into()), vec![seen(There, Gone)]), REMOVED);

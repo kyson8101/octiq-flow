@@ -10,6 +10,7 @@ use tokio::sync::oneshot;
 
 mod disk;
 mod kept;
+pub use disk::FolderCounts;
 use disk::{Folder, Seen};
 pub use kept::{kept_text, KeptWorktree};
 use kept::{Checkouts, Reasons};
@@ -89,6 +90,10 @@ pub struct ItemResult {
     pub id: String,
     pub status: String,
     pub reason: String,
+    /// What the disk showed of the item's folders. A declined item has none:
+    /// nothing was looked at.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub folders: Option<FolderCounts>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -280,7 +285,11 @@ fn named_blocker(data: &Stored, run: &Run) -> Option<String> {
 pub(super) fn require_run_finished(data: &Stored, run_id: &str) -> Result<(), String> {
     let run = data.runs.get(run_id).ok_or("The run does not exist.")?;
     match named_blocker(data, run) {
-        Some(reason) => Err(format!("{reason} Nothing was removed; folder kept.")),
+        // Also asked between and after removals, so it claims nothing about
+        // what was already removed.
+        Some(reason) => Err(format!(
+            "{reason} Cleanup stopped here and removed no further folder."
+        )),
         None => Ok(()),
     }
 }
@@ -519,10 +528,13 @@ impl OrchestrationStore {
                         continue;
                     }
                 };
-                // A record whose folder is not there, while its branch is
-                // checked out somewhere else, would only close the record and
-                // read as that checkout's removal. The checkout is listed.
-                if checkouts.elsewhere(&ws.plan).is_some() {
+                // A record whose folder is not there, while its checkout is
+                // aside in quarantine or its branch is checked out somewhere
+                // else, would only close the record and read as that
+                // checkout's removal. The checkout is listed.
+                if matches!(Folder::look(&ws.plan.checkout_root), Folder::Aside(_))
+                    || !checkouts.elsewhere(&ws.plan).is_empty()
+                {
                     continue;
                 }
                 items.push(Item {
@@ -632,10 +644,15 @@ impl OrchestrationStore {
                 });
             match tree {
                 // Left out for `left_on_disk` to list where it really is.
-                Ok(_) if checkouts.elsewhere(plan).is_some() => blocked.push((
-                    plan,
-                    "Its branch is checked out somewhere the ledger does not record.".into(),
-                )),
+                Ok(_)
+                    if matches!(Folder::look(&plan.checkout_root), Folder::Aside(_))
+                        || !checkouts.elsewhere(plan).is_empty() =>
+                {
+                    blocked.push((
+                        plan,
+                        "Its checkout is on disk outside the folder the ledger records.".into(),
+                    ))
+                }
                 Ok(tree) => worktrees.push(tree),
                 Err(error) => blocked.push((plan, error)),
             }
@@ -779,10 +796,11 @@ impl OrchestrationStore {
         tests::progress_emitted(self);
         let mut items = Vec::new();
         for item in &asked.items {
-            let (status, reason) = if !approve {
+            let (status, reason, counted) = if !approve {
                 (
                     disk::KEPT,
                     "The person declined; nothing was removed.".into(),
+                    None,
                 )
             } else {
                 let before: Vec<_> = item
@@ -834,12 +852,15 @@ impl OrchestrationStore {
                         after: Folder::look(&tree.path),
                     })
                     .collect();
-                disk::verdict(outcome, &folders)
+                let counted = disk::counts(&folders);
+                let (status, reason) = disk::verdict(outcome, &folders);
+                (status, reason, Some(counted))
             };
             let result = ItemResult {
                 id: item.id.clone(),
                 status: status.into(),
                 reason,
+                folders: counted,
             };
             {
                 let mut pending = self.cleanup_requests.lock().map_err(|e| e.to_string())?;

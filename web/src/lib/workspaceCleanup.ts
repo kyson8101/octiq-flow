@@ -1,9 +1,14 @@
 // Exact socket contract: docs/subagent-worktree-lifecycle.md#coordinator-batch-cleanup-card.
 import { PendingRequests } from "./pendingRequests";
 
+/** An item's folders by what happened to them, counted by the host from the
+ *  disk: removedNow + alreadyGone + kept = total. */
+export type FolderCounts = { total: number; removedNow: number; alreadyGone: number; kept: number };
 /** "removed" is said by the host only of folders that were on disk and are gone;
- *  "already-gone" closed a record whose folder this answer did not remove. */
-export type ItemResult = { id: string; status: "removed" | "kept" | "already-gone"; reason: string };
+ *  "already-gone" closed a record without removing all of its folders now, and
+ *  "kept" can follow a removal of some: `folders` says how many. A declined
+ *  item and an older host send no counts. */
+export type ItemResult = { id: string; status: "removed" | "kept" | "already-gone"; reason: string; folders?: FolderCounts };
 /** A worktree folder of the batch's runs that is on disk and not on the card. */
 export type KeptWorktree = { runId: string; taskId?: string; title: string; path: string; reason: string };
 export type CleanupAsked = {
@@ -183,12 +188,33 @@ export function cleanupLeft(kept: KeptWorktree[] | undefined): string {
   return kept?.length ? `${many(kept.length, "other folder")} still on disk` : "";
 }
 
+/** The counts of an item some of whose folders this answer removed, while the
+ *  item as a whole is not "removed". */
+export const removedInPart = (item: ItemResult): FolderCounts | undefined =>
+  item.status !== "removed" && item.folders?.removedNow ? item.folders : undefined;
+
+export const folderRemoved = ({ removedNow, total }: FolderCounts): string => `${removedNow} of ${total} removed`;
+
+/** A partly removed item's folders as one line. Zero counts are left out. */
+export function folderShare({ total, removedNow, alreadyGone, kept }: FolderCounts): string {
+  return [`${removedNow} of ${total} folders removed`, alreadyGone && `${alreadyGone} already gone`, kept && `${kept} kept`]
+    .filter(Boolean).join(" · ");
+}
+
+/** The items that closed without this answer removing any of their folders. */
+export const goneWhole = (items: ItemResult[]): number =>
+  items.filter((item) => item.status === "already-gone" && !removedInPart(item)).length;
+
 export function cleanupOutcome(result: CleanupSettled): string {
   if (!result.approved) return ["Nothing removed · kept them all", cleanupLeft(result.keptWorktrees)].filter(Boolean).join(" · ");
   const count = (status: ItemResult["status"]) => result.items.filter((item) => item.status === status).length;
-  const [removed, gone, kept] = [count("removed"), count("already-gone"), count("kept")];
+  const [removed, gone, kept] = [count("removed"), goneWhole(result.items), count("kept")];
+  const parts = result.items.flatMap((item) => removedInPart(item) ?? []);
+  const sum = (pick: "removedNow" | "total") => parts.reduce((all, folders) => all + folders[pick], 0);
+  const partial = parts.length ? `${sum("removedNow")} of ${sum("total")} folders removed (partial)` : "";
   return [
-    removed ? `${removed} removed` : "Nothing removed",
+    removed ? `${removed} removed` : !partial && "Nothing removed",
+    partial,
     gone && `${gone} already gone`,
     kept && `${kept} kept`,
     cleanupLeft(result.keptWorktrees),

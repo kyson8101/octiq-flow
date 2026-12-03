@@ -2,7 +2,7 @@ import { useState } from "react";
 import { ActionIcon } from "./ActionIcon";
 import { once, useInFlight } from "../lib/inFlight";
 import { dropHeld, repeatsAnother } from "../lib/pressGuard";
-import { cleanupAsk, cleanupFlight, cleanupLeft, cleanupOutcome, cleanupRequest, cleanupResult, folderOnDisk, onlyRecord, type CleanupAsked, type CleanupCard, type ItemResult, type KeptWorktree } from "../lib/workspaceCleanup";
+import { cleanupAsk, cleanupFlight, cleanupLeft, cleanupOutcome, cleanupRequest, cleanupResult, folderOnDisk, folderRemoved, folderShare, goneWhole, onlyRecord, removedInPart, type CleanupAsked, type CleanupCard, type ItemResult, type KeptWorktree } from "../lib/workspaceCleanup";
 import { FoldBody, FoldLine, FoldToggle, useFold } from "./CardFold";
 import { StatusDismiss } from "./ChatStatus";
 import "./WorkspaceCleanupCard.css";
@@ -42,7 +42,7 @@ export function WorkspaceCleanupCard({ card, onAnswer, onDismiss, startOpen = fa
   const completed = request?.items.filter((item) => results.has(item.id)).length ?? 0;
   const kept = request?.items.filter((item) => results.get(item.id)?.status === "kept") ?? [];
   const removed = result?.items.filter((item) => item.status === "removed").length ?? 0;
-  const gone = result?.items.filter((item) => item.status === "already-gone").length ?? 0;
+  const gone = goneWhole(result?.items ?? []);
   const left = result ? result.keptWorktrees : request?.keptWorktrees;
   const waiting = (item: CleanupAsked["items"][number]) => request?.approved === undefined ? "Waiting…"
     : request.approved === false ? "Keeping…" : onlyRecord(item) ? "Closing…" : "Removing…";
@@ -76,13 +76,17 @@ export function WorkspaceCleanupCard({ card, onAnswer, onDismiss, startOpen = fa
         </ul> : result ? <>
           {removed > 0 && <p className="cleanup-item cleanup-removed">{removed} removed</p>}
           {gone > 0 && <p className="cleanup-item cleanup-removed">{gone} already gone · no folder removed for {gone === 1 ? "it" : "them"}</p>}
-          {result.items.filter((item) => item.status === "kept").map((item) => (
-            <div className="cleanup-item" key={item.id}>
-              <strong>{originals.get(item.id)?.title ?? item.id}</strong>
-              <p className="cleanup-item-status">Kept · {item.reason}</p>
-              {originals.has(item.id) && <CleanupDetails item={originals.get(item.id)!} />}
-            </div>
-          ))}
+          {result.items.filter((item) => item.status === "kept" || removedInPart(item)).map((item) => {
+            const part = removedInPart(item);
+            return (
+              <div className="cleanup-item" key={item.id}>
+                <strong>{originals.get(item.id)?.title ?? item.id}</strong>
+                {part && <p className="cleanup-item-status">{folderShare(part)}</p>}
+                {item.status === "kept" && <p className="cleanup-item-status">Kept · {item.reason}</p>}
+                {originals.has(item.id) && <CleanupDetails item={originals.get(item.id)!} />}
+              </div>
+            );
+          })}
         </> : request?.items.map((item) => (
           <div className="cleanup-item" key={item.id}>
             <strong>{item.title}</strong>
@@ -131,11 +135,15 @@ function KeptFolders({ kept }: { kept: KeptWorktree[] }) {
 /** One item's progress: its title and one status word that never wraps. A
  *  kept item's reason has its own line, where it can. */
 function CleanupRow({ title, done, waiting }: { title: string; done?: ItemResult; waiting: string }) {
+  const part = done && removedInPart(done);
   return (
     <li className={`cleanup-row${done ? ` is-${done.status}` : ""}`}>
       <span className="cleanup-row-title" title={title}>{title}</span>
-      <span className="cleanup-row-status">{done ? STATUS[done.status] : waiting}</span>
-      {done?.status === "kept" && <p className="cleanup-row-reason">{done.reason}</p>}
+      <span className="cleanup-row-status">{!done ? waiting : part && done.status === "already-gone" ? folderRemoved(part) : STATUS[done.status]}</span>
+      {done?.status === "kept" && <>
+        {part && <p className="cleanup-row-reason">{folderShare(part)}</p>}
+        <p className="cleanup-row-reason">{done.reason}</p>
+      </>}
     </li>
   );
 }
