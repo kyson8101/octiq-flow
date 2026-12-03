@@ -957,16 +957,17 @@ impl AgentProvider for ClaudeProvider {
                     .collect::<Vec<_>>().join(" ")),
                 sh_quote(&with_preferences(
                     &format!(
-                        "{ASK_PROMPT}\n\n{READ_CONVERSATION_PROMPT}\n\n{HISTORY_PROMPT}\n\n{CHAT_TITLE_PROMPT}\n\n{FEEDBACK_PROMPT}\n\n{ORCHESTRATION_PROMPT}\n\n{MEMORY_VAULT_PROMPT}\n\n{DOCSPACE_PROMPT}\n\n{worker_prompt}"
+                        "{ASK_PROMPT}\n\n{READ_CONVERSATION_PROMPT}\n\n{HISTORY_PROMPT}\n\n{CHAT_TITLE_PROMPT}\n\n{FEEDBACK_PROMPT}\n\n{ORCHESTRATION_PROMPT}\n\n{MEMORY_VAULT_PROMPT}\n\n{DOCSPACE_PROMPT}\n\n{BANG_COMMAND_PROMPT}\n\n{worker_prompt}"
                     ),
                     request.preferences,
                 )),
             ));
-        } else if let Some(preferences) = request.preferences {
-            // No host tools to describe, but the person's words still apply.
+        } else {
+            // No host tools to describe, but what a `!` message means and the
+            // person's words still apply.
             cmd.push_str(&format!(
                 " --append-system-prompt {}",
-                sh_quote(preferences)
+                sh_quote(&with_preferences(BANG_COMMAND_PROMPT, request.preferences))
             ));
         }
         // No other allow rule is ever added here. A rule lasts as long as the
@@ -1536,7 +1537,7 @@ fn pi_system_prompt(request: &AgentCommand<'_>) -> String {
         .unwrap_or(ASK_PROMPT);
     with_preferences(
         &format!(
-            "{PI_HOST_PROMPT}\n\n{runtime}\n\n{}\n\n{ask}\n\n{READ_CONVERSATION_PROMPT}\n\n{HISTORY_PROMPT}\n\n{CHAT_TITLE_PROMPT}\n\n{DIAGRAM_PROMPT}\n\n{MEDIA_PROMPT}\n\n{FEEDBACK_PROMPT}\n\n{ORCHESTRATION_PROMPT}\n\n{MEMORY_VAULT_PROMPT}\n\n{DOCSPACE_PROMPT}{worker}",
+            "{PI_HOST_PROMPT}\n\n{runtime}\n\n{}\n\n{ask}\n\n{READ_CONVERSATION_PROMPT}\n\n{HISTORY_PROMPT}\n\n{CHAT_TITLE_PROMPT}\n\n{DIAGRAM_PROMPT}\n\n{MEDIA_PROMPT}\n\n{FEEDBACK_PROMPT}\n\n{ORCHESTRATION_PROMPT}\n\n{MEMORY_VAULT_PROMPT}\n\n{DOCSPACE_PROMPT}\n\n{BANG_COMMAND_PROMPT}{worker}",
             pi_access_prompt(access, request.orchestration_worker),
         ),
         request.preferences,
@@ -2015,7 +2016,7 @@ fn antigravity_rules(role: AntigravityRole) -> String {
             let access =
                 antigravity_access_prompt(access, matches!(role, AntigravityRole::Worker(_)));
             format!(
-                "# OctiqFlow\n\n{ANTIGRAVITY_HOST_PROMPT}\n\n{access}\n\n{ASK_PROMPT}\n\n{READ_CONVERSATION_PROMPT}\n\n{HISTORY_PROMPT}\n\n{CHAT_TITLE_PROMPT}\n\n{DIAGRAM_PROMPT}\n\n{MEDIA_PROMPT}\n\n{FEEDBACK_PROMPT}\n\n{ORCHESTRATION_PROMPT}\n\n{MEMORY_VAULT_PROMPT}\n\n{DOCSPACE_PROMPT}\n\n{worker}"
+                "# OctiqFlow\n\n{ANTIGRAVITY_HOST_PROMPT}\n\n{access}\n\n{ASK_PROMPT}\n\n{READ_CONVERSATION_PROMPT}\n\n{HISTORY_PROMPT}\n\n{CHAT_TITLE_PROMPT}\n\n{DIAGRAM_PROMPT}\n\n{MEDIA_PROMPT}\n\n{FEEDBACK_PROMPT}\n\n{ORCHESTRATION_PROMPT}\n\n{MEMORY_VAULT_PROMPT}\n\n{DOCSPACE_PROMPT}\n\n{BANG_COMMAND_PROMPT}\n\n{worker}"
             )
             .trim_end()
             .to_string()
@@ -2509,7 +2510,7 @@ pub(crate) fn codex_developer_instructions(
         (false, _) => String::new(),
     };
     let mut prompt = format!(
-        "{CODEX_COMMON_HOST_PROMPT}\n\n{question_prompt}\n\n{READ_CONVERSATION_PROMPT}\n\n{HISTORY_PROMPT}\n\n{CHAT_TITLE_PROMPT}\n\n{diagram}{FEEDBACK_PROMPT}\n\n{ORCHESTRATION_PROMPT}\n\n{MEMORY_VAULT_PROMPT}\n\n{DOCSPACE_PROMPT}\n\n{runtime}"
+        "{CODEX_COMMON_HOST_PROMPT}\n\n{question_prompt}\n\n{READ_CONVERSATION_PROMPT}\n\n{HISTORY_PROMPT}\n\n{CHAT_TITLE_PROMPT}\n\n{diagram}{FEEDBACK_PROMPT}\n\n{ORCHESTRATION_PROMPT}\n\n{MEMORY_VAULT_PROMPT}\n\n{DOCSPACE_PROMPT}\n\n{BANG_COMMAND_PROMPT}\n\n{runtime}"
     );
     if let Some(guidance) = codex_sandbox_guidance(access, orchestration_worker) {
         prompt.push_str("\n\n");
@@ -2595,6 +2596,12 @@ pub(crate) const DIAGRAM_PROMPT: &str = r#"A reply can hold one card diagram: a 
 pub(crate) const MEDIA_PROMPT: &str = r#"A reply can hold an octiq-media block: a fenced code block with the info string octiq-media whose body is JSON {"path":"/abs/file.png","title":"...","text":"...","caption":"..."}. One local absolute path to an image, video or audio file; text is required, title and caption optional. Limits: title 80 characters, text 1200, caption 120. Media sits beside the words and stacks when narrow. Use it only to show a file next to what it means, never by default, and at most a few per reply."#;
 
 const CHAT_TITLE_PROMPT: &str ="When the work in this chat becomes clear, use `set_chat_title` if available to give it a concise, specific title in the person's language. Update it when the focus meaningfully changes, not for each step or progress update. This tool affects only the current chat and preserves titles chosen by the person; if it reports a user-chosen title, leave it in place.";
+
+/// What a message the page draws as a command (`web/src/lib/bangCommand.ts`)
+/// asks of the agent. Every provider's chat and worker is told; a front desk
+/// is not, having no shell. It grants nothing: the command goes through the
+/// agent's shell tool and that tool's usual gate.
+const BANG_COMMAND_PROMPT: &str = "A user message that starts with `!` is a shell command: run it verbatim in your working folder with your shell tool and report its output; do not reinterpret it.";
 
 /// Docspace preferences are useful context, but loading all private preference
 /// files into every new model session would cross the vault's privacy boundary.

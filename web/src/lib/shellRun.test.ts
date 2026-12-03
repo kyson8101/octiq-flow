@@ -1,5 +1,36 @@
 import { describe, expect, it } from "vitest";
-import { isShellFence, shellCommand } from "./shellRun";
+import { fencedCodeClosed, isShellFence, runnableCommand, shellCommand } from "./shellRun";
+
+describe("a fence not labelled as shell", () => {
+  it("runs a `text` or unlabelled block whole, whatever it holds", () => {
+    const repro = [
+      "cd /Users/me/projects/app",
+      "git push origin development",
+      "git checkout main && git pull origin main",
+      "git merge development",
+      "git push origin main",
+      "git checkout development",
+    ].join("\n");
+    for (const label of ["", "language-text"])
+      for (const text of [repro, "Then wait for CI to finish."])
+        expect(runnableCommand(label, `${text}\n`)).toBe(text);
+    expect(runnableCommand("language-text", "pwd\r\nls\r\n")).toBe("pwd\nls");
+  });
+  it("is not offered under any other label", () => {
+    for (const label of ["language-json", "language-ts", "language-c++", "language-text-x"])
+      expect(runnableCommand(label, "git status"), label).toBe("");
+  });
+  it("is not offered on a blank block", () => {
+    for (const label of ["", "language-text", "language-bash"])
+      expect(runnableCommand(label, " \n\n")).toBe("");
+  });
+  it("waits for the fence to be closed", () => {
+    const open = "```text\ngit status\n";
+    expect(fencedCodeClosed(open, "git status\n", 0, open.length)).toBe(false);
+    const closed = `${open}\`\`\``;
+    expect(fencedCodeClosed(closed, "git status\n", 0, closed.length)).toBe(true);
+  });
+});
 
 describe("shell code blocks", () => {
   it("offers Run only for the five explicit shell languages", () => {

@@ -359,7 +359,7 @@ function TurnView({
         {wrapUp ? (
           <WrapUpNote label={wrapUp.label} detail={wrapUp.detail} text={answer} mark="complete" />
         ) : role === "user" && blocks.every((b) => b.kind === "text") ? (
-          blocks.map((b, i) => <ReadingScope key={i} id={`user:${i}`}><UserText text={deskRoute ? readDeskRoute(shown((b as { text: string }).text))?.text ?? shown((b as { text: string }).text) : shown((b as { text: string }).text)} /></ReadingScope>)
+          blocks.map((b, i) => <ReadingScope key={i} id={`user:${i}`}><UserText opens={i === 0 && !deskRoute} text={deskRoute ? readDeskRoute(shown((b as { text: string }).text))?.text ?? shown((b as { text: string }).text) : shown((b as { text: string }).text)} /></ReadingScope>)
         ) : (
           <Blocks
             blocks={blocks}

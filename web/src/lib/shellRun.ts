@@ -1,6 +1,16 @@
-/** Only explicitly labelled shell fences can start a terminal. */
+/** The fences labelled as shell. */
 export function isShellFence(language: string): boolean {
   return ["bash", "sh", "zsh", "shell", "console"].includes(language);
+}
+
+/** What a closed fence's Run would send, or `""` for no Run: a shell fence, and
+ *  any `text` or unlabelled one, whatever it holds. `className` is the code
+ *  element's own: a label this app cannot read is still a label. */
+export function runnableCommand(className: string, text: string): string {
+  const label = /(?:^|\s)language-(\S*)/.exec(className)?.[1] ?? "";
+  if (label !== "" && label !== "text" && !isShellFence(label)) return "";
+  const command = shellCommand(label, text);
+  return command.trim() ? command : "";
 }
 
 /** Check the parser's own source range, not the whole Markdown block. The

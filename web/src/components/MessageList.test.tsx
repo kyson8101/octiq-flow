@@ -460,8 +460,27 @@ describe("Run on a reply's shell fence", () => {
       expect(withTerminal(text)).toContain("code-run");
       expect(render(reply(text))).not.toContain("code-run");
     }
-    for (const text of ["```bash\nprintf hello", "```js\nprintf hello\n```", "```\nprintf hello\n```", "```bash\n\n```"])
+    for (const text of ["```bash\nprintf hello", "```js\nprintf hello\n```", "```bash\n\n```"])
       expect(withTerminal(text)).not.toContain("code-run");
+  });
+  it("offers the same Run on a closed text or unlabelled fence", () => {
+    for (const text of ["```text\ncd /srv/app\ngit status\n```", "```\ncd /srv/app\ngit status\n```"])
+      expect(withTerminal(text)).toContain("code-run");
+    for (const text of ["```text\ngit status", "```python\ngit status\n```"])
+      expect(withTerminal(text)).not.toContain("code-run");
+  });
+});
+
+describe("a message of yours that starts with !", () => {
+  it("is drawn as the command, without the !", () => {
+    const html = render(said("! git status"));
+    expect(html).toContain('class="user-command-text">git status</code>');
+    expect(html).not.toContain("! git status");
+  });
+  it("leaves any other message as prose", () => {
+    const html = render(said("hello !"));
+    expect(html).toContain("hello !");
+    expect(html).not.toContain("user-command");
   });
 });
 
