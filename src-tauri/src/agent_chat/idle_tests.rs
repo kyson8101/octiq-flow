@@ -549,9 +549,11 @@ fn session_of(manager: &ChatManager, key: &str) -> Arc<Mutex<ChatSession>> {
 #[test]
 fn a_full_stop_moves_the_row_and_reaping_the_idle_process_does_not() {
     let id = "turn-end-reader-test";
+    // No closing words: a preview written here would hold the shared batch's
+    // writer for `MIN_GAP` under the preview tests running beside this one.
     let (manager, key) = working_on_a_stand_in(
         id,
-        r#"echo "{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"done\"}"; cat >/dev/null"#,
+        r#"echo "{\"type\":\"result\",\"subtype\":\"success\"}"; cat >/dev/null"#,
     );
     until("recorded full stop", || last_active(id) > 1_000);
     assert!(manager.has_process(&key), "the reader's, not the reaper's");
