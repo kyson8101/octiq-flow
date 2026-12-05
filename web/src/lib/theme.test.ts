@@ -1,8 +1,18 @@
 import { describe, expect, it } from "vitest";
-import funCss from "./themes/fun.css?raw";
 import { MANAGED, mapTokens, parseOklch, parseThemeCss, semanticColor, toPx } from "./theme";
 
-const FUN = parseThemeCss(funCss);
+// A palette file in the shape the parser reads: a light block and a dark one.
+const FUN = parseThemeCss(`
+:root {
+  --background: oklch(0.9809 0.0025 228.7836);
+  --primary: oklch(0.8677 0.0735 7.0855);
+}
+.dark {
+  --background: oklch(0.2303 0.0125 264.2926);
+  --primary: oklch(0.8027 0.1355 349.2347);
+  --chart-2: oklch(0.7395 0.2268 142.8504);
+}
+`);
 const NO_GREEN = {
   background: "oklch(0.22 0.02 260)",
   foreground: "oklch(0.94 0.01 260)",
@@ -70,7 +80,7 @@ describe("parseOklch", () => {
 
 describe("semanticColor", () => {
   it("uses the theme's own green when it has one", () => {
-    // Fun's chart-2 is oklch(… 142.85) — already green.
+    // The fixture's chart-2 is oklch(… 142.85) — already green.
     expect(semanticColor(FUN.dark, 145)).toBe("oklch(0.7395 0.2268 142.8504)");
   });
 

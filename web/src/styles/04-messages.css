@@ -184,11 +184,11 @@
    says what became of it, each as wide as what it holds. A three-word message
    is a three-word bubble.
 
-   What tells it from the reply is its surface, not a colour: a framed wash of
+   What tells it from the reply is its surface, not a colour: a lifted wash of
    the foreground on whatever the transcript sits on, where tool cards and
    prose have none. Never the accent: the accent is a turn in flight, and your
-   message is not one. `--bubble-edge` is the frame, and the thread that ties
-   the line under it to the bubble (MessageBubble.css) is drawn in the same. */
+   message is not one. `--bubble-edge` colours the thread that ties the line
+   under it to the bubble (MessageBubble.css). */
 .msg-user {
   --bubble-edge: var(--border-strong);
   align-self: stretch;
@@ -214,11 +214,14 @@
   max-width: min(100%, max(85%, 320px));
   min-width: 0;
   min-height: 44px;
-  padding: 10px 16px;
-  border: 1px solid var(--bubble-edge);
-  /* Round ends at one line. */
-  border-radius: 22px;
-  background: color-mix(in srgb, var(--fg-0) 6%, transparent);
+  padding: 11px 18px;
+  /* No frame: the lifted fill alone tells it from the reply. The border stays,
+     transparent, so a bubble that does draw one (a `!` command) keeps the
+     same box. */
+  border: 1px solid transparent;
+  /* A soft rounded block, not a pill, at one line and at many. */
+  border-radius: 16px;
+  background: color-mix(in srgb, var(--fg-0) 8%, transparent);
   color: var(--fg-0);
   /* The clock hangs off this. */
   position: relative;
@@ -230,8 +233,7 @@
 
 /* What measures itself by the width it is given (a card diagram, a code block
    that scrolls) takes all the bubble may have, rather than the little it would
-   claim inside a bubble that hugs its content. Strong enough to hold against
-   a mode's own fit-content bubble (Manga, 中国风). */
+   claim inside a bubble that hugs its content. */
 :root .msg.msg-user .msg-body:has(.dgm, .dgm-pending, pre, table) {
   width: 100%;
 }

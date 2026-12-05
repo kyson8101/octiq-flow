@@ -1,4 +1,4 @@
-// OctiqFlow has seven appearance modes, and one function that puts one on the
+// OctiqFlow has two appearance modes, Light and Dark, and one function that puts one on the
 // screen. Keep the public ids as plain words because they are persisted.
 //
 // Split from `theme.ts` on purpose: everything in there is pure and tested in
@@ -7,33 +7,18 @@ import { MANAGED, mapTokens, parseThemeCss, type Theme } from "./theme";
 import { recall, remember } from "./remember";
 
 import lightCss from "./themes/light.css?raw";
-import funCss from "./themes/fun.css?raw";
-import mangaCss from "./themes/manga.css?raw";
-import guofengCss from "./themes/guofeng.css?raw";
-import xpCss from "./themes/xp.css?raw";
-import cyberpunkCss from "./themes/cyberpunk.css?raw";
 
 /** The built-in theme has no tokens because it does not need any: it is what
  *  `design-system.css` already says. Choosing it CLEARS the overrides rather than
  *  setting a copy of the defaults, so the stylesheet stays the one truth. */
 export const LIGHT_MODE = "light";
 export const DARK_MODE = "dark";
-export const FUN_MODE = "fun";
-export const MANGA_MODE = "manga";
-export const GUOFENG_MODE = "guofeng";
-export const XP_MODE = "xp";
-export const CYBERPUNK_MODE = "cyberpunk";
 /** Kept as an alias for callers that need to clear palette overrides. */
 export const BUILT_IN = DARK_MODE;
 
 export const THEMES: Theme[] = [
   { id: LIGHT_MODE, name: "Light", scheme: "light", tokens: parseThemeCss(lightCss).light },
   { id: DARK_MODE, name: "Dark", scheme: "dark" },
-  { id: FUN_MODE, name: "Fun", scheme: "dark", tokens: parseThemeCss(funCss).dark },
-  { id: MANGA_MODE, name: "Manga", scheme: "light", tokens: parseThemeCss(mangaCss).light },
-  { id: GUOFENG_MODE, name: "中国风", scheme: "dark", tokens: parseThemeCss(guofengCss).light },
-  { id: XP_MODE, name: "Windows XP", scheme: "light", tokens: parseThemeCss(xpCss).light },
-  { id: CYBERPUNK_MODE, name: "Cyberpunk", scheme: "dark", tokens: parseThemeCss(cyberpunkCss).light },
 ];
 
 /** The five colours a tile needs to show what a theme looks like without
@@ -67,6 +52,10 @@ export function preview(theme: Theme): Preview {
 
 const KEY = "octiq.theme";
 
+/** Ids that were once a light mode. `fun`, `guofeng`, `cyberpunk`, `octiq` and
+ *  `candyland` were dark, and fall through to Dark. */
+const RETIRED_LIGHT = new Set([LIGHT_MODE, "one-light", "manga", "comic", "xp"]);
+
 /** Fired after the variables change, for the parts of the app that draw with
  *  real colour values instead of CSS variables — the terminal, chiefly, since
  *  xterm hands its palette to WebGL and cannot read a `var()`. */
@@ -84,15 +73,9 @@ export function currentThemeId(): string {
 /** Startup preference only; live UI reads currentThemeId instead. */
 export function savedThemeId(): string {
   const saved = recall(KEY);
-  if (saved === LIGHT_MODE || saved === "one-light") return LIGHT_MODE;
-  if (saved === FUN_MODE || saved === "candyland") return FUN_MODE;
-  // `comic` shipped briefly, as an American comic book, before becoming Manga.
-  if (saved === MANGA_MODE || saved === "comic") return MANGA_MODE;
-  if (saved === GUOFENG_MODE) return GUOFENG_MODE;
-  if (saved === XP_MODE) return XP_MODE;
-  if (saved === CYBERPUNK_MODE) return CYBERPUNK_MODE;
-  if (saved === DARK_MODE || saved === "octiq") return DARK_MODE;
-  // Retired custom themes return to the calm default.
+  // Retired modes keep the brightness they had: the light ones (Manga, its
+  // earlier `comic`, Windows XP) open in Light, every other one in Dark.
+  if (saved && RETIRED_LIGHT.has(saved)) return LIGHT_MODE;
   return DARK_MODE;
 }
 

@@ -18,7 +18,7 @@
 //
 // The socket is mocked; everything else is the real App and CSS.
 //
-//   OCTIQ_THEME=light|dark|fun|manga|guofeng   the appearance mode (dark)
+//   OCTIQ_THEME=light|dark   the appearance mode (dark)
 //   WIDE_FONT=1            a wider font, standing in for a Windows fallback
 //   CLASSIC_SCROLLBARS=1   Chromium's 15px classic scrollbars, as on Windows
 import assert from "node:assert/strict";

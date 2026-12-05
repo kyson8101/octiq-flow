@@ -15,7 +15,7 @@ const pw = process.env.PLAYWRIGHT_MODULE || "playwright";
 const { chromium } = await import(isAbsolute(pw) ? pathToFileURL(pw).href : pw);
 const check = process.env.OCTIQ_LIFESPAN_CHECK || "all";
 const mutation = process.env.OCTIQ_LIFESPAN_MUTATION || "";
-const themes = process.env.OCTIQ_LIFESPAN_THEMES?.split(",") || ["dark", "light", "fun", "manga", "guofeng", "xp", "cyberpunk"];
+const themes = process.env.OCTIQ_LIFESPAN_THEMES?.split(",") || ["dark", "light"];
 const checks = ["layout", "flight", "repeat", "refusal", "ignored", "older", "flow"];
 assert.ok(check === "all" || checks.includes(check), `Unknown check: ${check}`);
 assert.ok(!mutation || checks.includes(mutation), `Unknown mutation: ${mutation}`);

@@ -2,8 +2,8 @@
 
    Top right, under the chrome: the composer is at the foot of the chat and
    the action bar is the row above, so this sits below both bars and clear of
-   the prompt box. Opaque, framed, and lifted with the mode's own `--shadow`
-   (Manga's is its white gutter). Nothing here is the accent: the accent is a
+   the prompt box. Opaque, framed, and lifted with the mode's own `--shadow`.
+   Nothing here is the accent: the accent is a
    turn in flight, and this is not one. */
 .now-playing {
   /* Top bar 48, action bar 36, usage row 26, then a gap. */

@@ -30,7 +30,7 @@
 //
 // The socket and `/file` are mocked; everything else is the real App and CSS.
 //
-//   OCTIQ_THEME=light|dark|fun|manga|guofeng|xp|cyberpunk   the appearance mode (dark)
+//   OCTIQ_THEME=light|dark   the appearance mode (dark)
 //   OCTIQ_EVIDENCE_DIR=<dir>   where the screenshots go
 //   OCTIQ_MEDIA_STREAM_ONLY=1   just the fence-close geometry regression
 import assert from "node:assert/strict";

@@ -521,7 +521,7 @@ try {
   await page.screenshot({ path: path.join(OUT, "8-recovered-lines-1440-dark.png") });
 
   // ---- Themes and widths.
-  for (const [theme, width, height] of [["light", 1440, 1000], ["dark", 390, 844], ["light", 390, 844], ["fun", 390, 844], ["fun", 1440, 1000]]) {
+  for (const [theme, width, height] of [["light", 1440, 1000], ["dark", 390, 844], ["light", 390, 844]]) {
     await page.evaluate((t) => localStorage.setItem("octiq.theme", t), theme);
     await page.setViewportSize({ width, height });
     // A phone hides the chat list; the chat's own link opens it anywhere.

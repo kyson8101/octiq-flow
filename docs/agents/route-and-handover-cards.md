@@ -54,7 +54,7 @@ handover-cards-namecard.html` is the mock they were built from.
   while a confirmed chat is being started or gone to (`is-opening`, never on
   a card that waits) is the grey of the card's own text, `--fg-1`: opening a
   chat is not a turn in flight (the page may only be finding it), the accent
-  is the model's colour (gold under Claude and in 中国风), and nothing waits
+  is the model's colour (gold under Claude), and nothing waits
   on the person by then, so it is not `--decide` either. That test scans the
   card by the class of each part (`NAME_CARD_PARTS`): a part added to the
   card is added there, or the scan does not see it.

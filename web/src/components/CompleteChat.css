@@ -148,13 +148,6 @@
   outline-color: var(--decide);
 }
 
-/* A tint of ink is one more grey among greys, so Manga's is solid. */
-:root[data-theme="manga"] .complete-ask .ask-btn.is-primary {
-  border-color: var(--decide);
-  background: var(--decide);
-  color: var(--decide-fg);
-}
-
 /* ---- The action, while it cannot be used --------------------------------- */
 
 .icon-btn.complete-chat:disabled {
