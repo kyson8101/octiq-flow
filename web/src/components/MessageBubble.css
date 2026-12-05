@@ -18,8 +18,6 @@
   border-radius: var(--r-md);
   background: color-mix(in srgb, var(--danger) 8%, var(--bg-sunken));
 }
-/* A panel has no speech balloon's tail (Manga). */
-:root .msg.msg-user .msg-body:has(.user-command)::after { content: none; }
 .user-command {
   display: flex;
   gap: 9px;
@@ -102,7 +100,7 @@
 /* Keep the text line box when the receipt's words become a 12px icon. */
 .message-delivery-receipt { min-height: 1.4em; }
 /* The pipe: a short grey hairline, never the accent, and never the bubble's
-   edge, which is ink in Manga.
+   edge.
    Drawn, not typed, so no button's name and no status says "|". */
 :is(.message-delivery-status:not(:empty), .message-delivery-actions :is(button:not(.status-row-dismiss), .msg-copy))::after {
   content: "";

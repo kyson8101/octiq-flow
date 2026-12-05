@@ -22,7 +22,7 @@
 /* Chosen, and its chat is being opened: the one thing on the card that moves
    while it is. In the grey of the card's own text, not the accent: no turn
    is in flight yet (the page may only be finding the chat), and the accent
-   is the model's colour, gold under Claude and in 中国风. Not the decision
+   is the model's colour, gold under Claude. Not the decision
    colour either: nothing waits on the person now. Never drawn on a card
    that waits. */
 .handover-face.is-opening::after {

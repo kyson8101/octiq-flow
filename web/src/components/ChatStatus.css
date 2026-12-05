@@ -13,8 +13,7 @@
   --status-row: 28px;
   --status-icon: 18px;
   --status-gap: 6px;
-  /* A hairline of the text's own ink, so it is as faint in a mode whose
-     border token is a drawn frame (Manga) as in the others. */
+  /* A hairline of the text's own ink, as faint in Light as in Dark. */
   --status-rule: color-mix(in srgb, var(--fg-3) 22%, transparent);
   /* Never squeezed by the column it sits in: a row that gave up height drew
      its words over its neighbours. */

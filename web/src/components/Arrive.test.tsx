@@ -12,16 +12,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 vi.mock("../lib/bridge", () => ({ bridge: { invoke: vi.fn(), on: () => () => {} } }));
 
 import designSystemCss from "../design-system.css?raw";
-import mangaSheet from "../manga.css?raw";
-import guofengSheet from "../guofeng.css?raw";
-import xpSheet from "../xp.css?raw";
-import cyberpunkSheet from "../cyberpunk.css?raw";
 import lightPalette from "../lib/themes/light.css?raw";
-import funPalette from "../lib/themes/fun.css?raw";
-import mangaPalette from "../lib/themes/manga.css?raw";
-import guofengPalette from "../lib/themes/guofeng.css?raw";
-import xpPalette from "../lib/themes/xp.css?raw";
-import cyberpunkPalette from "../lib/themes/cyberpunk.css?raw";
 import { useMemo, useRef, useState } from "react";
 import { liveAppend } from "../lib/arrival";
 import { entryClass, useLiveAppend } from "../lib/useArrival";
@@ -238,8 +229,8 @@ describe("the entry motion", () => {
     expect(css).toMatch(/\.gate-held \.enter-gated[^{]*\{ visibility: hidden; \}/);
   });
 
-  it("is the same in every mode: no palette or mode sheet restates it", () => {
-    const sheets = { lightPalette, funPalette, mangaPalette, guofengPalette, xpPalette, cyberpunkPalette, mangaSheet, guofengSheet, xpSheet, cyberpunkSheet };
+  it("is the same in both modes: the light palette does not restate it", () => {
+    const sheets = { lightPalette };
     for (const [name, sheet] of Object.entries(sheets)) {
       expect(sheet.length, name).toBeGreaterThan(0);
       expect(sheet, name).not.toContain("--enter-");

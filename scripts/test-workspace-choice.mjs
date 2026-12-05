@@ -35,10 +35,6 @@ import {applyTheme} from "/src/lib/themeStore.ts";
 import "@fontsource-variable/inter";
 import "/src/design-system.css";
 import "/src/styles.css";
-import "/src/manga.css";
-import "/src/guofeng.css";
-import "/src/xp.css";
-import "/src/cyberpunk.css";
 applyTheme(new URL(location.href).searchParams.get("theme") || "dark");
 window.approvalCallbacks = 0;
 window.choiceCalls = [];
@@ -221,7 +217,7 @@ try {
     // Each appearance is mounted fresh, as a browser opening the saved
     // theme. This checks the real CSS cascade, including Manga's global
     // native-radio rule, without cached computed styles during theme swaps.
-    for (const theme of ["dark","light","fun","manga","guofeng","xp","cyberpunk"]) {
+    for (const theme of ["dark","light"]) {
       await page.goto(`http://127.0.0.1:${server.httpServer.address().port}/__workspace-choice?theme=${theme}`);
       await page.getByRole("heading",{name:"Plan ready for review"}).waitFor();
       await openTasks(page);

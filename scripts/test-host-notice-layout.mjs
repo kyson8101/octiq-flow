@@ -31,9 +31,7 @@ import {useContext} from 'react';
 import {applyTheme} from ${source('lib', 'themeStore')};
 import ${source('design-system.css')};
 import ${source('styles.css')};
-import ${source('manga.css')};import ${source('guofeng.css')};import ${source('xp.css')};import ${source('cyberpunk.css')};
-import 'lxgw-wenkai-screen-webfont/lxgwwenkaiscreen.css';import '@fontsource-variable/inter';
-import '@fontsource/dela-gothic-one';import '@fontsource/ma-shan-zheng';import '@fontsource/orbitron/700.css';
+import '@fontsource-variable/inter';
 const face=(colour, eyes, mouth)=>'data:image/svg+xml,'+encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"><rect width="32" height="32" rx="16" fill="'+colour+'"/><rect x="5" y="7" width="22" height="20" rx="7" fill="#d7e9ef"/><path d="'+eyes+' '+mouth+'" stroke="#264352" stroke-width="2" fill="none" stroke-linecap="round"/></svg>');
 const roster=[
  {id:'backup',name:'OCTIQ DEV BACKUP',avatar:face('#507a93','M10 14v3m12-3v3','M11 21h10')},
@@ -59,7 +57,7 @@ server=await createServer({root:webRoot,configFile:join(webRoot,'vite.config.ts'
  page.setDefaultTimeout(90000);page.setDefaultNavigationTimeout(180000);
  const errors=[];page.on('pageerror',e=>errors.push(String(e)));
  const results=[];
- for(const theme of ['light','dark','fun','manga','guofeng','xp','cyberpunk']) {
+ for(const theme of ['light','dark']) {
   for(const width of [1280,390]) {
    await page.setViewportSize({width,height:840});
    await page.goto(url+'?theme='+theme);

@@ -13,15 +13,12 @@ import { describe, expect, it } from "vitest";
 
 import designSystemCss from "../design-system.css?raw";
 import stylesCss from "./stylesText";
-import mangaSheet from "../manga.css?raw";
 import autoPlanCss from "../components/AutoPlan.css?raw";
 import chatPlanCss from "../components/ChatPlanCards.css?raw";
 import handoverCss from "../components/HandoverCards.css?raw";
 import questionCss from "../components/InlineQuestions.css?raw";
 import planReviewCss from "../components/PlanReview.css?raw";
 import taskPlanCardCss from "../components/TaskPlanCard.css?raw";
-import xpSheet from "../xp.css?raw";
-import cyberpunkSheet from "../cyberpunk.css?raw";
 import completeCss from "../components/CompleteChat.css?raw";
 import runPanelCss from "../components/OrchestrationPanel.css?raw";
 import workflowBarCss from "../components/ChatWorkflowBar.css?raw";
@@ -132,12 +129,6 @@ describe("the decision colour in every mode", () => {
   it.each(each)("%s keeps it away from amber, and from its own accent", (id, mode) => {
     const decide = solid(mode.vars["--decide"]);
     const { h, chroma } = hue(decide);
-    if (id === "manga") {
-      // Monochrome: the decision colour is ink, like everything that is not
-      // a meaning colour.
-      expect(chroma).toBe(0);
-      return;
-    }
     // Blue-teal: clear of yellow, amber and gold (about 30 to 70 degrees),
     // of red and cinnabar, and of the green that means "fine".
     expect(chroma, `${id} has no hue`).toBeGreaterThan(0.1);
@@ -192,9 +183,6 @@ const RULES = [
   ...rules(planReviewCss, "PlanReview.css"),
   ...rules(taskPlanCardCss, "TaskPlanCard.css"),
   ...rules(chatPlanCss, "ChatPlanCards.css"),
-  ...rules(mangaSheet, "manga.css"),
-  ...rules(xpSheet, "xp.css"),
-  ...rules(cyberpunkSheet, "cyberpunk.css"),
   ...rules(completeCss, "CompleteChat.css"),
 ];
 
@@ -342,8 +330,7 @@ describe("the cards that wait on a decision", () => {
 
   it("puts the label on a fill in --decide-fg, never a colour written out", () => {
     const fills = RULES.filter((rule) => /background:\s*var\(--decide\)\s*(;|$)/m.test(rule.body) && /(^|;)\s*color:/m.test(rule.body));
-    // Manga draws the question's button as a fill, like every answer a card leads with.
-    expect(fills.some((rule) => rule.selector.includes(".qa-submit"))).toBe(true);
+    // No base sheet fills with it today; this holds the rule for the next one.
     for (const rule of fills) expect(rule.body, rule.selector).toMatch(/(^|;)\s*color:\s*var\(--decide-fg\)/m);
   });
 
@@ -399,11 +386,6 @@ describe("the cards that wait on a decision", () => {
     }
     // The keyboard's ring on it is the decision colour too.
     expect(named(":is(.permission-card, .access-card, .safety-card) .ask-btn:focus-visible")[0].body).toMatch(/outline-color:\s*var\(--decide\)/);
-    // Monochrome: solid ink with its own label, like every card that asks.
-    const manga = RULES.filter((rule) => rule.file === "manga.css" && rule.selector.includes(".safety-card") && rule.selector.includes(".ask-btn.is-primary"));
-    expect(manga).toHaveLength(1);
-    expect(manga[0].body).toMatch(/background:\s*var\(--decide\)/);
-    expect(manga[0].body).toMatch(/(^|;)\s*color:\s*var\(--decide-fg\)/m);
   });
 
   it("raises the quietest text one step on a tinted card", () => {
@@ -412,205 +394,6 @@ describe("the cards that wait on a decision", () => {
     for (const card of [".ask-card:not(.safety-card)", ".handover-card.is-waiting", ".chat-plan[data-pending]"]) {
       expect(raised[0].selector).toContain(card);
     }
-  });
-});
-
-/* ---- Windows XP: an answer's shape, never its colour ------------------- */
-
-/** What a rule of the XP sheet does wrong to an answer (`.ask-btn`): every
- *  card that asks, the Complete question and Confirm draw their answers with
- *  it, and what each answer means is its component's to colour. */
-function xpAnswerOffences(sheet: Rule[]): string[] {
-  const out: string[] = [];
-  // A rule that can reach an answer: names the button, or the buttons of a
-  // dialog, or every button.
-  const reaches = (rule: Rule) => /\.ask-btn|\.ask(?![\w-])\s|(^|[\s,(])button\b/.test(rule.selector);
-  const orangeOrAccent = /--xp-hover|#(ffe2a3|e8a33a|f6c46a|2f78ec|0054e3|004bd0|00329b)\b|--accent\b/i;
-  for (const rule of sheet.filter(reaches)) {
-    if (orangeOrAccent.test(rule.body)) out.push(`${rule.selector}: orange-gold or the accent on an answer`);
-    // The leading answer: its fill, edge and ink are the component's.
-    const leading = /\.ask-btn\.is-primary|\.ask(?![\w-])\s[^,]*\.is-primary/.test(rule.selector.replace(/:not\([^)]*\)/g, ""));
-    if (leading) {
-      const props = [...rule.body.matchAll(/([\w-]+)\s*:/g)].map((m) => m[1]);
-      for (const prop of props) {
-        if (!["border-radius", "background-image", "text-shadow"].includes(prop)) out.push(`${rule.selector}: sets ${prop} on the leading answer`);
-      }
-      for (const m of rule.body.matchAll(/rgb\(\s*(\d+)\s+(\d+)\s+(\d+)/g)) {
-        if (!(m[1] === m[2] && m[2] === m[3])) out.push(`${rule.selector}: a hue in the leading answer's light`);
-      }
-      if (/#[0-9a-f]{3,8}\b|--(decide|danger|warn|ok)\b/i.test(rule.body)) out.push(`${rule.selector}: a colour on the leading answer`);
-    }
-  }
-  return out;
-}
-
-describe("Windows XP draws an answer's shape, never its colour", () => {
-  const xp = rules(xpSheet, "xp.css");
-
-  it("leaves every answer's colour to its component, and keeps orange off it", () => {
-    expect(xpAnswerOffences(xp)).toEqual([]);
-  });
-
-  it("would have caught review 1's Complete question", () => {
-    // 2d172bb drew `.ask .ask-btn.is-primary` in the accent's lit gradient
-    // with the orange-gold rim, over the Complete question's decision tint.
-    const before = `
-      :root[data-theme="xp"] :is(.settings-primary, .ask .ask-btn.is-primary:not(.is-danger)) {
-        border: 1px solid #00329b; background: linear-gradient(180deg, #2f78ec 0%, #0054e3 45%, #004bd0 100%); color: #ffffff;
-      }
-      :root[data-theme="xp"] :is(.settings-primary, .ask .ask-btn.is-primary:not(.is-danger)):hover:not(:disabled) {
-        box-shadow: inset 0 2px 0 var(--xp-hover-top), inset 0 -2px 0 var(--xp-hover-bottom);
-      }
-      :root[data-theme="xp"] :is(.resume-open, .ask .ask-btn:not(.is-primary)):hover:not(:disabled) {
-        box-shadow: inset 0 2px 0 var(--xp-hover-top);
-      }`;
-    expect(xpAnswerOffences(rules(before, "xp.css")).length).toBeGreaterThanOrEqual(3);
-  });
-
-  it("rims the other answers in the decision colour under the pointer", () => {
-    const rim = xp.filter((rule) => rule.selector === ':root[data-theme="xp"] .ask-btn:not(.is-primary):hover:not(:disabled)');
-    expect(rim).toHaveLength(1);
-    expect(rim[0].body).toMatch(/box-shadow:[^;]*var\(--decide\)/);
-    // Orange-gold is a tool button's hover, on nothing that answers.
-    for (const rule of xp.filter((item) => /--xp-hover/.test(item.body))) expect(rule.selector).not.toMatch(/\.ask/);
-  });
-
-  it("gives the Complete question's flag a visible pale decision colour in the title strip", () => {
-    const flag = xp.filter((rule) => /\.complete-ask-mark/.test(rule.selector));
-    expect(flag).toHaveLength(1);
-    expect(flag[0].body).toMatch(/color:\s*color-mix\(in srgb, var\(--decide\) 20%, #ffffff\)/);
-    const mode = MODES.find((item) => item.id === "xp")!;
-    const pale = over(solid(mode.vars["--decide"]), 0.2, [255, 255, 255]);
-    // The strip's bands under the 15px mark (its middle half): 3:1 for a mark.
-    for (const band of ["#0453dc", "#0049d0", "#0a52d8"]) expect(contrast(pale, solid(band)), band).toBeGreaterThanOrEqual(3);
-  });
-});
-
-describe("Cyberpunk keeps colour's meaning under its neon", () => {
-  const sheet = rules(cyberpunkSheet, "cyberpunk.css");
-
-  it("scopes every rule to the mode, but for its own tile in the picker", () => {
-    for (const rule of sheet) {
-      for (const part of rule.selector.split(/,(?![^(]*\))/)) {
-        expect(part.trim(), rule.selector).toMatch(/^(:where\()?(:root\[data-theme="cyberpunk"\]|\.thm\[data-theme-id="cyberpunk"\])/);
-      }
-    }
-  });
-
-  it("never draws in the accent, which is a turn in flight", () => {
-    // A focused element is handed the focus colour AS its accent, and what
-    // is around it the accent back (both checked below); nothing reads it.
-    for (const rule of sheet) {
-      if (isAccentHandBack(rule.selector)) continue;
-      expect(rule.body.replace(/(^|;)\s*--accent\s*:/g, "$1"), rule.selector).not.toMatch(/--(accent|composer-accent)\b/);
-    }
-  });
-
-  it("glows a card that asks in the decision colour, and a warning's card in amber", () => {
-    const ask = sheet.filter((rule) => rule.selector === ':root[data-theme="cyberpunk"] .ask-card');
-    expect(ask).toHaveLength(1);
-    expect(ask[0].body).toMatch(/box-shadow:[^;]*var\(--decide\)/);
-    const safety = sheet.filter((rule) => rule.selector === ':root[data-theme="cyberpunk"] .safety-card:not(.safety-refusal)');
-    expect(safety).toHaveLength(1);
-    expect(safety[0].body).toMatch(/var\(--warn\)/);
-  });
-
-  it("leaves every answer to its component", () => {
-    for (const rule of sheet) expect(rule.selector).not.toMatch(/\.ask-btn/);
-  });
-
-  it("puts no glow on reading text, and no loop or flicker anywhere", () => {
-    const glowing = sheet.filter((rule) => /text-shadow/.test(rule.body)).map((rule) => rule.selector);
-    // The empty page's question is the one heading that glows.
-    expect(glowing).toEqual([':root[data-theme="cyberpunk"] .hero-title']);
-    expect(cyberpunkSheet).not.toMatch(/@keyframes|animation\s*:/);
-  });
-
-  it("keeps the decision colour apart from the accent, by more than a shade", () => {
-    const mode = MODES.find((item) => item.id === "cyberpunk")!;
-    const gap = Math.abs(hue(solid(mode.vars["--decide"])).h - hue(solid(mode.vars["--accent"])).h);
-    expect(gap).toBeGreaterThanOrEqual(20);
-  });
-
-  /* The focus cues, resolved to the colours they draw. A scan of token names
-     cannot see `--focus: var(--neon-cyan)`, and the cyan IS the accent: an
-     idle composer with the focus looked as if a turn were running. */
-  const mode = MODES.find((item) => item.id === "cyberpunk")!;
-  const declarations = (body: string) => Object.fromEntries(
-    [...body.matchAll(/(--[\w-]+)\s*:\s*([^;]+)/g)].map((m) => [m[1], m[2].trim().replace(/\s+/g, " ")]),
-  );
-  const custom: Record<string, string> = {
-    ...mode.vars,
-    ...Object.assign({}, ...sheet.filter((rule) => rule.selector === ':root[data-theme="cyberpunk"]').map((rule) => declarations(rule.body))),
-  };
-  /** A value with every `var()` replaced by what it names, all the way down. */
-  const resolve = (value: string, depth = 0): string => {
-    expect(depth, value).toBeLessThan(12);
-    return value.replace(/var\((--[\w-]+)(?:,\s*([^()]*))?\)/g, (_, name: string, fallback?: string) => {
-      const named = custom[name] ?? fallback;
-      expect(named, `${name} is not defined in Cyberpunk`).toBeTruthy();
-      return resolve(named!, depth + 1);
-    });
-  };
-  /** Every colour a resolved value draws, but for black and white. */
-  const coloursIn = (value: string): Rgb[] => [
-    ...[...value.matchAll(/#[0-9a-f]{6}\b/gi)].map((m) => solid(m[0])),
-    ...[...value.matchAll(/rgb\(\s*(\d+)[\s,]+(\d+)[\s,]+(\d+)/gi)].map((m) => [+m[1], +m[2], +m[3]] as Rgb),
-  ].filter((rgb) => hue(rgb).chroma > 0);
-  const accent = solid(mode.vars["--accent"]);
-  const tooNear = (rgb: Rgb) => {
-    if (rgb.every((v, i) => Math.round(v) === Math.round(accent[i]))) return true;
-    const gap = Math.abs(hue(rgb).h - hue(accent).h);
-    return Math.min(gap, 360 - gap) < 20;
-  };
-  const isAccentHandBack = (selector: string) => /:has\(>/.test(selector) || /\)\s*>\s*\*$/.test(selector);
-  const focusValues = (): [string, string][] => [
-    ...["--focus", "--focus-ring"].map((name) => [name, resolve(`var(${name})`)] as [string, string]),
-    ["--ring (palette)", resolve(mode.declared["ring"])],
-    // Every rule on a focused element. Not the two that hand the accent back
-    // to what is around it: the parent's (`:has(> …)`) and the children's
-    // (`… > *`), which draw nothing of the focus and keep the cyan on purpose.
-    ...sheet.filter((rule) => /:focus/.test(rule.selector) && !isAccentHandBack(rule.selector))
-      .flatMap((rule) => Object.entries(declarations(rule.body.replace(/(^|;)\s*(?!--)([\w-]+)\s*:/g, "$1--$2:")))
-        .map(([prop, value]) => [`${rule.selector} ${prop.slice(2)}`, resolve(value)] as [string, string])),
-  ];
-
-  it("draws no focus cue in the accent, or within 20° of its hue", () => {
-    const values = focusValues();
-    // The two tokens, the palette's ring, the outline and the composer's box.
-    expect(values.map(([where]) => where)).toEqual(expect.arrayContaining([
-      ":root[data-theme=\"cyberpunk\"] :focus-visible outline-color",
-      ":root[data-theme=\"cyberpunk\"] .composer-box:focus-within border-color",
-      ":root[data-theme=\"cyberpunk\"] .composer-box:focus-within box-shadow",
-      ":root[data-theme=\"cyberpunk\"] .chat-search-form:focus-within border-color",
-      // The base sheets' `outline: … var(--accent)` on a focused element.
-      ":root[data-theme=\"cyberpunk\"] :is(:focus-visible, input:focus, textarea:focus, select:focus) accent",
-    ]));
-    for (const [where, value] of values) {
-      const colours = coloursIn(value);
-      expect(colours.length, `${where} draws no colour: ${value}`).toBeGreaterThan(0);
-      for (const rgb of colours) expect(tooNear(rgb), `${where}: ${value}`).toBe(false);
-      // Nor the decision colour: a focused box is not a card that asks.
-      expect(value.toLowerCase(), where).not.toContain(mode.vars["--decide"].toLowerCase());
-    }
-  });
-
-  it("hands what is inside a focused element back the accent around it", () => {
-    // A running ring or a "Running" line inside a focused row stays cyan, and
-    // the composer's controls keep their model's colour.
-    const handBack = sheet.filter((rule) => /:focus/.test(rule.selector) && isAccentHandBack(rule.selector));
-    expect(handBack.map((rule) => [rule.selector, declarations(rule.body)])).toEqual([
-      [':root[data-theme="cyberpunk"] :has(> :is(:focus-visible, input:focus, textarea:focus, select:focus))', { "--cp-ink": "var(--accent)" }],
-      [':where(:root[data-theme="cyberpunk"] :is(:focus-visible, input:focus, textarea:focus, select:focus)) > *', { "--accent": "var(--cp-ink, var(--neon-cyan))" }],
-    ]);
-  });
-
-  it("draws a focus indicator that stands out from the frame it lights", () => {
-    const focus = solid(resolve("var(--focus)"));
-    for (const ground of ["--bg-0", "--bg-1"]) expect(contrast(focus, solid(mode.vars[ground])), ground).toBeGreaterThanOrEqual(3);
-    // The composer's frame at rest: 40% violet over the border.
-    const rest = over(solid(resolve("var(--neon-violet)")), 0.4, solid(mode.vars["--border"]));
-    expect(contrast(focus, rest)).toBeGreaterThanOrEqual(3);
   });
 });
 

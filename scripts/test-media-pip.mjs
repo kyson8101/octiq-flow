@@ -26,7 +26,7 @@
 // The socket and `/file` are mocked; everything else is the real App and CSS.
 // The clips are made by ffmpeg at the start.
 //
-//   OCTIQ_THEME=light|dark|fun|manga|guofeng|xp|cyberpunk   one mode (dark), or
+//   OCTIQ_THEME=light|dark   one mode (dark), or
 //   OCTIQ_THEMES=light,dark,...                            several (screenshots only past the first)
 //   OCTIQ_BROWSER=chromium|webkit                          the engine (chromium)
 //   PLAYWRIGHT_CHANNEL=chrome                              a Chromium channel (chrome)

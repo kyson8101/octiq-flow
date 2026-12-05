@@ -121,10 +121,8 @@ try {
     await toggle.click();
     await assertTheme("dark", "dark", true);
     if (width === 390) await page.locator(".sidebar-place", { hasText: /^Settings$/ }).click();
-    await page.locator('.thm[data-theme-id="guofeng"]').click();
-    await assertTheme("guofeng", "dark", true);
-    await page.locator('.thm[data-theme-id="manga"]').click();
-    await assertTheme("manga", "light", false);
+    await page.locator('.thm[data-theme-id="light"]').click();
+    await assertTheme("light", "light", false);
     await page.locator('.thm[data-theme-id="dark"]').click();
     await assertTheme("dark", "dark", true);
 
@@ -135,7 +133,7 @@ try {
     });
     await showSidebar();
     await toggle.click();
-    await assertTheme("manga", "light", false);
+    await assertTheme("light", "light", false);
     await toggle.click();
     await assertTheme("dark", "dark", true);
     assert.equal(await page.evaluate(() => localStorage.getItem("octiq.theme")), "dark");
@@ -144,13 +142,13 @@ try {
     await page.evaluate(() => {
       Storage.prototype.getItem = () => { throw new DOMException("Blocked", "SecurityError"); };
     });
-    await page.locator('.thm[data-theme-id="xp"]').click();
-    await assertTheme("xp", "light", false);
+    await page.locator('.thm[data-theme-id="light"]').click();
+    await assertTheme("light", "light", false);
     await showSidebar();
     await toggle.click();
     await assertTheme("dark", "dark", true);
     await toggle.click();
-    await assertTheme("xp", "light", false);
+    await assertTheme("light", "light", false);
     let layout = null;
     if (width === 1280) {
       layout = await page.evaluate(() => {

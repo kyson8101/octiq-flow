@@ -3,8 +3,7 @@
    Thin frames in the border token on the card background, the words centred,
    a small quiet arrow between rows. No colour of its own: a diagram is part
    of what the agent said, and no state. Nothing is drawn behind the words
-   and nothing casts a shadow, so Manga and 中国风 need no rule of their own
-   beyond the frame's weight. */
+   and nothing casts a shadow. */
 
 .dgm {
   /* The nodes of a row stack when THIS is narrow, wherever it is drawn: a
@@ -118,12 +117,6 @@
 }
 
 .dgm-ghost { visibility: hidden; }
-
-/* Manga draws its frames by hand: 1.5px of ink, like every panel. */
-:root[data-theme="manga"] .dgm-node:not(.is-plain) {
-  border: 1.5px solid var(--ink);
-  box-shadow: none;
-}
 
 @media (prefers-reduced-motion: reduce) {
   .dgm { animation: none; }
