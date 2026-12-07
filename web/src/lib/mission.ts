@@ -49,7 +49,7 @@ export function missionState(run: OrchestrationRun, tasks: readonly Orchestratio
   // Whether a failure is said as one is one reader's: where the host says
   // whose move it is, only a failure that waits on the person is.
   const said = (task: OrchestrationTask) => { const shown = failureShown(task); return shown !== "quiet" && shown !== "history"; };
-  const blocked = run.status === "waiting" || live.some((task) => checkFailed(task) && said(task))
+  const blocked = run.status === "waiting" || live.some((task) => checkFailed(task) && failureShown(task) === "red")
     || tasks.some((task) => task.status === "blocked" && !task.supersededBy && said(task));
   const state = (stage: MissionStage): MissionState => ({ stage, blocked: blocked && stage !== "closed", abandoned });
   if (run.status === "closed") return state("closed");

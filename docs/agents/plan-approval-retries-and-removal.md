@@ -284,6 +284,14 @@ person stopped did not fail. So:
   closed or archived. **A run the host calls `failed` or `completed` has
   not ended**: `recompute_run` sets those when nothing else is left to run,
   which is what an unanswered failure leaves behind.
+- **An accepted failing verdict can be final** (feedback 2d6050cd).
+  `retry::accepted_as_final`: the latest attempt completed and is the one
+  accepted, the task is not replaced, and no unfinished task depends on it.
+  Then `failed_as` says nothing, so there is no failure, no question and no
+  decision about it to open. A dependant that still waits keeps the
+  failure, since an accepted fail releases nothing. A reopened check that
+  fails again is asked about again. `retry::counted` and the budget do not
+  ask it.
 - **The coordinator is told what is expected in the notice of the failure**
   (`retry::expectation`, appended where a failure is told: a worker's
   report, `execution::fail`, a recovery that could not start, a worker lost

@@ -52,7 +52,7 @@ export { retryLaunchArgs } from "../lib/runDecisionActions";
 import { useHoldClock } from "../lib/useHoldClock";
 import "./RunProgress.css";
 
-import { CHECK_FAILED_LABEL, deliveryTone, EMPTY_ORCHESTRATION as EMPTY, failureShown, gateDoor, shownRunStatus, WORKSPACE_MODES, workspaceDeliveryLabel, taskPeerAsks, type WorkspaceMode, type OrchestrationRun, type OrchestrationSnapshot, type RunStatus, type OrchestrationTask, type OrchestrationAttempt, type OrchestrationGate, type GateDoor, type OrchestrationMessage, type OrchestrationNotification } from "../lib/orchestration";
+import { CHECK_FAILED_LABEL, checkClosed, deliveryTone, EMPTY_ORCHESTRATION as EMPTY, failureShown, gateDoor, shownRunStatus, WORKSPACE_MODES, workspaceDeliveryLabel, taskPeerAsks, type WorkspaceMode, type OrchestrationRun, type OrchestrationSnapshot, type RunStatus, type OrchestrationTask, type OrchestrationAttempt, type OrchestrationGate, type GateDoor, type OrchestrationMessage, type OrchestrationNotification } from "../lib/orchestration";
 export type { OrchestrationSnapshot } from "../lib/orchestration";
 
 export type ProjectRef = { id: string; name: string; primary_path?: string };
@@ -1280,8 +1280,8 @@ function RunTask({ run, snapshot, row, attempts, taskGate: gate, taskNames, gate
             </span>}
             {/* A failed check's pill is red where the failure is said as
                 one, and the row's own ink where its coordinator is fixing
-                it or it is history. */}
-            {row.verdict && <span className="run-row-pill" data-verdict={row.verdict} data-quiet={row.verdict === "fail" && (shown === "quiet" || shown === "history") || undefined}
+                it, it is history or it is the final outcome. */}
+            {row.verdict && <span className="run-row-pill" data-verdict={row.verdict} data-quiet={row.verdict === "fail" && (shown === "quiet" || shown === "history" || checkClosed(task)) || undefined}
               title={row.verdict === "pass" ? "What it checked passed." : "It finished, and what it checked did not pass. Tasks that depend on it wait."}>{row.verdict}</span>}
             {/* With nothing to say under it, the figures end this line
                 rather than taking one of their own. */}

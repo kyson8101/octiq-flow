@@ -2348,7 +2348,11 @@ the total larger.
 "fail"` still holds every task that depends on it (`releases_dependants`).
 A run whose every task has completed is `completed`, failed checks included
 (`recompute_run`). Accepting such a result (`orchestration_task_accept`) pays
-the reviewer and does not release the dependants.
+the reviewer and does not release the dependants. Once the result the task has
+now is accepted and no unfinished task depends on it, the failing verdict is
+the final outcome: the task has no `failure`, so the page names it `Check
+failed` with what finished, in no colour, counts it neither done nor failed,
+and asks nothing. A reopen that fails again is a new result and asks again.
 
 So the page asks three questions of a task and never compares its status with
 the word anywhere else (`web/src/lib/orchestration.ts`):

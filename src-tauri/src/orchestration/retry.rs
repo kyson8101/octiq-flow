@@ -4,7 +4,9 @@
 //! Three things are a failure: a task that failed, one whose worker
 //! reported it blocked with no decision open, and one that completed with a
 //! failing verdict. A task the person stopped did not fail, and only they
-//! start it (`Task::stopped`).
+//! start it (`Task::stopped`). A failing verdict that was accepted and that
+//! no unfinished task depends on is a final outcome, not a failure
+//! (`accepted_as_final`).
 //!
 //! - **The budget.** A task has `RETRY_LIMIT` automatic retries after a
 //!   failure: every start of it that an agent or the host makes while it is
@@ -153,11 +155,36 @@ pub(super) fn failed_as(data: &Stored, task: &Task) -> Option<FailureKind> {
                 _ => FailureKind::Blocked,
             })
         }
-        TaskStatus::Completed if task.verdict == Some(Verdict::Fail) => {
+        TaskStatus::Completed
+            if task.verdict == Some(Verdict::Fail) && !accepted_as_final(data, task) =>
+        {
             Some(FailureKind::CheckFailed)
         }
         _ => None,
     }
+}
+
+/// Whether a completed task's failing verdict is its final outcome: the
+/// result it has NOW was accepted (the latest attempt, so a reopen and a
+/// new failing check ask again) and no unfinished task depends on it. An
+/// accepted fail releases no dependant (`releases_dependants`), so one that
+/// still waits keeps the failure shown. A replaced check is left to read as
+/// history. Nothing is stored, and `counted` does not ask this.
+fn accepted_as_final(data: &Stored, task: &Task) -> bool {
+    let accepted = latest(data, task).is_some_and(|attempt| {
+        attempt.status == AttemptStatus::Completed
+            && task
+                .acceptance
+                .as_ref()
+                .is_some_and(|acceptance| acceptance.attempt_id == attempt.id)
+    });
+    accepted
+        && task.superseded_by.is_none()
+        && !data.tasks.values().any(|other| {
+            other.depends_on.contains(&task.id)
+                && !matches!(other.status, TaskStatus::Completed | TaskStatus::Cancelled)
+                && other.superseded_by.is_none()
+        })
 }
 
 /// The failure an act on `task` right now would answer, for everything
