@@ -153,8 +153,19 @@ button.live-row:hover {
   animation: pulse 1.2s ease-in-out infinite;
 }
 
+/* The companion's expressions are still, so in this row it breathes. Scoped to
+   the row: everywhere else the Mascot stays as it is. */
+.live-mark .mascot {
+  animation: live-breathe 1.6s ease-in-out infinite;
+}
+
+@keyframes live-breathe {
+  50% { transform: translateY(-1.5px); }
+}
+
 @media (prefers-reduced-motion: reduce) {
-  .live-dots { animation: none; }
+  .live-dots,
+  .live-mark .mascot { animation: none; }
 }
 
 .live-label {
