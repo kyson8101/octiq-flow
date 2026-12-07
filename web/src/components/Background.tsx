@@ -97,6 +97,10 @@ const JobCalls = createContext<ReadonlyMap<string, string>>(new Map());
 
 export const JobCallsProvider = JobCalls.Provider;
 
+export function useJobCalls(): ReadonlyMap<string, string> {
+  return useContext(JobCalls);
+}
+
 /** The running job this call started, when exactly one card is its. */
 export function useCallJob(toolUseId: string): HeldJob | undefined {
   const job = useJob(useContext(JobCalls).get(toolUseId));

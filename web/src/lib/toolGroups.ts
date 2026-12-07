@@ -56,6 +56,7 @@
 // to arrive as eight lone cards with "thought for a moment" between each pair —
 // the wall this whole file exists to prevent.
 import type { Block } from "./chat";
+import { stepsOf } from "./stepList";
 import { toolDetail, toolLook, toolPicture, type ToolKind } from "./toolKind";
 
 export type Tool = Extract<Block, { kind: "tool" }>;
@@ -158,7 +159,8 @@ export function groupRows(blocks: Block[], keepOut?: (tool: Tool) => boolean): R
     // because a second fence is the reply talking again.
     const last = rows[rows.length - 1];
     const singleTool =
-      (last?.kind === "block" && last.block.kind === "tool" && !last.note) ||
+      // A checklist has no card body to hold it, so a fence after one stays.
+      (last?.kind === "block" && last.block.kind === "tool" && !last.note && !stepsOf(last.block)) ||
       (last?.kind === "group" && last.tools.length === 0 && !last.note);
     if (block.kind === "text" && singleTool) {
       const note = fenceOnly(block.text);
@@ -188,10 +190,54 @@ export function foldable(tool: Tool, keepOut?: (tool: Tool) => boolean): boolean
   // reader interrupted it. Errors are foldable: the group reports their count
   // explicitly and preserves the full failed cards inside its disclosure.
   if (tool.state === "stopped") return false;
-  // A picture the agent made or looked at is what the call was for; folded
-  // into a run, nobody would see it (feedback e780c2a2).
-  if (toolPicture(tool.name, tool.args, tool.state)) return false;
+  // A picture the agent MADE is what the call was for, so it stays out and is
+  // drawn full size (feedback e780c2a2). A picture it only looked at folds like
+  // any other read: the group's row shows it as a thumbnail (`groupImages`).
+  if (name === "image_generation" && toolPicture(tool.name, tool.args, tool.state)) return false;
   return !NEVER_FOLD.has(toolLook(tool.name, tool.args).kind);
+}
+
+/** How many pictures a folded row shows. */
+export const MAX_THUMBS = 3;
+
+/** A picture the browser can draw, read off the file's name. */
+const PICTURE_FILE = /\.(png|jpe?g|gif|webp|svg)$/i;
+
+/** The path arguments of a file call, in the order the providers use them. */
+function pathArg(args: unknown): string {
+  const bag = args as Record<string, unknown> | undefined;
+  if (!bag || typeof bag !== "object") return "";
+  for (const key of ["file_path", "path", "notebook_path"]) {
+    const v = bag[key];
+    if (typeof v === "string" && v.trim()) return v.trim();
+  }
+  return "";
+}
+
+/** The pictures a run read or wrote, for the thumbnails on its folded row.
+ *
+ *  Only calls that went through: a failed or running one has no file to show.
+ *  The first `MAX_THUMBS` distinct paths, so a thumbnail already on screen is
+ *  never swapped for another while the run grows. */
+export function groupImages(tools: Tool[]): string[] {
+  const found = new Set<string>();
+  for (const tool of tools) {
+    if (tool.state !== "done") continue;
+    const kind = toolLook(tool.name, tool.args).kind;
+    if (kind !== "read" && kind !== "edit") continue;
+    // Codex's `file_change` names every file it touched; a deleted one is gone.
+    const changes = (tool.args as { changes?: unknown } | undefined)?.changes;
+    const paths = Array.isArray(changes)
+      ? changes.map((change: { path?: unknown; kind?: unknown }) => {
+          const how = typeof change?.kind === "string"
+            ? change.kind
+            : (change?.kind as { type?: unknown } | undefined)?.type;
+          return how !== "delete" && typeof change?.path === "string" ? change.path : "";
+        })
+      : [pathArg(tool.args)];
+    for (const path of paths) if (PICTURE_FILE.test(path)) found.add(path);
+  }
+  return [...found].slice(0, MAX_THUMBS);
 }
 
 /** What a group is worth on its collapsed row. */
@@ -315,6 +361,10 @@ export function groupSummary(tools: Tool[]): GroupSummary {
   const phrases = shown.map((kind) => {
     const count = files.get(kind)?.size || calls.get(kind) || 0;
     const words = SUMMARY_WORDS[kind];
+    // One picture and nothing else read: the row can say which. With other
+    // files beside it, naming one would hide the rest.
+    const only = files.get(kind)?.size === 1 ? [...files.get(kind)!][0] : "";
+    if (kind === "read" && PICTURE_FILE.test(only)) return `${words.verb} ${only}`;
     if (kind === "edit" || kind === "read") return `${words.verb} files`;
     const amount = count === 1 ? `a ${words.singular}` : `${count} ${words.plural}`;
     return `${words.verb} ${amount}`;

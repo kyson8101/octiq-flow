@@ -5,14 +5,18 @@
 // adds only the latest call's detail and a spinner. Once the agent speaks or
 // finishes, the completed run settles back to its short summary.
 import { useReadingState } from "../lib/useReadingState";
-import { Fragment, useMemo } from "react";
-import { groupLook, groupSummary, type Note, type Tool } from "../lib/toolGroups";
+import { Fragment, lazy, Suspense, useMemo } from "react";
+import { groupImages, groupLook, groupSummary, type Note, type Tool } from "../lib/toolGroups";
 import { failureCounts, originCounts, type FailureCount } from "../lib/toolOutcome";
 import { toolDetail } from "../lib/toolKind";
 import { ToolCard } from "./ToolCard";
 import { ToolIcon } from "./ToolIcon";
 import { useDelayedToolPeek } from "./useDelayedToolPeek";
 import { RollingText } from "./RollingNumber";
+
+// Late, like the picture on a card: it fetches through the bridge, which most
+// readers of a tool row never need.
+const GroupThumbs = lazy(() => import("./GroupThumbs").then((m) => ({ default: m.GroupThumbs })));
 
 function Counts({ list }: { list: FailureCount[] }) {
   return list.map((failure) => (
@@ -53,6 +57,7 @@ export function ToolGroup({
   const allTools = useMemo(() => [...tools, newest], [tools, newest]);
   const look = groupLook(allTools);
   const summary = groupSummary(allTools);
+  const images = groupImages(allTools);
   // Failures counted by whose they were — "7 not answered (OctiqFlow)" — so an
   // expired card is never read as the provider refusing. Only the origin is
   // named here; each row inside says the rest.
@@ -76,41 +81,56 @@ export function ToolGroup({
     <div
       className={`tool tool-group tool-${shownState} ${onlyWarnings ? "is-warning" : ""} ${recovered ? "is-recovered" : ""} ${open ? "is-open" : ""}`}
     >
-      <button
-        className="tool-head tool-group-head"
-        onClick={() => setOpen((v) => !v)}
-        type="button"
-        aria-expanded={open}
-        title={open ? "Hide these calls" : `Show all ${look.count} calls`}
-      >
-        <span className="tool-summary-icon" data-kind={summary.kind} aria-hidden="true">
-          <ToolIcon kind={summary.kind} />
-        </span>
-        <span className="tool-summary">
-          <RollingText>{summary.label}</RollingText>
-        </span>
-        {showLive && (
-          <span className="tool-summary-live" title={detail || "Working"}>
-            {detail || "Working"}
+      {/* The thumbnails are buttons of their own, so they sit beside the row's
+          button rather than inside it. */}
+      <div className="tool-head-row tool-group-row">
+        <button
+          className="tool-head tool-group-head"
+          onClick={() => setOpen((v) => !v)}
+          type="button"
+          aria-expanded={open}
+          title={open ? "Hide these calls" : `Show all ${look.count} calls`}
+        >
+          <span className="tool-summary-icon" data-kind={summary.kind} aria-hidden="true">
+            <ToolIcon kind={summary.kind} />
           </span>
-        )}
-        {showLive && (
-          <span className="tool-summary-running" aria-label="running">
-            <span className="tool-spinner" aria-hidden="true" />
+          <span className="tool-summary">
+            <RollingText>{summary.label}</RollingText>
           </span>
-        )}
-        {look.failed > 0 && (
-          <span className="tool-state tool-result-counts">
-            <span className="tool-result-success">{look.success} ok</span>
-            <span className="tool-result-long">
-              <Counts list={failures} />
+          {showLive && (
+            <span className="tool-summary-live" title={detail || "Working"}>
+              {detail || "Working"}
             </span>
-            <span className="tool-result-short">
-              <Counts list={byOrigin} />
+          )}
+          {showLive && (
+            <span className="tool-summary-running" aria-label="running">
+              <span className="tool-spinner" aria-hidden="true" />
             </span>
-          </span>
+          )}
+          {look.failed > 0 && (
+            <span className="tool-state tool-result-counts">
+              <span className="tool-result-success">{look.success} ok</span>
+              <span className="tool-result-long">
+                <Counts list={failures} />
+              </span>
+              <span className="tool-result-short">
+                <Counts list={byOrigin} />
+              </span>
+            </span>
+          )}
+        </button>
+        {images.length > 0 && (
+          <Suspense
+            fallback={
+              <span className="group-thumbs" aria-hidden="true">
+                {images.map((path) => <span key={path} className="prose-shot" />)}
+              </span>
+            }
+          >
+            <GroupThumbs paths={images} />
+          </Suspense>
         )}
-      </button>
+      </div>
 
       {open && (
         <div className="tool-group-body">

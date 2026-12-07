@@ -5132,6 +5132,20 @@ export default function App() {
     for (const id of Object.keys(chats)) patch(id, (state) => withWait(state, seenWait(chatWaits, id), now, waitsWhole));
   }, [chats, chatWaits, waitsWhole, patch]);
   const waitingHere = (conversationId && chatWaits.get(conversationId)) || null;
+  // A turn that is working ends the transcript with its own line, and the
+  // composer's working line stands down. A chat that waits, compacts or shows
+  // an earlier window keeps the composer's.
+  const liveOn = chat.busy && !cutOff && !waitingHere && chat.compactingSince === undefined && chat.messages.length > 0
+    && !(conversationId && chatHistory.current.isPast(conversationId));
+  const liveThinking = liveOn && isThinking(chat);
+  const liveJobChat = conversationId ? keyFor(conversationId) : undefined;
+  const liveTurn = useMemo(
+    () => (liveOn
+      ? { since: chat.turnStartedAt, waits: chat.turnWaits, activity: chat.activity, thinking: liveThinking,
+          background: chat.background, jobChat: liveJobChat, robot: choice.composerStyle }
+      : undefined),
+    [liveOn, chat.turnStartedAt, chat.turnWaits, chat.activity, liveThinking, chat.background, liveJobChat, choice.composerStyle],
+  );
   // The page could not read its lists of what waits (one failed twice, or
   // said nothing for five minutes), so a chat its checkpoint brought back
   // parked is held, and says so. It is not let go on a guess: this asks
@@ -5944,6 +5958,7 @@ export default function App() {
                     <MessageList
                       messages={chat.messages}
                       tail={planTail}
+                      liveTurn={liveTurn}
                       head={transcriptHead}
                       marks={transcriptMarks}
                       hasEarlier={!!conversationId && chatHistory.current.hasEarlier(conversationId)}
@@ -6223,6 +6238,7 @@ export default function App() {
             turnTokens={turnOutput(chat)}
             turnApprox={turnOutputApprox(chat)}
             thinking={isThinking(chat)}
+            liveInTranscript={liveOn}
             thought={thinkingNow(chat)}
             background={chat.background}
             jobChat={conversationId ? keyFor(conversationId) : undefined}

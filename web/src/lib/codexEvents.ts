@@ -177,6 +177,18 @@ export function readCodexEvent(raw: unknown): CodexRead | null {
         state: runState(status, completed),
       };
 
+    // Codex's step list, from `codex exec --json` or from app-server's
+    // `turn/plan/updated` (`codex_app_server.rs`). It is a record of the plan,
+    // not an operation, so it is never "running".
+    case "todo_list":
+      return {
+        kind: "tool",
+        id,
+        name: "todo_list",
+        args: { items: Array.isArray(item.items) ? item.items : [] },
+        state: "done",
+      };
+
     case "mcp_tool_call": {
       const result = completed ? mcpResult(item) : "";
       const state = runState(status, completed);

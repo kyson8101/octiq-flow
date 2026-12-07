@@ -28,6 +28,8 @@
 .msgs-inner.msgs-inner > .stopmark { margin-top: 12px; }
 .msgs-inner.msgs-inner > .stopmark + * { margin-top: 18px; }
 .msgs-inner.msgs-inner > * + .compacted { margin-top: 24px; }
+/* The live row is the running reply's own last line, not another turn. */
+.msgs-inner.msgs-inner > * + .live-turn { margin-top: var(--space-2); }
 
 .msgs-inner {
   max-width: var(--chat-column);

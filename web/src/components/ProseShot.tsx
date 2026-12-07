@@ -86,7 +86,8 @@ export function ProseShot({ path }: { path: string }) {
           title={`${baseName(path)} — click to see it full size`}
           onClick={() => open(path)}
         >
-          <img src={url} alt={baseName(path)} />
+          {/* Bytes that are not a picture are the same case as no file. */}
+          <img src={url} alt={baseName(path)} onError={() => setFailed(true)} />
         </button>
       ) : (
         <span className="prose-shot-wait" aria-hidden="true" />

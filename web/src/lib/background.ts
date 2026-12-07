@@ -68,7 +68,11 @@ export function backgroundCalls(tasks: BackgroundTask[]): Set<string> {
  *  A running job the agent registered with the host (`lib/jobs`) joins the
  *  same roster. When the oldest entry is one, `job` is what it says of
  *  itself: its phase, and its own percent when it gave one. */
-export type BackgroundSummary = { count: number; label: string; elapsedMs: number; job: JobLine | null };
+export type BackgroundSummary = {
+  count: number; label: string; elapsedMs: number; job: JobLine | null;
+  /** What the oldest entry can be reached by: its call, or its job. */
+  toolUseId?: string; jobId?: string;
+};
 
 export function backgroundSummary(
   tasks: BackgroundTask[],
@@ -76,8 +80,8 @@ export function backgroundSummary(
   jobs: readonly HeldJob[] = [],
 ): BackgroundSummary | null {
   const entries = [
-    ...tasks.map((task) => ({ startedAt: task.startedAt, label: task.label, job: null as HeldJob | null })),
-    ...jobs.map((held) => ({ startedAt: startedAt(held), label: held.job.label, job: held })),
+    ...tasks.map((task) => ({ startedAt: task.startedAt, label: task.label, toolUseId: task.toolUseId, job: null as HeldJob | null })),
+    ...jobs.map((held) => ({ startedAt: startedAt(held), label: held.job.label, toolUseId: undefined, job: held })),
   ];
   if (entries.length === 0) return null;
   const oldest = entries.reduce((a, b) => (b.startedAt < a.startedAt ? b : a));
@@ -87,5 +91,7 @@ export function backgroundSummary(
     label: oldest.label,
     elapsedMs: job ? job.elapsedMs : Math.max(0, now - oldest.startedAt),
     job,
+    ...(oldest.toolUseId ? { toolUseId: oldest.toolUseId } : {}),
+    ...(oldest.job ? { jobId: oldest.job.job.id } : {}),
   };
 }

@@ -6,6 +6,8 @@
 //! to preserve that transcript contract while a Codex process stays alive for
 //! the whole chat.
 
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use serde_json::{json, Map, Value};
 
 use crate::agent_provider::{codex_approval, codex_sandbox, Access};
@@ -279,6 +281,7 @@ pub(crate) fn normalize_notification(message: &Value) -> Option<Value> {
                 Some(json!({ "type": "turn.completed", "status": status }))
             }
         }
+        "turn/plan/updated" => normalize_plan(&params),
         "item/started" | "item/completed" => Some(json!({
             "type": if method == "item/started" { "item.started" } else { "item.completed" },
             "item": normalize_item(params.get("item")?.clone()),
@@ -339,6 +342,35 @@ pub(crate) fn normalize_notification(message: &Value) -> Option<Value> {
         // whole items; `item/completed` carries the authoritative final text.
         _ => None,
     }
+}
+
+/// The step list, as the `todo_list` item `codex exec --json` reports it. Every
+/// update carries its own id, so the page keeps each version where it arrived
+/// and draws the last one. A plan with no turn or no step says nothing.
+fn normalize_plan(params: &Value) -> Option<Value> {
+    static UPDATES: AtomicU64 = AtomicU64::new(1);
+    let turn_id = params.get("turnId")?.as_str().filter(|id| !id.is_empty())?;
+    let items: Vec<Value> = params
+        .get("plan")?
+        .as_array()?
+        .iter()
+        .filter_map(|entry| {
+            let status = match entry.get("status").and_then(Value::as_str) {
+                Some("completed") => "completed",
+                Some("inProgress") => "in_progress",
+                _ => "pending",
+            };
+            Some(json!({ "text": entry.get("step")?.as_str()?, "status": status }))
+        })
+        .collect();
+    if items.is_empty() {
+        return None;
+    }
+    let id = format!("plan-{turn_id}-{}", UPDATES.fetch_add(1, Ordering::Relaxed));
+    Some(json!({
+        "type": "item.completed",
+        "item": { "type": "todo_list", "id": id, "items": items },
+    }))
 }
 
 fn normalize_item(mut item: Value) -> Value {
@@ -559,6 +591,53 @@ mod tests {
         assert_eq!(saved["revised_prompt"], "a photo");
         // With no file to draw from, the only copy is kept.
         assert_eq!(item(None)["result"], "iVBORw0KGgoAAAANSUhEUgAA");
+    }
+
+    fn plan(turn_id: Option<&str>, steps: Value) -> Option<Value> {
+        let mut params = json!({ "threadId": "t", "plan": steps });
+        if let Some(turn_id) = turn_id {
+            params["turnId"] = json!(turn_id);
+        }
+        normalize_notification(&json!({ "method": "turn/plan/updated", "params": params }))
+    }
+
+    #[test]
+    fn a_plan_update_becomes_a_todo_list_item_with_its_own_id() {
+        let steps = json!([
+            { "step": "Read", "status": "completed" },
+            { "step": "Build", "status": "inProgress" },
+            { "step": "Ship", "status": "pending" }
+        ]);
+        let first = plan(Some("turn-1"), steps.clone()).unwrap();
+        assert_eq!(first["type"], "item.completed");
+        assert_eq!(first["item"]["type"], "todo_list");
+        assert_eq!(
+            first["item"]["items"],
+            json!([
+                { "text": "Read", "status": "completed" },
+                { "text": "Build", "status": "in_progress" },
+                { "text": "Ship", "status": "pending" }
+            ])
+        );
+        let id = first["item"]["id"].as_str().unwrap();
+        assert!(id.starts_with("plan-turn-1-"));
+        assert_ne!(plan(Some("turn-1"), steps).unwrap()["item"]["id"], id);
+    }
+
+    #[test]
+    fn an_empty_plan_or_one_with_no_turn_says_nothing() {
+        assert!(plan(Some("turn-1"), json!([])).is_none());
+        assert!(plan(None, json!([{ "step": "Read", "status": "pending" }])).is_none());
+    }
+
+    #[test]
+    fn an_unknown_step_status_is_pending() {
+        let event = plan(
+            Some("turn-1"),
+            json!([{ "step": "Read", "status": "skipped" }]),
+        )
+        .unwrap();
+        assert_eq!(event["item"]["items"][0]["status"], "pending");
     }
 
     #[test]

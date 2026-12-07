@@ -112,7 +112,8 @@ export function ToolCard({
    *  being proposed or an unrelated example, and calling it `result` would make
    *  the card claim the command produced it. */
   note?: Note;
-  /** Force the card open. Tests only; the card decides for itself otherwise. */
+  /** Start the card open, as the live row's disclosure does; the card decides
+   *  for itself otherwise. */
   open?: boolean;
 }) {
   const isAgent = !!agent || AGENT_TOOLS.has(tool.name.toLowerCase());

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { readCodexEvent } from "./codexEvents";
-import { groupRows, type Tool } from "./toolGroups";
+import { groupImages, groupRows, type Tool } from "./toolGroups";
 import { toolPicture } from "./toolKind";
 
 // Shapes as Codex wrote them (trimmed from real chat records; the base64
@@ -34,7 +34,7 @@ describe("Codex pictures (feedback e780c2a2)", () => {
     });
   });
 
-  it("draws the picture once the call is done, and never folds it into a run", () => {
+  it("draws the picture once the call is done, and folds only a looked-at one into a run", () => {
     const started = readCodexEvent({ ...generated, type: "item.started", item: { ...generated.item, status: "in_progress", saved_path: undefined } });
     expect(started && started.kind === "tool" && toolPicture(started.name, started.args, started.state)).toBeNull();
     expect(toolPicture("image_view", { file_path: "/a/b.png" }, "done")).toBe("/a/b.png");
@@ -43,7 +43,11 @@ describe("Codex pictures (feedback e780c2a2)", () => {
 
     const run = (id: string): Tool => ({ kind: "tool", id, name: "command_execution", argsJson: "", args: { command: "ls" }, state: "done" });
     const picture = { ...(readCodexEvent(viewed) as Tool), argsJson: "" } as Tool;
-    const rows = groupRows([run("a"), picture, run("b")]);
-    expect(rows.map((row) => row.kind)).toEqual(["group", "block", "group"]);
+    // A looked-at picture folds: its run's row carries the thumbnail.
+    expect(groupRows([run("a"), picture, run("b")]).map((row) => row.kind)).toEqual(["group"]);
+    expect(groupImages([run("a"), picture, run("b")])).toEqual(["/work/bible/aria/ref.png"]);
+    // A made one is the answer itself, and stays out at full size.
+    const made = { ...(readCodexEvent(generated) as Tool), argsJson: "" } as Tool;
+    expect(groupRows([run("a"), made, run("b")]).map((row) => row.kind)).toEqual(["group", "block", "group"]);
   });
 });

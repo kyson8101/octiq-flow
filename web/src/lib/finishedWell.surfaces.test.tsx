@@ -1047,6 +1047,7 @@ const COMPLETED: Allowed = {
   "../components/OrchestrationPanel.tsx": { why: "a RUN that completed offers to archive its workers" },
   "./chat.ts": { why: "a tool call's own status and a provider turn's end in a transcript, not a task acceptance" },
   "./codexEvents.ts": { why: "a Codex stream item's status" },
+  "./stepList.ts": { why: "a provider's own status of a step in its step list" },
   "./chatComplete.ts": { why: "the chat-completed event" },
   "./useChatCompletions.ts": { why: "the chat-completed event" },
   "./pullRequests.ts": { why: "a pull request workflow's completion" },

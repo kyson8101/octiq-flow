@@ -36,6 +36,7 @@ import { LiveArrivals } from "./Arrive";
 import { useLiveAppend } from "../lib/useArrival";
 import { SentFiles } from "./Thumb";
 import { turnFold } from "../lib/turnFold";
+import { newestStepCall } from "../lib/stepList";
 import { copyText } from "../lib/clipboard";
 import { ConfigWorldProvider } from "./ConfigPanel";
 import { seatKey, seatTints } from "../lib/seatTint";
@@ -44,7 +45,8 @@ import { MessageBubble } from "./MessageBubble";
 import { DayDivider, MessageTime } from "./MessageTime";
 import { dayLabel, dividerBefore, fullLabel, turnTime, watchLocalDay } from "../lib/messageTime";
 import { WrapUpNote } from "./CompleteChat";
-import { useJob } from "./Background";
+import { useHasRunningJob, useJob } from "./Background";
+import { LiveRow, type LiveTurn } from "./LiveRow";
 import { isJobTurn, jobIdOfTurn, jobTurnBubble } from "../lib/jobs";
 import { wrapUpBubble } from "../lib/chatComplete";
 import { foldNoticeReplies, isNoticeTurn, noticeReply, noticeText, readNoticeTurn } from "../lib/hostNotice";
@@ -142,9 +144,11 @@ function TurnView({
     if (turnLive) sawRunning.current = true;
     else if (role === "assistant" && !streaming && sawRunning.current) wasSettled.current = true;
   }, [role, streaming, turnLive]);
+  // The checklist stays in view when the turn's work folds away.
+  const stepsId = role === "assistant" ? newestStepCall(blocks) : undefined;
   const plan = turnFold(messages, {
     live: turnLive, stopped,
-    keepOut: (tool) => kids.has(tool.id) || !!agentByTool?.has(tool.id),
+    keepOut: (tool) => tool.id === stepsId || kids.has(tool.id) || !!agentByTool?.has(tool.id),
   });
   const foldWork = role === "assistant" && !streaming && !turnLive
     && (plan.hidden.size > 0 || plan.hasProgressWork);
@@ -365,6 +369,8 @@ function TurnView({
             blocks={blocks}
             hidden={foldWork && !workOpen ? plan.hidden : undefined}
             danger={role === "assistant" ? plan.danger : undefined}
+            stepsId={stepsId}
+            live={turnLive || streaming}
             streaming={streaming}
             kids={kids}
             agentByTool={agentByTool}
@@ -478,8 +484,12 @@ const MessageListBody = function MessageList({
   tail,
   head,
   marks,
+  liveTurn,
 }: {
   messages: Message[];
+  /** The running turn's own line, while there is work to say. Memoised by the
+   *  caller, like `tail`. */
+  liveTurn?: LiveTurn;
   /** Drawn after the last turn, inside the transcript: a lead's plan card,
    *  which lives at the end of the conversation because it is always the
    *  CURRENT plan, read from the ledger, never a copy frozen into history.
@@ -1102,6 +1112,14 @@ const MessageListBody = function MessageList({
   const start = turnWindowStart(turns, visibleWindow.first);
   const visibleTurns = useMemo(() => turns.slice(start), [turns, start]);
   const running = useMemo(() => runningTurns(turns, !!busy), [turns, busy]);
+  const liveBlocks = useMemo(
+    () => (liveTurn ? turns.flatMap((turn) => (running.has(turn[0].id) ? turn.flatMap((m) => m.blocks) : [])) : []),
+    [liveTurn, turns, running],
+  );
+  // While the live row names the call in flight, the group above it does not
+  // name it too. With work left running the row names that instead.
+  const hasJob = useHasRunningJob(liveTurn?.jobChat);
+  const liveNames = liveTurn ? (liveTurn.background.length > 0 || hasJob ? "work" : "call") : undefined;
   // Marks whose turn is not shown yet: at the head until it is.
   const earlierMarks = useMemo(
     () => (marks?.size && start > 0
@@ -1319,7 +1337,7 @@ const MessageListBody = function MessageList({
       <MediaChatContext.Provider value={conversationId ?? null}>
       <AskPlacesContext.Provider value={places}>
       <AnsweredPlacesContext.Provider value={answered}>
-      <div className="msgs-inner" ref={innerRef}>
+      <div className="msgs-inner" ref={innerRef} data-live={liveNames}>
         {showHistoryRow && (
           <div className="history-more">
             {hasMore || loadingEarlier || morePending.current ? (
@@ -1375,19 +1393,10 @@ const MessageListBody = function MessageList({
         {/* A pending question whose call these turns do not hold. */}
         <LooseQuestions />
         {tail}
-        {/* There were working dots here, in a slot held open so the transcript
-            did not step up and down as they came and went several times a
-            minute. They are gone, and the slot with them — not because the
-            motion was wrong but because it was the SECOND thing saying it. The
-            status line above the composer sits about forty pixels below this
-            point and says the same "still going" with the time, the token
-            count and the effort attached, and the two pulsed at each other for
-            the length of every turn.
-
-            The dots inside a streaming bubble stay (see `Blocks`): those fill a
-            bubble that has arrived with nothing in it yet, and they never draw
-            at the same moment as this did — this one required that NO message
-            was streaming. */}
+        {liveTurn && (
+          <LiveRow {...liveTurn} hasFace={!!hostPersona} blocks={liveBlocks} messages={messages}
+            agentByTool={agentByTool} onOpenAgent={onOpenAgent} />
+        )}
         <div ref={endRef} />
       </div>
       </AnsweredPlacesContext.Provider>

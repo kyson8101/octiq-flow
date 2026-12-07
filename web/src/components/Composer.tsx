@@ -203,6 +203,7 @@ export function Composer({
   runtime,
   waiting,
   onRecheckWaits,
+  liveInTranscript,
   turnWaits,
   identity,
   advanced,
@@ -346,6 +347,9 @@ export function Composer({
   /** Ask the page's lists of what waits again: offered on the running line
    *  when it could not check them (`chatWait`'s `unchecked`). */
   onRecheckWaits?: () => void;
+  /** The transcript ends with the running turn's own line (`LiveRow`), so
+   *  nothing above the box says it a second time. */
+  liveInTranscript?: boolean;
   /** The waits of the turn in flight, so its clock leaves them out
    *  (`lib/turnClock`). */
   turnWaits?: TurnWaits;
@@ -924,7 +928,7 @@ export function Composer({
 
   return (
     <div className={`composer ${focusMode ? "composer-focus" : ""} ${focusMode && focusOptions ? "focus-options-open" : ""}`} data-composer-style={choice.composerStyle} data-model-id={choice.id}>
-      {focusMode && <div className="focus-activity" role="status" data-waiting={(busy && waiting) || undefined}>{busy && waiting ? WAIT_WORDS[waiting] : activity || (busy ? "Working…" : "\u00a0")}</div>}
+      {focusMode && <div className="focus-activity" role="status" data-waiting={(busy && waiting) || undefined}>{liveInTranscript ? "\u00a0" : busy && waiting ? WAIT_WORDS[waiting] : activity || (busy ? "Working…" : "\u00a0")}</div>}
       {/* Everything ABOUT the turn sits above the box: the thought being had,
           and under it how long this has taken and the current activity.
           Both are lines of text, and a line of text in a row of buttons gets
@@ -945,7 +949,7 @@ export function Composer({
             in front of the clock, and what it is running after the words. It
             used to have a row of its own directly above, which is a line of
             chrome parked in the chat for as long as the build takes. */}
-        <BackgroundNote tasks={background ?? []} chatKey={jobChat} busy={busy}>
+        {!liveInTranscript && <BackgroundNote tasks={background ?? []} chatKey={jobChat} busy={busy}>
         {busy ? (
           <Working
             since={turnStartedAt}
@@ -970,7 +974,7 @@ export function Composer({
             </>
           );
         })()}
-        </BackgroundNote>
+        </BackgroundNote>}
         </span>
 
         {/* What a leading `!` will do, said while it can still be taken back.

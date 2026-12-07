@@ -246,6 +246,13 @@ describe("a chat that waits on the person does not look like it is running", () 
     expect(rule).not.toMatch(/--decide|--accent/);
   });
 
+  it("draws no working line of its own while the transcript has the live row", () => {
+    const moved = composer(null, { ...running, liveInTranscript: true });
+    expect(moved).not.toContain("working-clock");
+    expect(moved).not.toContain("thinking");
+    expect(composer(null, running)).toContain("working-clock");
+  });
+
   it("says nothing of waiting on an idle composer", () => {
     expect(composer(null, { waiting: "answer" })).not.toContain("Waiting for your");
   });

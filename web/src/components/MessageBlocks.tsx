@@ -6,6 +6,8 @@ import type React from "react";
 import type { Block, Message } from "../lib/chat";
 import { ToolCard } from "./ToolCard";
 import { ToolGroup } from "./ToolGroup";
+import { StepCard } from "./StepCard";
+import { stepsOf } from "../lib/stepList";
 import { MemoryNote } from "./MemoryNote";
 import { PlanAutoApprovedNote } from "./PlanAutoApprovedNote";
 import { ReopenedNote } from "./ReopenedNote";
@@ -121,9 +123,15 @@ export function Blocks({
   onOpenAgent,
   danger,
   hidden,
+  stepsId,
+  live,
 }: {
   danger?: ReadonlySet<string>;
   hidden?: ReadonlySet<number>;
+  /** The call whose step list is this turn's checklist (`newestStepCall`). */
+  stepsId?: string;
+  /** The turn can still move its active step. */
+  live?: boolean;
   blocks: Block[];
   streaming: boolean;
   kids: Kids;
@@ -138,7 +146,7 @@ export function Blocks({
     () => {
       // Group and attach notes in the original sequence. Hiding work must not
       // make a final fence newly adjacent to a retained question or Skill.
-      const grouped = groupRows(blocks, (tool) => kids.has(tool.id) || running.has(tool.id));
+      const grouped = groupRows(blocks, (tool) => tool.id === stepsId || kids.has(tool.id) || running.has(tool.id));
       if (!hidden?.size) return grouped;
       const visible = new Set(blocks.filter((_, index) => !hidden.has(index)));
       // Rows are indivisible: retain a card/group if any of its source blocks
@@ -147,7 +155,7 @@ export function Blocks({
         ? visible.has(row.block)
         : visible.has(row.newest) || row.tools.some((tool) => visible.has(tool))));
     },
-    [blocks, kids, running, hidden],
+    [blocks, kids, running, hidden, stepsId],
   );
   // Where each row's files are. Two things read it: the header drawn above a
   // row whose folder is not the one above it, and the cards themselves, which
@@ -165,6 +173,8 @@ export function Blocks({
             {heads && <FolderHead dir={folder} />}
             {row.kind === "group" ? (
               <ToolGroup tools={row.tools} newest={row.newest} folder={folder} note={row.note} danger={danger} />
+            ) : row.block.kind === "tool" && row.block.id === stepsId && stepsOf(row.block) ? (
+              <StepCard steps={stepsOf(row.block)!} live={live} />
             ) : (
               <BlockView
                 block={row.block}
