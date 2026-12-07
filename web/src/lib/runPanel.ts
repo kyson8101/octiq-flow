@@ -1,7 +1,7 @@
 import { executionNeedsAttention } from "./agentTaskBoard";
 import { ledgerWaits, type RunWaits, type Waiting } from "./runWaits";
 import {
-  failureShown, finishedWell, isSettled,
+  checkClosed, failureShown, finishedWell, isSettled,
   type OrchestrationAttempt, type OrchestrationRun, type OrchestrationSnapshot, type OrchestrationTask,
 } from "./orchestration";
 
@@ -186,7 +186,7 @@ function personState(
   // The coordinator has it: nothing failed that anyone here must see, and
   // its last attempt, a failed one, is not a worker in trouble.
   if (failure === "quiet") return "assigned";
-  if (failure === "history") return "stopped";
+  if (failure === "history" || checkClosed(task)) return "stopped";
   if (executionNeedsAttention(attempt)) return "blocked";
   const executing = !!attempt && (attempt.execution
     ? ["executing", "waiting_tool"].includes(attempt.execution.state)

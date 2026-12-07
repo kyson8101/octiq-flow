@@ -1652,3 +1652,85 @@ fn a_reopened_failed_check_is_counted_whether_it_is_ready_or_pending() {
         );
     }
 }
+
+/// Accepts the result a task has now, as the person.
+fn accept(lead: &Lead, task_id: &str) {
+    let attempt = lead.now(task_id).active_attempt_id.unwrap();
+    lead.store
+        .accept_task(super::levels::AcceptActor::Person, task_id, &attempt)
+        .unwrap();
+}
+
+/// Feedback 2d6050cd: the person was asked about a failed check that had
+/// been accepted, and nothing could clear it. Accepting it ends it, changes
+/// nothing that is counted, and a new failing check asks again.
+#[test]
+fn an_accepted_failed_check_asks_nobody_until_it_fails_again() {
+    let lead = Lead::new();
+    let review = lead.spent_check();
+    let asked = waits_on(
+        FailureKind::CheckFailed,
+        Awaits::Person,
+        Some(Because::RetriesUsed),
+    );
+    assert_eq!(lead.failure(&review.id), asked, "not accepted yet");
+
+    accept(&lead, &review.id);
+    assert_eq!(lead.failure(&review.id), None);
+    let refused = lead.reopens(&review.id).unwrap_err();
+    assert!(refused.contains(RETRIES_USED), "{refused}");
+
+    lead.reopens_as(&review.id, ReopenedBy::Person).unwrap();
+    let again = lead.start(&review.id).unwrap();
+    lead.report(&again, WorkerOutcome::Completed, Some(Verdict::Fail));
+    assert_eq!(
+        lead.failure(&review.id),
+        waits_on(FailureKind::CheckFailed, Awaits::Coordinator, None),
+        "the acceptance was of the earlier result"
+    );
+}
+
+/// An accepted fail releases nothing, so what depends on it must not be
+/// left waiting with nobody told.
+#[test]
+fn an_accepted_failed_check_still_asks_while_a_task_waits_on_it() {
+    let lead = Lead::new();
+    let review = lead.spent_check();
+    let waiting = lead
+        .store
+        .create_task_full(
+            &lead.key,
+            lead.run.id.clone(),
+            "Ship".into(),
+            "Ship what passed the check".into(),
+            vec![review.id.clone()],
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            TaskKind::Work,
+        )
+        .unwrap();
+
+    accept(&lead, &review.id);
+    assert_eq!(
+        lead.failure(&review.id),
+        waits_on(
+            FailureKind::CheckFailed,
+            Awaits::Person,
+            Some(Because::RetriesUsed)
+        )
+    );
+    assert_eq!(lead.now(&waiting.id).status, TaskStatus::Pending);
+
+    // Withdrawn, it waits no more.
+    lead.store
+        .mutate(|data| {
+            data.tasks.get_mut(&waiting.id).unwrap().status = TaskStatus::Cancelled;
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(lead.failure(&review.id), None);
+}

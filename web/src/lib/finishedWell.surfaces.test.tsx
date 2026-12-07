@@ -50,6 +50,7 @@ vi.mock("./useOrchestrationSnapshot", async (original) => {
   return { ...actual, useRunDetail: (snapshot: import("./orchestration").OrchestrationSnapshot) => ({ snapshot, ready: true, error: undefined }) };
 });
 import { summaryFact } from "./__fixtures__/summaryFacts";
+import { chatRunDecisions, hasChatRunDecisions } from "../components/ChatRunDecisionCards";
 import { agentRoster, rosterSummary } from "./agentsDashboard";
 import type { TeamAgent } from "./agentsMode";
 import { boardCounts } from "./agentTaskBoard";
@@ -870,6 +871,28 @@ describe("a failure the coordinator is fixing, and one that is history, is no co
     expect(boardCounts(ledger.tasks, ledger)).toMatchObject({ done: 0, blocked: 0 });
   });
 
+  it("a failed check the host calls no failure asks nothing: no decision card, no prompt on the row", () => {
+    const asked = placed(hostFacts.failureCheckRetriesUsed());
+    expect(chatRunDecisions(asked, asked.runs[0], runWaits(asked, asked.runs[0]))).toHaveLength(1);
+    // Changed in a copy, as the host answers once the result is accepted and
+    // nothing waits on it: the same ledger with no `failure`.
+    const ledger = placed(hostFacts.failureCheckRetriesUsed());
+    delete ledger.tasks[0].failure;
+    expect(chatRunDecisions(ledger, ledger.runs[0], runWaits(ledger, ledger.runs[0]))).toEqual([]);
+    expect(hasChatRunDecisions(ledger, MAIN)).toBe(false);
+    const { a, drawnRows, stage, people, mine } = surfaces(ledger);
+    expect(a).toMatchObject({ state: "closed", group: "finished", why: "Check failed", tone: null, decisions: 0 });
+    expect(drawnRows[0]).toMatch(/class="run-row-pill" data-verdict="fail" data-quiet="true"/);
+    expect(drawnRows[0]).not.toContain("orch-task-ask");
+    // Under review still, since a check did not pass, and held up by nobody.
+    expect(stage).toMatchObject({ stage: "review", blocked: false });
+    expect(people.map((person) => person.state)).toEqual(["stopped"]);
+    expect(mine).toBeUndefined();
+    // The run is over, so the strip does not go on saying "Running".
+    const strip = chatStrip(chatSnapshot(ledger, MAIN), after(ledger))!.strip;
+    expect(strip).toMatchObject({ word: "Completed", needs: 0, failed: 0, live: false });
+  });
+
   it("history: listed with what finished, muted, with its details", () => {
     const ledger = placed(hostFacts.failureInStoppedRun());
     const { a, drawnRows } = surfaces(ledger);
@@ -1043,6 +1066,7 @@ const COMPLETED: Allowed = {
   "./orchestration.ts": { why: "the status types of a run, a task, an attempt and an execution; isSettled, the one comparison of a task's status with the word; and shownRunStatus, of a RUN the host calls completed while work is queued or a failure is still somebody's move" },
   "./taskHold.ts": { why: "a RUN that completed offers no start; an ATTEMPT that completed leaves a ready task its next attempt; the raw ledger status says Completed without claiming the task finished well" },
   "./agentsDashboard.ts": { why: "a RUN that is over has no plan waiting" },
+  "./runProgress.ts": { why: "a RUN that ended on a failed check nobody is asked about is not said to be Running" },
   "./missionPage.ts": { why: "a RUN that has ended hands no task on" },
   "../components/OrchestrationPanel.tsx": { why: "a RUN that completed offers to archive its workers" },
   "./chat.ts": { why: "a tool call's own status and a provider turn's end in a transcript, not a task acceptance" },

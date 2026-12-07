@@ -17,7 +17,7 @@ import {
   taskElapsed, taskStepSummary, type TaskStepSummary,
 } from "./agentTaskBoard";
 import {
-  CHECK_FAILED_LABEL, checkFailed, FAILURE_WORD, failureMove, failureOf, finishedWell, isRetrying, isSettled, saysFailures, shownRunStatus,
+  CHECK_FAILED_LABEL, checkClosed, checkFailed, FAILURE_WORD, failureMove, failureOf, finishedWell, isRetrying, isSettled, saysFailures, shownRunStatus,
   type AttemptUsage, type FailureKind, type FailureMove, type OrchestrationAttempt, type OrchestrationRun, type OrchestrationSnapshot,
   type OrchestrationTask, type TaskFailure,
 } from "./orchestration";
@@ -392,6 +392,8 @@ export function taskReading(
   if (failure?.move === "person") return { state: "failed", why: FAILURE_WORD[failure.kind], tone: "danger" };
   if (failure?.move === "coordinator") return { state: "running", why: COORDINATOR_WORD, tone: null };
   if (failure?.move === "history" && !task.supersededBy) return { state: "closed", why: FAILURE_WORD[failure.kind], tone: null };
+  // A failed check the host calls no failure: finished, and not "done".
+  if (checkClosed(task)) return { state: "closed", why: CHECK_FAILED_LABEL, tone: null };
   // From here a task whose failure the host said nothing of: a host that
   // does not say, and it is read as before.
   // Settled is not finished well: a check that failed still holds what
@@ -758,9 +760,12 @@ export function runProgress(
     ].filter((note): note is string => !!note);
     const stopped = rows.filter((row) => row.hold?.kind === "stopped").length;
     const counts = { state, needs, failures, planOnly: needs === 1 && waits.person[0].kind === "plan", failed, stopped, working, runs: 1 };
+    // Neither done nor failed and not running either: its capacity wait, or
+    // a run that ended on a failed check nobody is asked about.
+    const shown = state === "running" ? shownRunStatus(run, tasks) : null;
     strip = {
       ...counts,
-      word: state === "running" && shownRunStatus(run, tasks) === "queued" ? "Queued" : STRIP_WORD[state],
+      word: shown === "queued" ? "Queued" : shown === "completed" ? "Completed" : STRIP_WORD[state],
       done, total,
       percent: total ? Math.round(done / total * 100) : 0,
       // Nothing to count: a run with no task yet, or one whose tasks are all

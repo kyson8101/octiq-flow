@@ -338,8 +338,10 @@ export function isStuck(task: Pick<OrchestrationTask, "status" | "supersededBy" 
  *   finishedWell  it settled and its check did not fail: the only thing
  *                 that is "done".
  *
- * Accepting a result does not lift a failed check: the host goes on holding
- * its dependants, so the page goes on calling it a failure. A check that
+ * Accepting a result does not lift a failed check's verdict or release its
+ * dependants. Whether it is still a FAILURE is the host's to say
+ * (`task.failure`): it says none once the result is accepted and no
+ * unfinished task depends on it (`checkClosed`). A check that
  * completed with no verdict at all (only an older or hand-edited record
  * holds one) did not fail, and reads as done. */
 
@@ -443,6 +445,13 @@ export function failureShown(
 /** A retry of the task is at work or scheduled, as the host says. */
 export function isRetrying(task: Pick<OrchestrationTask, "retrying">): boolean {
   return task.retrying === true;
+}
+
+/** A failed check the host reports no failure for: it is the final outcome,
+ *  so it keeps its name and its fail verdict, and is nobody's move: no
+ *  colour, no count, no question. The page never reads acceptance itself. */
+export function checkClosed(task: Failing & Pick<OrchestrationTask, "status" | "verdict" | "supersededBy">): boolean {
+  return checkFailed(task) && failureMove(task) === "none";
 }
 
 /** The word a failure is named with, by what the task failed as. */

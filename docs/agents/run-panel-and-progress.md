@@ -192,8 +192,11 @@ are read by `lib/runProgress` off the ledger this tab already holds.
   `fail` and not replaced) and `finishedWell` (settled and its check did not
   fail). Only `finishedWell` is ever called or counted "done"; a surface
   that counts settled tasks says "settled" (`Tasks settled`). Accepting a
-  result does not lift a failed check, because the host goes on holding its
-  dependants; a replaced one is history; a check with no verdict (old
+  result does not release a failed check's dependants. Once it is accepted
+  and no unfinished task depends on it, the host says no failure and the
+  page reads it as closed (`checkClosed`): a quiet `Check failed` among what
+  finished, counted nowhere, nothing asked. The page never reads the
+  acceptance itself; a replaced one is history; a check with no verdict (old
   records) did not fail.
   - **A failed check is never done, and it is a failure like any other.**
     It is named `Check failed` (`CHECK_FAILED_LABEL`, never "Done · check
