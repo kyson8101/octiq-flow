@@ -275,6 +275,7 @@ import { ensureGeneralProject } from "./lib/generalProject";
 import type { WorkLocationBranches } from "./components/WorkLocation";
 import { modelHandoff } from "./lib/modelHandoff";
 import { filterVisibleChatNotices, shouldShowChatStatus } from "./lib/chatStatus";
+import { workingSurface } from "./lib/liveRow";
 import { useProjectBranches } from "./lib/useProjectBranches";
 import { useCommandCatalog } from "./lib/useCommandCatalog";
 import { useContinuableDeskChats } from "./lib/useContinuableDeskChats";
@@ -5133,10 +5134,11 @@ export default function App() {
   }, [chats, chatWaits, waitsWhole, patch]);
   const waitingHere = (conversationId && chatWaits.get(conversationId)) || null;
   // A turn that is working ends the transcript with its own line, and the
-  // composer's working line stands down. A chat that waits, compacts or shows
-  // an earlier window keeps the composer's.
+  // composer's working line stands down while that line is on screen. A chat
+  // that waits, compacts or shows an earlier window keeps the composer's.
   const liveOn = chat.busy && !cutOff && !waitingHere && chat.compactingSince === undefined && chat.messages.length > 0
     && !(conversationId && chatHistory.current.isPast(conversationId));
+  const [liveRowSeen, setLiveRowSeen] = useState(true);
   const liveThinking = liveOn && isThinking(chat);
   const liveJobChat = conversationId ? keyFor(conversationId) : undefined;
   const liveTurn = useMemo(
@@ -5959,6 +5961,7 @@ export default function App() {
                       messages={chat.messages}
                       tail={planTail}
                       liveTurn={liveTurn}
+                      onLiveRowSight={setLiveRowSeen}
                       head={transcriptHead}
                       marks={transcriptMarks}
                       hasEarlier={!!conversationId && chatHistory.current.hasEarlier(conversationId)}
@@ -6238,7 +6241,7 @@ export default function App() {
             turnTokens={turnOutput(chat)}
             turnApprox={turnOutputApprox(chat)}
             thinking={isThinking(chat)}
-            liveInTranscript={liveOn}
+            liveInTranscript={workingSurface(liveOn, liveRowSeen) === "row"}
             thought={thinkingNow(chat)}
             background={chat.background}
             jobChat={conversationId ? keyFor(conversationId) : undefined}

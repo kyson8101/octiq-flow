@@ -2,7 +2,7 @@
 import { backgroundSummary, type BackgroundTask } from "./background";
 import type { Block, Message } from "./chat";
 import type { HeldJob, JobLine } from "./jobs";
-import { stepsOf } from "./stepList";
+import { isTaskCall, stepsOf } from "./stepList";
 import type { Tool } from "./toolGroups";
 import { toolDetail, toolLook } from "./toolKind";
 import { workingLine } from "./working";
@@ -66,8 +66,14 @@ export function liveDoing({ background, jobs, now, blocks, activity, thinking }:
   const last = blocks[blocks.length - 1];
   if (!call && !thinking && last?.kind === "tool") call = last;
   // A step list is already on screen as its card, not an operation to name.
-  if (!call || stepsOf(call)) return plain;
+  if (!call || stepsOf(call) || isTaskCall(call)) return plain;
   return { label: callLabel(call), callId: call.id, job: null };
+}
+
+/** Where a running turn says it is working: its own row while that row is on
+ *  screen, else the line above the composer. Never both, never neither. */
+export function workingSurface(live: boolean, rowSeen: boolean): "row" | "composer" {
+  return live && rowSeen ? "row" : "composer";
 }
 
 /** A call anywhere in the transcript, newest first: work left running may have

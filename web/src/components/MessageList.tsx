@@ -36,7 +36,7 @@ import { LiveArrivals } from "./Arrive";
 import { useLiveAppend } from "../lib/useArrival";
 import { SentFiles } from "./Thumb";
 import { turnFold } from "../lib/turnFold";
-import { newestStepCall } from "../lib/stepList";
+import { taskLists, turnSteps, type Step } from "../lib/stepList";
 import { copyText } from "../lib/clipboard";
 import { ConfigWorldProvider } from "./ConfigPanel";
 import { seatKey, seatTints } from "../lib/seatTint";
@@ -72,6 +72,7 @@ function TurnView({
   tints,
   fresh,
   mapTurnId,
+  tasks,
   stopped,
   onWorkOpen,
   hostName,
@@ -111,6 +112,8 @@ function TurnView({
   tints?: Map<string, number>;
   /** A person-sent turn is one return point on the conversation map. */
   mapTurnId?: string;
+  /** Claude's task list as it stood after each call of it (`taskLists`). */
+  tasks?: ReadonlyMap<string, Step[]>;
 }) {
   const [workOpen, setWorkOpen] = useReadingState<boolean>("work", false);
   const wasSettled = useRef(false);
@@ -145,7 +148,8 @@ function TurnView({
     else if (role === "assistant" && !streaming && sawRunning.current) wasSettled.current = true;
   }, [role, streaming, turnLive]);
   // The checklist stays in view when the turn's work folds away.
-  const stepsId = role === "assistant" ? newestStepCall(blocks) : undefined;
+  const card = role === "assistant" ? turnSteps(blocks, tasks) : undefined;
+  const stepsId = card?.id;
   const plan = turnFold(messages, {
     live: turnLive, stopped,
     keepOut: (tool) => tool.id === stepsId || kids.has(tool.id) || !!agentByTool?.has(tool.id),
@@ -370,6 +374,7 @@ function TurnView({
             hidden={foldWork && !workOpen ? plan.hidden : undefined}
             danger={role === "assistant" ? plan.danger : undefined}
             stepsId={stepsId}
+            steps={card?.steps}
             live={turnLive || streaming}
             streaming={streaming}
             kids={kids}
@@ -485,11 +490,14 @@ const MessageListBody = function MessageList({
   head,
   marks,
   liveTurn,
+  onLiveRowSight,
 }: {
   messages: Message[];
   /** The running turn's own line, while there is work to say. Memoised by the
    *  caller, like `tail`. */
   liveTurn?: LiveTurn;
+  /** Whether the live row is on screen, said as that changes. */
+  onLiveRowSight?: (seen: boolean) => void;
   /** Drawn after the last turn, inside the transcript: a lead's plan card,
    *  which lives at the end of the conversation because it is always the
    *  CURRENT plan, read from the ledger, never a copy frozen into history.
@@ -1056,6 +1064,7 @@ const MessageListBody = function MessageList({
     }
     return { turns: foldNoticeReplies(groupTurns(top)), kids };
   }, [messages]);
+  const tasks = useMemo(() => taskLists(messages), [messages]);
 
   const initialWindow = () => {
     const placed = conversationId ? chatPlaceOf(conversationId)?.turn : undefined;
@@ -1356,6 +1365,7 @@ const MessageListBody = function MessageList({
           <ReadingScope id={turn[0].id}>
             <TurnView
               messages={turn}
+              tasks={tasks}
               stopped={!!stoppedAt && turn.some((m) => m.id === stoppedAt)}
               onWorkOpen={() => {
                 stopGlide(); releasePlace(); stick.current = false;
@@ -1395,7 +1405,7 @@ const MessageListBody = function MessageList({
         {tail}
         {liveTurn && (
           <LiveRow {...liveTurn} hasFace={!!hostPersona} blocks={liveBlocks} messages={messages}
-            agentByTool={agentByTool} onOpenAgent={onOpenAgent} />
+            agentByTool={agentByTool} onOpenAgent={onOpenAgent} onSight={onLiveRowSight} />
         )}
         <div ref={endRef} />
       </div>

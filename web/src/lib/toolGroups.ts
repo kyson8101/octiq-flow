@@ -56,7 +56,7 @@
 // to arrive as eight lone cards with "thought for a moment" between each pair —
 // the wall this whole file exists to prevent.
 import type { Block } from "./chat";
-import { stepsOf } from "./stepList";
+import { isTaskCall, stepsOf } from "./stepList";
 import { toolDetail, toolLook, toolPicture, type ToolKind } from "./toolKind";
 
 export type Tool = Extract<Block, { kind: "tool" }>;
@@ -160,7 +160,7 @@ export function groupRows(blocks: Block[], keepOut?: (tool: Tool) => boolean): R
     const last = rows[rows.length - 1];
     const singleTool =
       // A checklist has no card body to hold it, so a fence after one stays.
-      (last?.kind === "block" && last.block.kind === "tool" && !last.note && !stepsOf(last.block)) ||
+      (last?.kind === "block" && last.block.kind === "tool" && !last.note && !stepsOf(last.block) && !isTaskCall(last.block)) ||
       (last?.kind === "group" && last.tools.length === 0 && !last.note);
     if (block.kind === "text" && singleTool) {
       const note = fenceOnly(block.text);

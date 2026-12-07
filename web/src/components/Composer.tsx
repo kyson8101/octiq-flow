@@ -347,8 +347,8 @@ export function Composer({
   /** Ask the page's lists of what waits again: offered on the running line
    *  when it could not check them (`chatWait`'s `unchecked`). */
   onRecheckWaits?: () => void;
-  /** The transcript ends with the running turn's own line (`LiveRow`), so
-   *  nothing above the box says it a second time. */
+  /** The running turn's own line (`LiveRow`) is on screen, so nothing above
+   *  the box says it a second time. */
   liveInTranscript?: boolean;
   /** The waits of the turn in flight, so its clock leaves them out
    *  (`lib/turnClock`). */

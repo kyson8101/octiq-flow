@@ -1,6 +1,7 @@
 // The one line a running turn ends with: a mark, what is being done, how long
 // the turn has taken, and a way into the card it is about. It took over from
-// the working line above the composer, which says nothing while this is up.
+// the working line above the composer, which says nothing while this is on
+// screen and takes over again when it is scrolled out of view.
 import { useEffect, useState } from "react";
 
 import type { ComposerStyle } from "../lib/agentProviders";
@@ -26,7 +27,7 @@ export type LiveTurn = {
   robot: ComposerStyle;
 };
 
-export function LiveRow({ since, waits, activity, thinking, background, jobChat, robot, hasFace, blocks, messages, agentByTool, onOpenAgent }: LiveTurn & {
+export function LiveRow({ since, waits, activity, thinking, background, jobChat, robot, hasFace, blocks, messages, agentByTool, onOpenAgent, onSight }: LiveTurn & {
   /** A registered agent is already shown by face on its reply. */
   hasFace?: boolean;
   /** The running turn's blocks. */
@@ -34,7 +35,24 @@ export function LiveRow({ since, waits, activity, thinking, background, jobChat,
   messages: readonly Message[];
   agentByTool?: ReadonlyMap<string, string>;
   onOpenAgent?: (id: string) => void;
+  /** Told whether the row is on screen, as that changes. */
+  onSight?: (seen: boolean) => void;
 }) {
+  // State rather than a ref: the row is a button or a plain line, and the
+  // watch has to follow whichever element is there.
+  const [row, setRow] = useState<Element | null>(null);
+  useEffect(() => {
+    if (!row || !onSight || typeof IntersectionObserver === "undefined") return;
+    // Half of it or more: a sliver at the edge of the pane says nothing.
+    const watch = new IntersectionObserver(
+      (entries) => onSight(entries[entries.length - 1].intersectionRatio >= 0.5),
+      { threshold: 0.5 },
+    );
+    watch.observe(row);
+    return () => watch.disconnect();
+  }, [row, onSight]);
+  // A row that is gone hides nothing: the next one starts as seen.
+  useEffect(() => () => onSight?.(true), [onSight]);
   const [, tick] = useState(0);
   useEffect(() => {
     const timer = setInterval(() => tick((n) => n + 1), 1000);
@@ -72,6 +90,7 @@ export function LiveRow({ since, waits, activity, thinking, background, jobChat,
     <div className="live-turn enter-fade">
       {opensAgent || call ? (
         <button
+          ref={setRow}
           type="button"
           className="live-row"
           aria-expanded={opensAgent ? undefined : open}
@@ -84,7 +103,7 @@ export function LiveRow({ since, waits, activity, thinking, background, jobChat,
           </svg>
         </button>
       ) : (
-        <div className="live-row">{line}</div>
+        <div ref={setRow} className="live-row">{line}</div>
       )}
       {open && <ToolCard tool={call!} open />}
     </div>

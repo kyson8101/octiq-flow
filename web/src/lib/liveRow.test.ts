@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import type { BackgroundTask } from "./background";
 import type { Block } from "./chat";
-import { callLabel, liveDoing } from "./liveRow";
+import { callLabel, liveDoing, workingSurface } from "./liveRow";
 import type { Tool } from "./toolGroups";
 
 const call = (id: string, name: string, args: unknown, state: Tool["state"] = "done"): Tool =>
@@ -44,5 +44,14 @@ describe("what the live row says", () => {
 
   it("names a call by its first command line when the caller gave no words", () => {
     expect(callLabel(call("c", "Bash", { command: "git status\ngit diff" }))).toBe("git status");
+  });
+});
+
+describe("the one place a running turn says so", () => {
+  it("is its row while that is on screen, else the composer's line", () => {
+    expect(workingSurface(true, true)).toBe("row");
+    expect(workingSurface(true, false)).toBe("composer");
+    // No row (waiting, compacting, an earlier window): the composer keeps it.
+    expect(workingSurface(false, true)).toBe("composer");
   });
 });

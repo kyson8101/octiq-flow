@@ -7,7 +7,7 @@ import type { Block, Message } from "../lib/chat";
 import { ToolCard } from "./ToolCard";
 import { ToolGroup } from "./ToolGroup";
 import { StepCard } from "./StepCard";
-import { stepsOf } from "../lib/stepList";
+import type { Step } from "../lib/stepList";
 import { MemoryNote } from "./MemoryNote";
 import { PlanAutoApprovedNote } from "./PlanAutoApprovedNote";
 import { ReopenedNote } from "./ReopenedNote";
@@ -124,12 +124,14 @@ export function Blocks({
   danger,
   hidden,
   stepsId,
+  steps,
   live,
 }: {
   danger?: ReadonlySet<string>;
   hidden?: ReadonlySet<number>;
-  /** The call whose step list is this turn's checklist (`newestStepCall`). */
+  /** The call this turn's checklist stands at, and its list (`turnSteps`). */
   stepsId?: string;
+  steps?: Step[];
   /** The turn can still move its active step. */
   live?: boolean;
   blocks: Block[];
@@ -173,8 +175,8 @@ export function Blocks({
             {heads && <FolderHead dir={folder} />}
             {row.kind === "group" ? (
               <ToolGroup tools={row.tools} newest={row.newest} folder={folder} note={row.note} danger={danger} />
-            ) : row.block.kind === "tool" && row.block.id === stepsId && stepsOf(row.block) ? (
-              <StepCard steps={stepsOf(row.block)!} live={live} />
+            ) : row.block.kind === "tool" && row.block.id === stepsId && steps ? (
+              <StepCard steps={steps} live={live} />
             ) : (
               <BlockView
                 block={row.block}
