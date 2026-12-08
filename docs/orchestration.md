@@ -75,7 +75,12 @@ shown in the main chat and still require the person's explicit decision.
 
 ## State model
 
-The profile stores `orchestrations.json` atomically. A snapshot contains:
+The profile stores `orchestrations.json` atomically. A run that finished and
+has not changed for three days keeps its tasks, attempts, gates and messages
+in a file of its own, `orchestrations-cold/<run id>.<n>.json`, which the
+ledger's file names and which is written again only when those records
+change; memory holds everything either way (`orchestration/cold.rs` gives the
+write order and what each crash leaves). A snapshot contains:
 
 - **Run** — objective, coordinator chat, project root, status, and concurrency
   limit.

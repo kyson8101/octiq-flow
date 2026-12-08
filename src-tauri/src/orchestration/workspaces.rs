@@ -110,7 +110,7 @@ pub enum WorkspaceState {
     Cleaned,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TaskWorkspace {
     pub plan: WorkspacePlan,
@@ -300,7 +300,7 @@ pub(super) fn persons_reopen(task: &Task, attempts: usize) -> bool {
 /// branch and path rather than "pending". It is never a workspace: no branch,
 /// directory or lease exists until launch, and a first launch refuses to
 /// allocate anything other than this (`approved_plan`).
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkspaceProposal {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -356,7 +356,7 @@ impl WorkspaceChoice {
 }
 
 /// Snapshot only: never stored or accepted back from a caller.
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkspaceChoiceFact {
     pub advised: WorkspaceChoice,

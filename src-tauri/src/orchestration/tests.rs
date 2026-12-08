@@ -355,10 +355,7 @@ fn loading_corrects_only_stale_finished_run_statuses() {
             "{stored:?}, {current:?}, {verdict:?}, gated={gated}"
         );
         let saved = fs::read(&path).unwrap();
-        assert_eq!(
-            serde_json::from_slice::<serde_json::Value>(&saved).unwrap(),
-            expected_data
-        );
+        assert_eq!(cold::whole_on_disk(&path), expected_data);
         if stored == expected {
             assert_eq!(
                 saved, bytes,

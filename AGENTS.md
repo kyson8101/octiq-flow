@@ -253,6 +253,7 @@ browser ──HTTP/WS──► web.rs ──► dispatch.rs ──► the backen
 | chat task status | `<chats dir>/task-status.json` | `chat_task.rs` |
 | registered agents (agents mode) | `<profile dir>/team.json` | `team.rs` — see `docs/agents-mode.md` |
 | XP awards (agents mode) | `xp_awards` in `<profile dir>/orchestrations.json` | `orchestration/levels.rs` |
+| finished runs' tasks, attempts, gates, messages (named by the ledger's `cold_files`) | `<profile dir>/orchestrations-cold/<run id>.<n>.json` | `orchestration/cold.rs` |
 | agent token usage | `<chats dir>/agent-usage.json` | `agent_usage.rs` |
 | long-running jobs (`octiq-job`, `job_register`) | `<chats dir>/jobs.json` | `chat_jobs.rs` — see `docs/jobs.md` |
 | the `octiq-job` launcher agents run | `~/.octiqflow/bin/octiq-job` (`.cmd` beside it on Windows) | `chat_jobs.rs` |

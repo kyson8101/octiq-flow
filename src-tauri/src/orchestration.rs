@@ -35,6 +35,7 @@ pub mod batches;
 pub mod bridge;
 pub mod brief;
 pub mod cleanup_request;
+mod cold;
 pub mod consent;
 mod criteria;
 pub mod destination;
@@ -69,6 +70,7 @@ mod worker_identity_tests;
 mod worker_servers_tests;
 mod workspaces;
 use crate::git_ops::workflow::WorkspaceMode;
+pub(crate) use cold::recorded_worker_on_disk;
 pub use criteria::CriterionResult;
 pub use destination::TaskDestination;
 pub use levels::{TaskAcceptance, TaskSize, XpAward};
@@ -79,7 +81,10 @@ pub(crate) use util::{access_id, model_id};
 use workspaces::{TaskWorkspace, WorkspaceProposal};
 pub use workspaces::{WorkspaceChoice, WriterBeside};
 
-const STORE_VERSION: u32 = 4;
+/// 5: finished runs' records may be in files of their own (`cold.rs`). A
+/// build that reads at most 4 refuses the ledger instead of loading it
+/// without those records and saving over the only list of their files.
+const STORE_VERSION: u32 = 5;
 const DEFAULT_MAX_CONCURRENT: u16 = 4;
 const MAX_CONCURRENT: u16 = 32;
 
@@ -397,7 +402,7 @@ impl Task {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Task {
     /// Input provenance: an explicit lead choice survives reassignment even
@@ -579,7 +584,7 @@ pub struct Task {
     pub updated_at: i64,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct TaskApprovalRollback {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -787,7 +792,7 @@ impl TaskCard {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Attempt {
     pub id: String,
@@ -945,7 +950,7 @@ pub struct RelayOrigin {
     pub paired_message_id: Option<String>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Gate {
     pub id: String,
@@ -1012,7 +1017,7 @@ impl Gate {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OrchestrationMessage {
     pub id: String,
@@ -1114,6 +1119,10 @@ struct Stored {
     worker_processes: BTreeMap<String, scheduling::ProcessLease>,
     #[serde(default)]
     agent_blocks: BTreeMap<String, String>,
+    /// In the ledger's file only: each cold run and the file its records
+    /// are in (`cold.rs`). Empty in memory, where every record is.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    cold_files: BTreeMap<String, String>,
 }
 
 fn store_version() -> u32 {
@@ -1147,6 +1156,7 @@ impl Default for Stored {
             batch_launches: BTreeMap::new(),
             worker_processes: BTreeMap::new(),
             agent_blocks: BTreeMap::new(),
+            cold_files: BTreeMap::new(),
         }
     }
 }
@@ -1191,6 +1201,9 @@ impl WorkerChats {
 pub struct OrchestrationStore {
     path: Option<PathBuf>,
     inner: Mutex<Inner>,
+    /// What of the cold runs is on disk (`cold.rs`). Taken only under
+    /// `inner`, after it, and nothing is waited on under it but the save.
+    cold: Mutex<cold::ColdDisk>,
     worker_chats: RwLock<WorkerChats>,
     workspace_ops: Mutex<()>,
     cleanup_requests: Mutex<BTreeMap<String, cleanup_request::Pending>>,
@@ -1372,6 +1385,7 @@ impl Default for OrchestrationStore {
         Self {
             path: None,
             inner: Mutex::new(Inner::default()),
+            cold: Mutex::default(),
             worker_chats: RwLock::default(),
             workspace_ops: Mutex::new(()),
             cleanup_requests: Mutex::default(),
@@ -1387,9 +1401,22 @@ impl OrchestrationStore {
     pub fn load(path: PathBuf) -> Self {
         let mut inner = Inner::default();
         let mut recovered = false;
+        let mut cold_disk = cold::ColdDisk::default();
         match fs::read(&path) {
             Ok(bytes) => match serde_json::from_slice::<Stored>(&bytes) {
-                Ok(mut data) if (1..=STORE_VERSION).contains(&data.version) => {
+                Ok(mut data) if (1..=STORE_VERSION).contains(&data.version) => 'read: {
+                    // The cold runs' records first: the recoveries below
+                    // read every run whole. A file the ledger names that
+                    // cannot be read is the ledger unreadable.
+                    cold_disk = match cold::load(&path, &mut data) {
+                        Ok(disk) => disk,
+                        Err(error) => {
+                            inner.load_error =
+                                Some(format!("Saved orchestrations could not be read: {error}"));
+                            break 'read;
+                        }
+                    };
+                    let as_read = cold_disk.as_read(&data);
                     recovered = data.version != STORE_VERSION;
                     data.version = STORE_VERSION;
                     recovered |= backfill_legacy_plan_approvals(&mut data);
@@ -1404,6 +1431,11 @@ impl OrchestrationStore {
                     recovered |= refresh_plan_revisions(&mut data);
                     recovered |= levels::stamp_scoring_since(&mut data, now_ms());
                     recovered |= correct_finished_run_statuses(&mut data);
+                    // A recovery that changed a cold run's records has its
+                    // file written again by the save below.
+                    if let Some(as_read) = as_read {
+                        cold_disk.note_changes(&as_read, &data);
+                    }
                     inner.data = data;
                 }
                 Ok(data) => {
@@ -1417,7 +1449,9 @@ impl OrchestrationStore {
                         Some(format!("Saved orchestrations could not be read: {error}"))
                 }
             },
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                cold_disk = cold::ColdDisk::beside(&path);
+            }
             Err(error) => {
                 inner.load_error = Some(format!("Saved orchestrations could not be read: {error}"))
             }
@@ -1431,6 +1465,7 @@ impl OrchestrationStore {
             path: Some(path),
             worker_chats: RwLock::new(WorkerChats::of(&inner.data, inner.load_error.clone())),
             inner: Mutex::new(inner),
+            cold: Mutex::new(cold_disk),
             workspace_ops: Mutex::new(()),
             cleanup_requests: Mutex::default(),
             auto_plan_delivery: Mutex::new(()),
@@ -1443,7 +1478,7 @@ impl OrchestrationStore {
                 .inner
                 .lock()
                 .map_err(|error| error.to_string())
-                .and_then(|inner| store.persist(&inner.data));
+                .and_then(|mut inner| store.persist(&mut inner.data));
             if let Err(error) = result {
                 if let Ok(mut inner) = store.inner.lock() {
                     inner.load_error = Some(format!(
@@ -1464,7 +1499,10 @@ impl OrchestrationStore {
         Self::load(crate::profile::profile_dir().join("orchestrations.json"))
     }
 
-    fn persist(&self, data: &Stored) -> Result<(), String> {
+    /// `data` is borrowed mutably only for the save: the cold runs' records
+    /// are moved out while the ledger's file is written and are back, all
+    /// of them, when this returns (`cold::Taken`).
+    fn persist(&self, data: &mut Stored) -> Result<(), String> {
         self.persist_before_publish(data, || Ok(()))
     }
 
@@ -1473,7 +1511,7 @@ impl OrchestrationStore {
     /// The callback must be atomic only, never acquire a chat lock.
     fn persist_before_publish(
         &self,
-        data: &Stored,
+        data: &mut Stored,
         before_publish: impl FnOnce() -> Result<(), String>,
     ) -> Result<(), String> {
         let Some(path) = &self.path else {
@@ -1482,14 +1520,16 @@ impl OrchestrationStore {
         if let Some(parent) = path.parent() {
             crate::profile::make_dir(parent)?;
         }
-        let bytes = serde_json::to_vec_pretty(data).map_err(|error| error.to_string())?;
-        let temp = sibling_temp(path);
-        fs::write(&temp, bytes).map_err(|error| error.to_string())?;
-        if let Err(why) = before_publish() {
-            let _ = fs::remove_file(&temp);
-            return Err(why);
-        }
-        fs::rename(&temp, path).map_err(|error| error.to_string())
+        let mut disk = self.cold.lock().unwrap_or_else(|e| e.into_inner());
+        disk.save(path, data, |bytes| {
+            let temp = sibling_temp(path);
+            fs::write(&temp, bytes).map_err(|error| error.to_string())?;
+            if let Err(why) = before_publish() {
+                let _ = fs::remove_file(&temp);
+                return Err(why);
+            }
+            fs::rename(&temp, path).map_err(|error| error.to_string())
+        })
     }
 
     fn mutate<T>(
@@ -1510,7 +1550,8 @@ impl OrchestrationStore {
     /// process, which is what every scheduler pass and every start reads,
     /// `what` is said as not recorded to whoever asked (`unsaved::say`),
     /// and the ledger owes the write (`settle_owed`). The next write of any
-    /// kind that succeeds carries it, since each write is the whole ledger.
+    /// kind that succeeds carries it, since each write brings the whole
+    /// ledger on disk up to memory (a cold run's file included, `cold.rs`).
     fn mutate_regardless<T>(
         &self,
         what: &str,
@@ -1531,7 +1572,7 @@ impl OrchestrationStore {
         if !inner.owed {
             return Ok(false);
         }
-        self.persist(&inner.data)?;
+        self.persist(&mut inner.data)?;
         inner.owed = false;
         Ok(true)
     }
@@ -1584,8 +1625,17 @@ impl OrchestrationStore {
         // In the same write as the change, so no reader ever sees a plan
         // whose scope moved under an unchanged revision.
         refresh_plan_revisions(&mut next);
+        // Before the save, and kept until a save goes through: a cold run
+        // whose records this changed gets its file written again, whatever
+        // its `updated_at` says, by this save or the one that settles it.
+        if self.path.is_some() {
+            self.cold
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .note_changes(&inner.data, &next);
+        }
         match (
-            self.persist_before_publish(&next, || before_publish(&inner.data)),
+            self.persist_before_publish(&mut next, || before_publish(&inner.data)),
             regardless,
         ) {
             (Ok(()), _) => inner.owed = false,

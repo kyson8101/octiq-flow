@@ -334,29 +334,15 @@ fn validate_chat(chat_id: &str, root: &str) -> Result<(), String> {
 /// Read the orchestration ledger without constructing an `OrchestrationStore`:
 /// loading that store performs interruption recovery, while validation must be
 /// read-only and preserve host-owned delivery state.
+/// A finished run's attempts may be in a file of their own beside it, and
+/// those are read too: the ledger's file alone would let an old worker's
+/// chat be linked.
 fn is_recorded_worker(chat_id: &str) -> Result<bool, String> {
     let path = crate::profile::profile_dir().join("orchestrations.json");
-    let read = crate::profile::read(&path, |error| {
-        format!("Could not validate the linked chat: {error}")
-    })?;
     // No ledger, in a profile that is there: no run has had a worker.
-    let Some(raw) = read else {
-        return Ok(false);
-    };
-    let value: serde_json::Value = serde_json::from_slice(&raw)
-        .map_err(|error| format!("Could not validate the linked chat: {error}"))?;
-    let worker_key = format!("chat:{chat_id}");
-    Ok(value
-        .get("attempts")
-        .and_then(serde_json::Value::as_object)
-        .is_some_and(|attempts| {
-            attempts.values().any(|attempt| {
-                attempt
-                    .get("workerChatKey")
-                    .and_then(serde_json::Value::as_str)
-                    == Some(worker_key.as_str())
-            })
-        }))
+    crate::orchestration::recorded_worker_on_disk(&path, &format!("chat:{chat_id}"), |error| {
+        format!("Could not validate the linked chat: {error}")
+    })
 }
 
 /// Infer a repository's project only when the workspace store gives one
