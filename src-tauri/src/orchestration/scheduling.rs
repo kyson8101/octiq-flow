@@ -26,7 +26,7 @@ impl Drop for WorkerSpawn {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SlotWait {
     pub reason: String,

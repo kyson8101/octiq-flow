@@ -1361,3 +1361,39 @@ fn a_restart_tells_an_active_run_only_what_changed_about_its_service() {
     assert_eq!(service_notices(&store, &run).len(), 3);
     drop(store);
 }
+
+/// Every save is the whole ledger, so a probe that found nothing new must
+/// not cause one: six services stamped every ten seconds rewrote a 66 MB
+/// ledger each time.
+#[test]
+fn a_probe_that_finds_nothing_new_does_not_rewrite_the_ledger() {
+    let root = crate::test_dir::TestDir::new("lifecycle");
+    let path = root.join("state.json");
+    let store = OrchestrationStore::load(path.clone());
+    let (run, attempt) = worker(&store);
+    store
+        .register_service("chat:master", register(&attempt, 3001))
+        .unwrap();
+    store.check_services_with(100_000, |_| true).unwrap();
+    let saved = fs::read(&path).unwrap();
+
+    // The same answer again: the time it looked moves, the file does not.
+    store.check_services_with(110_000, |_| true).unwrap();
+    let snapshot = store.snapshot(Some(&run.id)).unwrap();
+    assert_eq!(snapshot.services[0].checked_at, Some(110_000));
+    assert_eq!(fs::read(&path).unwrap(), saved);
+    // And it still waits ten seconds before it looks again.
+    store.check_services_with(119_999, |_| false).unwrap();
+    assert_eq!(
+        store.snapshot(Some(&run.id)).unwrap().services[0].state,
+        "listening"
+    );
+
+    // Control: a changed answer is saved, with its notice.
+    store.check_services_with(120_000, |_| false).unwrap();
+    assert_ne!(fs::read(&path).unwrap(), saved);
+    let on_disk: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let service = on_disk["services"].as_object().unwrap().values().next();
+    assert_eq!(service.unwrap()["state"], "stopped");
+    assert_eq!(service_notices(&store, &run).len(), 2);
+}

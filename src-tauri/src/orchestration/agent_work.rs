@@ -447,11 +447,11 @@ impl OrchestrationStore {
         let name = &agent.name;
         let mut recorded = inner.data.clone();
         recorded.removed_agents.insert(agent.id.clone(), now_ms());
-        self.persist(&recorded).map_err(|error| {
+        self.persist(&mut recorded).map_err(|error| {
             format!("{name} was not removed: the ledger could not record the removal, so nothing was changed ({error}). {name} is still registered and its work still starts. Fix what stops the ledger from being saved, then remove {name} again.")
         })?;
         if let Err(error) = write() {
-            return Err(match self.persist(&inner.data) {
+            return Err(match self.persist(&mut inner.data) {
                 Ok(()) => format!(
                     "{name} was not removed: the roster could not be written ({error}). Nothing was changed, and {name} is still registered."
                 ),
@@ -499,7 +499,7 @@ impl OrchestrationStore {
             }
             // Memory follows the roster whether or not this is saved: the
             // next write saves it, and so does the next load.
-            if let Err(error) = self.persist(&inner.data) {
+            if let Err(error) = self.persist(&mut inner.data) {
                 eprintln!("orchestration: the ledger could not be saved after that: {error}");
             }
             Ok(back)
