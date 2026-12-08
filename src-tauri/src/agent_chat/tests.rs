@@ -629,11 +629,14 @@ fn notification_batch_is_one_turn_and_each_receipt_survives_reconciliation() {
     crate::transcript::append(&run.coordinator_chat_key, &event).unwrap();
     // Simulate a crash before the reader updated the ledger, and wait
     // out its lease without sleeping. No second provider prompt is sent.
+    // The turn the batch started is over by then: the record is read for
+    // receipts only when the chat could take another turn.
     for n in &due {
         store
             .retry_notification(&n.id, Some("receipt reconciliation".into()), 0)
             .unwrap();
     }
+    session.lock().unwrap().busy = false;
     deliver_pending(&manager, &projects).unwrap();
     deliver_pending(&manager, &projects).unwrap();
     let notes = store.snapshot(None).unwrap().notifications;
@@ -683,6 +686,124 @@ fn an_unwritable_notification_batch_acknowledges_nothing() {
         .unwrap()
         .is_empty());
     end_process(&manager, &run.coordinator_chat_key).unwrap();
+}
+
+/// One due notice already handed to the run's coordinator, waiting to be
+/// handed over again: the setup the receipt tests below share.
+fn a_notice_tried_once(
+    tag: &str,
+) -> (
+    crate::test_dir::TestDir,
+    crate::profile::Started,
+    Arc<ChatManager>,
+    crate::orchestration::Run,
+    crate::workspaces::WorkspaceState,
+    String,
+) {
+    use crate::orchestration::tests::{run, running_worker};
+    let home = crate::test_dir::TestDir::new(tag);
+    let profile = crate::profile::started_in(&home);
+    let manager = Arc::new(ChatManager::default());
+    let store = &manager.orchestrations;
+    let run = run(store);
+    let worker = running_worker(store, &run);
+    let projects = crate::workspaces::WorkspaceState::with_projects(vec![serde_json::from_value(
+        json!({"id":"workspace", "name":"test"}),
+    )
+    .unwrap()]);
+    store
+        .record_message(
+            &worker.worker_chat_key,
+            run.id.clone(),
+            "coordinator".into(),
+            "reply".into(),
+            "Update".into(),
+            "body".into(),
+        )
+        .unwrap();
+    let id = store.due_notifications(i64::MAX).unwrap()[0].id.clone();
+    try_again_now(store, &id);
+    (home, profile, manager, run, projects, id)
+}
+
+/// Hand a notice over once more on paper and make it due at once, without
+/// waiting out its backoff.
+fn try_again_now(store: &crate::orchestration::OrchestrationStore, id: &str) {
+    store.claim_notification(id, i64::MAX / 4).unwrap().unwrap();
+    store
+        .retry_notification(id, Some("the receipt was lost".into()), 0)
+        .unwrap();
+}
+
+/// A coordinator mid-turn is due again every two seconds; its record (190
+/// MB live) used to be parsed whole on each of those passes before the
+/// host asked whether the chat could take a turn at all.
+#[test]
+fn a_busy_coordinators_record_is_not_read_until_it_can_take_the_notice() {
+    use crate::orchestration::inbox::{deliver_pending, DeliveryState};
+    let (_home, _profile, manager, run, projects, id) = a_notice_tried_once("notice-busy");
+    let store = &manager.orchestrations;
+    let walks = || crate::transcript::WALKS.with(|walks| walks.get());
+    let session = claude_session(true);
+    hold(&manager, &run.coordinator_chat_key, session.clone());
+    let before = walks();
+    deliver_pending(&manager, &projects).unwrap();
+    deliver_pending(&manager, &projects).unwrap();
+    assert_eq!(walks(), before, "a busy chat's record is not read");
+
+    // The receipt landed meanwhile: found on the first pass the chat is
+    // free, and nothing is sent twice.
+    crate::transcript::append(
+        &run.coordinator_chat_key,
+        &json!({"type":"user", "octiq_orchestration_notification_id": id}),
+    )
+    .unwrap();
+    session.lock().unwrap().busy = false;
+    deliver_pending(&manager, &projects).unwrap();
+    assert_eq!(walks(), before + 1);
+    let note = store
+        .snapshot(None)
+        .unwrap()
+        .notifications
+        .into_iter()
+        .find(|n| n.id == id)
+        .unwrap();
+    assert_eq!(note.state, DeliveryState::Acknowledged);
+    assert_eq!(note.attempts, 1);
+    end_process(&manager, &run.coordinator_chat_key).unwrap();
+}
+
+/// Live data had one notice to a deleted coordinator tried 23,090 times
+/// since September, each try a ledger save. A chat whose record is still
+/// there (in the trash, say) keeps its notices.
+#[test]
+fn a_notice_to_a_deleted_chat_is_cancelled_instead_of_retried_forever() {
+    use crate::orchestration::inbox::{deliver_pending, DeliveryState, PURGED_TARGET};
+    let (_home, _profile, manager, run, projects, id) = a_notice_tried_once("notice-purged");
+    let store = &manager.orchestrations;
+    let state = || {
+        store
+            .snapshot(None)
+            .unwrap()
+            .notifications
+            .into_iter()
+            .find(|n| n.id == id)
+            .unwrap()
+    };
+    crate::transcript::append(&run.coordinator_chat_key, &json!({"type":"user"})).unwrap();
+    deliver_pending(&manager, &projects).unwrap();
+    let kept = state();
+    assert_eq!(kept.state, DeliveryState::Pending, "{kept:?}");
+    assert_eq!(kept.attempts, 2);
+
+    crate::transcript::forget(&run.coordinator_chat_key);
+    try_again_now(store, &id);
+    deliver_pending(&manager, &projects).unwrap();
+    let gone = state();
+    assert_eq!(gone.state, DeliveryState::Cancelled, "{gone:?}");
+    assert_eq!(gone.last_error.as_deref(), Some(PURGED_TARGET));
+    deliver_pending(&manager, &projects).unwrap();
+    assert_eq!(state().attempts, gone.attempts, "never tried again");
 }
 
 #[test]

@@ -1235,6 +1235,9 @@ thread_local! {
     pub(crate) static FAIL_DIR_SYNC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// How many records `of_type` has read on this thread.
     pub(crate) static READS_BY_TYPE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// How many whole records `walk` (and `every_line`, `lines_holding`)
+    /// has read on this thread.
+    pub(crate) static WALKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Whether the file is empty or its last byte ends a line.
@@ -1303,12 +1306,44 @@ pub(crate) fn every_line(key: &str) -> Result<Vec<Recorded>, String> {
     Ok(out)
 }
 
+/// `every_line`, keeping only the lines that hold one of `needles`: the
+/// receipts a scheduler looks for by id (a notice's, a wake's, a turn's).
+///
+/// Only those lines are parsed, so asking a 190 MB coordinator record for
+/// three ids no longer builds every frame of it. The ids looked for are
+/// plain ASCII and every writer serializes with `serde_json`, which writes
+/// such text as it is, so a line that carries one holds its bytes. A line
+/// that merely mentions an id is returned too: the caller still reads the
+/// field it trusts. No needles reads nothing.
+pub(crate) fn lines_holding(key: &str, needles: &[&[u8]]) -> Result<Vec<Recorded>, String> {
+    let finders: Vec<_> = needles
+        .iter()
+        .filter(|needle| !needle.is_empty())
+        .map(memchr::memmem::Finder::new)
+        .collect();
+    let mut out = Vec::new();
+    if finders.is_empty() {
+        return Ok(out);
+    }
+    walk(key, |seq, line| {
+        if !finders.iter().any(|finder| finder.find(line).is_some()) {
+            return;
+        }
+        if let Ok(event) = serde_json::from_slice::<Value>(line) {
+            out.push(Recorded { seq, event });
+        }
+    })?;
+    Ok(out)
+}
+
 /// `every_line` for a reader that wants the bytes: each line of the record
 /// with its logical `seq`, through `for_each_line`'s decoding (ranges,
 /// list references), answering a record that cannot be read as an error and
 /// a chat that never wrote one as no lines. A reader that is after a few
 /// kinds of line filters on the bytes first and parses only those.
 pub(crate) fn walk(key: &str, see: impl FnMut(u64, &[u8])) -> Result<(), String> {
+    #[cfg(test)]
+    WALKS.with(|walks| walks.set(walks.get() + 1));
     let unread = |e: std::io::Error| format!("the chat's record could not be read: {e}");
     let Some(path) = path_for(key) else {
         // Not a key a record can be kept under: one never was.
