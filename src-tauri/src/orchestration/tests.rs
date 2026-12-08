@@ -1450,6 +1450,21 @@ fn dispatch_ready_starts_the_approved_tasks_of_a_pending_plan() {
     let tried: BTreeSet<String> = attempts.iter().map(|a| a.task_id.clone()).collect();
     assert_eq!(tried, ids(&[&approved[0], &approved[1]]));
     assert!(attempts.iter().all(|a| a.number == 1));
+
+    // The scheduler asks this every two seconds for each run, and the run
+    // now has workers: nothing here reads their reports, so the task-status
+    // file is not asked for.
+    let asked = || crate::chat_task::ASKED.with(|asked| asked.get());
+    let before = asked();
+    store
+        .dispatch_ready(
+            Arc::new(ChatManager::default()),
+            &workspaces,
+            "chat:master",
+            &run.id,
+        )
+        .unwrap();
+    assert_eq!(asked(), before);
 }
 
 /// A one-part message and what was on screen when it was sent.

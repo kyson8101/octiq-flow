@@ -275,7 +275,10 @@ impl OrchestrationStore {
         actor: &str,
         run_id: &str,
     ) -> Result<Vec<Attempt>, String> {
-        let snapshot = self.snapshot(Some(run_id))?;
+        // No workers' reports: nothing here reads them, and asking for them
+        // parsed the whole task-status file (7 MB live) every two seconds
+        // for each run the scheduler passes over, idle or not.
+        let snapshot = self.snapshot_in(Some(run_id), None, false)?;
         let run = snapshot.runs.first().ok_or("Run does not exist.")?;
         if run.coordinator_chat_key != actor {
             return Err("Only the coordinator can dispatch this run.".into());

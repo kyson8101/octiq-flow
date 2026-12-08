@@ -268,7 +268,7 @@ struct Stored {
     project_id: String,
 }
 
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct Store {
     #[serde(default)]
     chats: BTreeMap<String, Stored>,
@@ -291,22 +291,79 @@ fn path() -> Result<PathBuf, String> {
 /// record: whoever read "empty", added one chat to it and wrote it back
 /// would have replaced every other chat's status with that one.
 fn read() -> Result<Store, String> {
-    Ok(
-        match crate::profile::read(&path()?, |error| error.to_string())? {
-            Some(raw) => serde_json::from_slice(&raw).unwrap_or_default(),
+    shared().map(|store| (*store).clone())
+}
+
+/// What the file held when it was last read, and the file it was read
+/// from: its path, length and modified time.
+type Seen = (PathBuf, u64, Option<std::time::SystemTime>);
+
+/// The last read of the file, kept while the file is unchanged. The
+/// scheduler asked for workers' reports every two seconds per run, and each
+/// ask parsed the whole file (7.2 MB live). A write here drops it; a write
+/// by anything else changes the length or the time and is read again.
+static LAST_READ: Mutex<Option<(Seen, std::sync::Arc<Store>)>> = Mutex::new(None);
+
+#[cfg(test)]
+thread_local! {
+    /// How often this thread asked for the file, and how often that parsed it.
+    pub(crate) static ASKED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(crate) static PARSED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// `read` for a caller that only looks. The file is parsed again only when
+/// its length or modified time moved, and the profile is asked every time,
+/// so a folder that is away is still an error, never the copy in memory.
+fn shared() -> Result<std::sync::Arc<Store>, String> {
+    #[cfg(test)]
+    ASKED.with(|asked| asked.set(asked.get() + 1));
+    let path = path()?;
+    // Taken before the read: a write that lands between the two leaves a
+    // newer file under an older look, which only costs one more read.
+    let seen = fs::metadata(&path)
+        .ok()
+        .map(|meta| (path.clone(), meta.len(), meta.modified().ok()));
+    if let Some(seen) = &seen {
+        let last = LAST_READ
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .filter(|(at, _)| at == seen)
+            .map(|(_, store)| store.clone());
+        if let Some(store) = last {
+            crate::profile::available()?;
+            return Ok(store);
+        }
+    }
+    let store = std::sync::Arc::new(
+        match crate::profile::read(&path, |error| error.to_string())? {
+            Some(raw) => {
+                #[cfg(test)]
+                PARSED.with(|parsed| parsed.set(parsed.get() + 1));
+                serde_json::from_slice(&raw).unwrap_or_default()
+            }
             None => Store::default(),
         },
-    )
+    );
+    if let Some(seen) = seen {
+        *LAST_READ.lock().unwrap_or_else(|e| e.into_inner()) = Some((seen, store.clone()));
+    }
+    Ok(store)
 }
 
 /// Write the whole file through a temporary and a rename, so a process that
 /// dies mid-write leaves the previous record rather than half of the new one.
+/// Compact: nobody reads it by eye, and pretty printing made it half again
+/// as large.
 fn write(store: &Store) -> Result<(), String> {
     let path = path()?;
-    let body = serde_json::to_vec_pretty(store).map_err(|e| e.to_string())?;
+    let body = serde_json::to_vec(store).map_err(|e| e.to_string())?;
     let temp = path.with_extension("json.tmp");
+    *LAST_READ.lock().unwrap_or_else(|e| e.into_inner()) = None;
     fs::write(&temp, body).map_err(|e| e.to_string())?;
-    fs::rename(&temp, &path).map_err(|e| e.to_string())
+    let renamed = fs::rename(&temp, &path).map_err(|e| e.to_string());
+    *LAST_READ.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    renamed
 }
 
 fn now_ms() -> i64 {
@@ -340,7 +397,7 @@ pub fn reports_for_chat_keys<'a>(
     if keys.is_empty() {
         return Default::default();
     }
-    let store = read().unwrap_or_default();
+    let store = shared().unwrap_or_default();
     keys.into_iter()
         .filter_map(|key| {
             let id = key.strip_prefix("chat:")?;
@@ -453,7 +510,7 @@ pub fn chat_task_set_release_check_impl(
 /// This chat's status, verified unless it was verified moments ago.
 pub fn chat_task_impl(chat_id: String, refresh: bool) -> Result<TaskStatus, String> {
     if !refresh {
-        let store = read()?;
+        let store = shared()?;
         let fresh = verified_at()
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -485,7 +542,7 @@ pub fn chat_task_impl(chat_id: String, refresh: bool) -> Result<TaskStatus, Stri
 /// (`chat_task_impl` is what they ask).
 pub fn chat_task_for_page(chat_id: String, refresh: bool) -> Result<TaskStatus, String> {
     if !refresh {
-        let store = read()?;
+        let store = shared()?;
         let fresh = verified_at()
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -535,7 +592,7 @@ fn revalidate_in_background(chat_id: &str) {
 /// Ask git about one chat, store what it said, and tell the pages when it
 /// moved.
 fn verify_chat(chat_id: String) -> Result<TaskStatus, String> {
-    let store = read()?;
+    let store = shared()?;
     let mut stored = store.chats.get(&chat_id).cloned().unwrap_or_default();
 
     // Which project a chat belongs to is the chat index's to answer, and the
@@ -617,7 +674,7 @@ fn assemble(chat_id: String, stored: Stored, store: &Store) -> TaskStatus {
 pub(crate) fn verify_before_sweep(chat_id: &str, expected_head: &str) -> Result<(), String> {
     let meta = crate::chat_index::find(chat_id)?
         .ok_or("Chat disappeared before lifespan verification.")?;
-    let before = read()?;
+    let before = shared()?;
     let mut stored = before.chats.get(chat_id).cloned().unwrap_or_default();
     let (workspace, delivery) = verify(
         &stored,
@@ -648,9 +705,9 @@ pub(crate) fn verify_before_sweep(chat_id: &str, expected_head: &str) -> Result<
 /// its branch was at. `chat_recover` reads this to put back a folder that has
 /// since been removed, which is exactly when nothing on disk can say.
 pub(crate) fn remembered(chat_id: &str) -> (Option<Workspace>, Option<Delivery>) {
-    let stored = read()
+    let stored = shared()
         .ok()
-        .and_then(|mut store| store.chats.remove(chat_id))
+        .and_then(|store| store.chats.get(chat_id).cloned())
         .unwrap_or_default();
     (stored.workspace, stored.delivery)
 }
@@ -967,7 +1024,7 @@ const RELEASE_CHECK_TIMEOUT: Duration = Duration::from_secs(15);
 /// status board asks once git says its branch is merged. Same rule as a chat:
 /// a project nobody taught answers `None`.
 pub fn release_status(project_id: &str, root: &str, head: &str) -> (Option<bool>, String) {
-    let check = read()
+    let check = shared()
         .ok()
         .and_then(|store| store.projects.get(project_id).cloned())
         .unwrap_or_default();
@@ -1162,6 +1219,44 @@ mod tests {
         );
         assert_eq!(reports[&key], report);
         forget(&chat);
+    }
+
+    /// The scheduler asked for workers' reports every two seconds per run,
+    /// and each ask parsed the whole file (7.2 MB live). An unchanged file is
+    /// parsed once; a file another writer changed is read again, so no ask
+    /// is answered from a copy older than the disk.
+    #[test]
+    fn reports_are_parsed_once_per_change_of_the_file() {
+        use serde_json::{json, Value};
+        let home = crate::test_dir::TestDir::new("task-status-cache");
+        let _profile = crate::profile::started_in(&home);
+        let parsed = || PARSED.with(|parsed| parsed.get());
+        chat_task_report_impl(
+            "w1".into(),
+            "First".into(),
+            String::new(),
+            vec![],
+            "claude".into(),
+        )
+        .unwrap();
+        let reports = || reports_for_chat_keys(["chat:w1"].into_iter());
+        assert_eq!(reports()["chat:w1"].objective, "First");
+        let once = parsed();
+        reports();
+        reports();
+        assert_eq!(parsed(), once, "an unchanged file is not parsed again");
+
+        // Another process writes the file (a longer objective, so the
+        // length moves whatever the clock's resolution).
+        let path = path().unwrap();
+        let mut raw: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        raw["chats"]["w1"]["report"]["objective"] = json!("Second, from another writer");
+        fs::write(&path, serde_json::to_vec(&raw).unwrap()).unwrap();
+        assert_eq!(
+            reports()["chat:w1"].objective,
+            "Second, from another writer"
+        );
+        assert_eq!(parsed(), once + 1);
     }
 
     #[test]
