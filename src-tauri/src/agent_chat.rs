@@ -7224,7 +7224,16 @@ pub(crate) fn host_turns(
     let mut seen: std::collections::BTreeMap<String, Seen> = Default::default();
     // A record that cannot be read is an error, never one that holds no
     // turn: that would read as "never handed over" and send it again.
-    for item in crate::transcript::every_line(key)? {
+    // Every line this reads names its turn by an id that starts with
+    // `prefix`, so only lines holding those bytes are parsed: the read stays
+    // under the locks below, and no longer builds every frame of a 190 MB
+    // record while it holds them.
+    let lines = if prefix.is_empty() {
+        crate::transcript::every_line(key)?
+    } else {
+        crate::transcript::lines_holding(key, &[prefix.as_bytes()])?
+    };
+    for item in lines {
         let event = item.event;
         let ours = |id: &&str| id.starts_with(prefix);
         // The provider's own acknowledgement of the prompt.
