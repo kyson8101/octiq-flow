@@ -103,12 +103,16 @@ impl Services {
         // profile folder is back (`settle_owed`).
         #[cfg(not(test))]
         start_owed_saves(services.clone());
-        // The readings counted since the last write, as the server stops.
+        // The readings counted since the last write, and the workers'
+        // execution telemetry the ledger keeps in memory for up to
+        // `orchestration::TELEMETRY_SAVE_EVERY`, as the server stops.
         #[cfg(not(test))]
         {
             let chats = services.chats.clone();
+            let orchestrations = services.orchestrations.clone();
             crate::shutdown::at_stop(move || {
                 let _ = chats.usage.settle();
+                let _ = orchestrations.settle_all();
             });
         }
         #[cfg(not(test))]
@@ -638,6 +642,8 @@ pub fn told(svc: &Services, cmd: &str, args: Value) -> Told {
 /// write fails as it did and nothing is made.
 pub fn settle_owed(svc: &Services) -> Vec<&'static str> {
     let mut owed = crate::agent_chat::settle_owed(&svc.chats);
+    // Also writes workers' execution telemetry once it has waited
+    // `orchestration::TELEMETRY_SAVE_EVERY`; listed only when that failed.
     if svc.orchestrations.settle_owed().is_err() {
         owed.push(crate::orchestration::OWED);
     }

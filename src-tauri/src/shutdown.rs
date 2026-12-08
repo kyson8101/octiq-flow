@@ -9,7 +9,8 @@
 //! in its exit status. A second signal while flushing kills at once.
 //!
 //! The preview batch is flushed, and whatever registered with `at_stop`
-//! (token usage, which keeps a few seconds of readings in memory). Every
+//! (token usage, which keeps a few seconds of readings in memory, and the
+//! ledger, which keeps workers' execution telemetry in memory). Every
 //! other store writes through at its own boundary; SIGKILL and power loss
 //! skip this entirely.
 

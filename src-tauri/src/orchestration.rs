@@ -1173,10 +1173,23 @@ struct Inner {
     load_error: Option<String>,
     /// `data` holds a change the file does not (`mutate_regardless`).
     owed: bool,
+    /// Since when `data` holds a running attempt's execution telemetry the
+    /// file does not (`execution::observe_in_place`). `None` once a save
+    /// of anything has carried it: every save is the whole ledger.
+    telemetry_since: Option<std::time::Instant>,
 }
 
 /// The ledger, in the list of what still owes a save (`profile_status`).
 pub(crate) const OWED: &str = "the ledger";
+
+/// The longest a running attempt's execution telemetry (activity stamps,
+/// progress, pending tools, its current operation) waits in memory before
+/// the owed-save sweep writes it. Every tool start and end of every worker
+/// was a whole save: with two workers the 7.6 MB ledger was rewritten 55
+/// times in 45 seconds. Any other save carries it sooner, and so does a
+/// stop (`shutdown::at_stop`). What a crash can lose of it is said at
+/// `execution::observe_in_place`.
+pub(crate) const TELEMETRY_SAVE_EVERY: std::time::Duration = std::time::Duration::from_secs(15);
 
 /// Durable worker identity, independently readable while the ledger does I/O.
 /// This is not an active-worker cache: settled attempts remain workers until
@@ -1573,15 +1586,32 @@ impl OrchestrationStore {
         self.inner.lock().is_ok_and(|inner| inner.owed)
     }
 
-    /// Write what `mutate_regardless` could not. `true` when this call
-    /// wrote it; an error when it is still owed.
+    /// Write what `mutate_regardless` could not, and execution telemetry
+    /// that has waited `TELEMETRY_SAVE_EVERY`. `true` when this call wrote
+    /// it; an error when it is still owed.
     pub(crate) fn settle_owed(&self) -> Result<bool, String> {
+        self.settle(Some(std::time::Instant::now()))
+    }
+
+    /// Write everything memory holds that the file does not, telemetry
+    /// however recent included: as the server stops (`shutdown::at_stop`).
+    pub(crate) fn settle_all(&self) -> Result<bool, String> {
+        self.settle(None)
+    }
+
+    /// `now` is when telemetry is judged due; `None` takes it whatever its
+    /// age.
+    fn settle(&self, now: Option<std::time::Instant>) -> Result<bool, String> {
         let mut inner = self.inner.lock().map_err(|error| error.to_string())?;
-        if !inner.owed {
+        let telemetry_due = inner.telemetry_since.is_some_and(|since| {
+            now.is_none_or(|now| now.saturating_duration_since(since) >= TELEMETRY_SAVE_EVERY)
+        });
+        if !inner.owed && !telemetry_due {
             return Ok(false);
         }
         self.persist(&mut inner.data)?;
         inner.owed = false;
+        inner.telemetry_since = None;
         Ok(true)
     }
 
@@ -1646,7 +1676,11 @@ impl OrchestrationStore {
             self.persist_before_publish(&mut next, || before_publish(&inner.data)),
             regardless,
         ) {
-            (Ok(()), _) => inner.owed = false,
+            // The whole ledger: deferred telemetry went with it.
+            (Ok(()), _) => {
+                inner.owed = false;
+                inner.telemetry_since = None;
+            }
             (Err(why), Some(what)) => {
                 inner.owed = true;
                 crate::unsaved::say(what, why);
