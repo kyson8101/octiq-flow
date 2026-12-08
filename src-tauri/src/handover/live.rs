@@ -82,7 +82,7 @@ impl Host for Live<'_> {
                 self.0.chats.clone(),
                 start.key,
                 start.prompt,
-                Some(start.images),
+                None,
                 None,
                 Some(start.turn_id),
                 Some(true),
@@ -114,7 +114,7 @@ impl Host for Live<'_> {
             Some(start.extra_dirs),
             Some(start.env),
             start.effort,
-            if thread { Some(start.images) } else { None },
+            None,
             None,
             Some(start.turn_id),
         ) {
@@ -126,7 +126,7 @@ impl Host for Live<'_> {
                     self.0.chats.clone(),
                     start.key,
                     start.prompt,
-                    Some(start.images),
+                    None,
                     None,
                     Some(start.turn_id),
                     Some(true),
@@ -201,16 +201,6 @@ impl Host for Live<'_> {
         back::run(turn)
     }
 
-    fn attachments_dir(&self) -> Result<PathBuf, String> {
-        crate::agent_chat::attachments_dir()
-    }
-
-    fn remove_index(&self, chat_id: &str) -> Result<(), String> {
-        crate::chat_index::remove(chat_id)?;
-        crate::agent_chat::announce_index_change(chat_id, true);
-        Ok(())
-    }
-
     fn note_start_failed(&self, chat_key: &str, text: &str) {
         crate::agent_chat::record_start_failure(chat_key, text);
     }
@@ -281,39 +271,6 @@ pub fn live_request(
     Ok((record, !known))
 }
 
-/// A `route_chat` call from a front-desk chat. The caller has checked that
-/// the chat IS one; this checks the rest and records the card.
-pub fn live_route_request(
-    svc: &crate::dispatch::Services,
-    chat_key: &str,
-    session_key: &str,
-    launch_id: &str,
-    ask: route::RouteAsk,
-) -> Result<Handover, String> {
-    let chat = team::front_desk_chat(&svc.handovers.team, chat_key)
-        .ok_or("Only the front desk routes conversations.")?;
-    let desk = team::list(&svc.handovers.team, None, true)?
-        .into_iter()
-        .find(|a| a.id == chat.agent_id)
-        .ok_or("This front desk is no longer a registered agent. Start a new chat.")?;
-    let origin = svc
-        .chats
-        .question_origin(chat_key, Some(session_key), Some(launch_id))?;
-    let path = &svc.handovers.store;
-    with_host(svc, |host| {
-        route::request(
-            path,
-            host,
-            route::RouteSource {
-                chat_key: chat_key.to_owned(),
-                desk,
-                origin,
-            },
-            ask,
-        )
-    })
-}
-
 /// What a tool that does not wait is told: the decision when there is one
 /// (and it now owns telling it), else that the decision will follow.
 pub fn answer_now(wiring: &Wiring, id: &str) -> Result<String, String> {
@@ -337,8 +294,8 @@ fn tell(path: &Path, id: &str, host: &dyn Host) -> Result<Option<Public>, String
     let Some(record) = hand_off_notice(path, id)? else {
         return Ok(None);
     };
-    // The front desk's call returned at once and its chat is hidden: a
-    // continuation would only wake it to say what the person already saw.
+    // A legacy route that recovery finished: nobody asked for it who could
+    // still be told.
     if record.kind == Kind::Route {
         return Ok(None);
     }
@@ -376,10 +333,6 @@ pub fn decide(
             Decision::Decline => decline(path, id)?,
             Decision::Abandon => abandon(path, id, host)?,
         };
-        // A route tells nobody, and a cancelled one is already gone.
-        if record.kind == Kind::Route {
-            return Ok(record.public());
-        }
         Ok(tell(path, id, host)?.unwrap_or_else(|| record.public()))
     })
 }

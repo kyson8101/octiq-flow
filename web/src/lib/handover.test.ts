@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   askBackSummary, handoverAnchorKey, handoverAnchors, handoverHeadline, handoverLayout, handoverPlaces, handoversFor,
-  latestOutcome, mergeHandover, needsPerson, noticeLine, outcomeText, placeLine, settingsLine, waitsOnPerson,
+  homeShort, latestOutcome, mergeHandover, needsPerson, noticeLine, outcomeText, placeLine, settingsLine, waitsOnPerson,
   type Handover, type HandoverAsk, type HandoverOutcome,
 } from "./handover";
 import { handover } from "./handover.fixture";
@@ -17,6 +17,13 @@ const called = (id: string, result: string | undefined, name = "mcp__octiq__hand
 });
 
 describe("handover records", () => {
+  it("writes a path under the person's home with ~, on either platform's separators", () => {
+    expect(homeShort("C:\\Users\\kyson\\work\\app")).toBe("~\\work\\app");
+    expect(homeShort("/home/kyson")).toBe("~");
+    expect(homeShort("/Users/kyson/general")).toBe("~/general");
+    expect(homeShort("/srv/app")).toBe("/srv/app");
+  });
+
   it("finds what a chat shows: what it handed over, and where it came from", () => {
     const list = [
       handover(),

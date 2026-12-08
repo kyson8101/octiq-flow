@@ -404,7 +404,7 @@ fn search(workspaces: &WorkspaceState, caller: &str, args: &Value) -> Result<Str
         return Err("Give a search query of at least two characters.".into());
     }
     let projects = crate::workspaces::list_workspaces_impl(workspaces)?;
-    let mut chats = crate::agent_chat::visible_chats(crate::chat_index::active_in_record_order()?);
+    let mut chats = crate::chat_index::active_in_record_order()?;
     let current = caller.strip_prefix("chat:").unwrap_or_default();
     let requested = one_line(string(&args["project"])).to_lowercase();
     let project_id = if requested.is_empty() || requested == "current" {
@@ -462,7 +462,7 @@ fn search(workspaces: &WorkspaceState, caller: &str, args: &Value) -> Result<Str
 }
 fn read(workspaces: &WorkspaceState, args: &Value) -> Result<String, String> {
     let (id, project) = reference(args)?;
-    let meta = crate::agent_chat::visible_chats(crate::chat_index::active_in_record_order()?)
+    let meta = crate::chat_index::active_in_record_order()?
         .into_iter()
         .find(|m| m.id == id)
         .ok_or("That conversation is not in the active OctiqFlow profile.")?;

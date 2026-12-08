@@ -346,7 +346,7 @@ pub fn search(
     limit: Option<usize>,
 ) -> Result<Vec<ChatSearchHit>, String> {
     crate::profile::available()?;
-    let chats = crate::agent_chat::visible_chats(crate::chat_index::list());
+    let chats = crate::chat_index::list();
     search_chats(
         workspaces,
         query,
@@ -383,7 +383,6 @@ pub(crate) fn search_chats(
         return Err("Search needs letters or numbers.".into());
     }
 
-    // Front-desk chats are in no listing, this one included.
     let workspace_names: HashMap<String, String> =
         crate::workspaces::list_workspaces_impl(workspaces)?
             .into_iter()
@@ -1284,55 +1283,30 @@ mod tests {
     }
 
     #[test]
-    fn a_front_desk_chat_is_in_no_list_no_search_and_no_resume_list() {
-        let team = crate::test_dir::TestPath::new("desk", "team.json");
-        let _team = crate::team::use_test_path(team.to_path_buf());
-        let desk = crate::team::create_front_desk(&team, Default::default()).unwrap();
+    fn a_leftover_front_desk_transcript_is_in_no_list_and_no_search() {
+        // A build with a front desk never listed its desk chats, so a record
+        // it left is an orphan of the index. Nothing says which it was now.
+        let home = crate::profile::tests::Home::with_a_configured_base();
+        let _process = crate::profile::started_in(&home.dir);
         let desk_id = uuid::Uuid::new_v4().to_string();
         let plain_id = uuid::Uuid::new_v4().to_string();
-        let desk_key = format!("chat:{desk_id}");
-        crate::team::brief(
-            &team,
-            &desk_key,
-            "p1",
-            &desk.id,
-            "find the zebra",
-            false,
-            &[],
-        )
+        let meta: crate::chat_index::ChatMeta = serde_json::from_value(json!({
+            "id": plain_id, "projectId": "p1", "title": "zebra hunt",
+            "createdAt": 1, "updatedAt": 1,
+        }))
         .unwrap();
-        crate::team::note_front_desk_session(
-            &team,
-            &desk_key,
-            crate::agent_chat::ChatAgent::Claude,
-            "desk-session",
-        );
-        let meta = |id: &str| -> crate::chat_index::ChatMeta {
-            serde_json::from_value(json!({
-                "id": id, "projectId": "p1", "title": "zebra hunt", "createdAt": 1, "updatedAt": 1,
-            }))
-            .unwrap()
-        };
-
-        // A page saving it is a no-op...
-        crate::agent_chat::chat_index_save(meta(&desk_id)).unwrap();
-        assert!(!crate::chat_index::list().iter().any(|m| m.id == desk_id));
-        crate::agent_chat::chat_index_save(meta(&plain_id)).unwrap();
-        // ...and a row an older page wrote anyway is still never listed.
-        crate::chat_index::upsert(meta(&desk_id)).unwrap();
-        let listed = crate::agent_chat::chat_index_list();
-        assert!(listed.iter().any(|m| m.id == plain_id));
-        assert!(
-            !listed.iter().any(|m| m.id == desk_id),
-            "hidden by identity"
-        );
-
+        crate::agent_chat::chat_index_save(meta).unwrap();
         for id in [&desk_id, &plain_id] {
             crate::transcript::append(
                 &format!("chat:{id}"),
                 &json!({"type":"user","message":{"content":"where is the zebra"}}),
             );
         }
+        // The sidebar, Recent and the project pages are all this list.
+        let listed = crate::agent_chat::chat_index_list();
+        assert!(listed.iter().any(|m| m.id == plain_id));
+        assert!(!listed.iter().any(|m| m.id == desk_id));
+
         let hits = search(
             &crate::workspaces::WorkspaceState::with_projects(Vec::new()),
             "zebra".into(),
@@ -1342,36 +1316,16 @@ mod tests {
         assert!(hits.iter().any(|hit| hit.id == plain_id));
         assert!(!hits.iter().any(|hit| hit.id == desk_id));
 
-        // "Resume an earlier session" and its count.
-        let session = |agent: &str, id: &str| crate::agent_history::HistorySession {
-            agent: agent.into(),
-            session_id: id.into(),
-            title: "where is the zebra".into(),
-            cwd: "/tmp".into(),
-            started_at: 1,
-            updated_at: 1,
-            model: None,
-            effort: None,
-            origin: None,
+        // And the next start removes it.
+        let record = |id: &str| {
+            crate::transcript::chats_dir()
+                .unwrap()
+                .join(format!("chat_{id}.jsonl"))
         };
-        let kept = crate::agent_history::without_front_desks(
-            vec![
-                session("claude", "desk-session"),
-                session("codex", "desk-session"),
-                session("claude", "other-session"),
-            ],
-            &crate::team::front_desk_chats(&team),
-        );
-        assert_eq!(
-            kept.iter()
-                .map(|s| format!("{}:{}", s.agent, s.session_id))
-                .collect::<Vec<_>>(),
-            vec!["codex:desk-session", "claude:other-session"],
-            "another provider's session sharing the id is not the desk's"
-        );
-
-        crate::chat_index::remove(&desk_id).unwrap();
-        crate::chat_index::remove(&plain_id).unwrap();
+        assert!(record(&desk_id).exists());
+        crate::chat_index::reconcile();
+        assert!(!record(&desk_id).exists());
+        assert!(record(&plain_id).exists());
     }
 
     #[test]

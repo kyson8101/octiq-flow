@@ -99,51 +99,20 @@ static CACHE: Mutex<Option<HashMap<PathBuf, Parsed>>> = Mutex::new(None);
 pub fn agent_history_list(limit: Option<usize>) -> Vec<HistorySession> {
     let mut all = scan_claude();
     all.extend(scan_codex());
-    let desks = crate::team::front_desk_chats(&crate::team::default_path());
-    let mut all = without_front_desks(all, &desks);
     all.sort_by_key(|s| std::cmp::Reverse(s.updated_at));
     all.truncate(limit.unwrap_or(600));
     all
 }
 
-/// Every session but those of front-desk chats, which the person never
-/// meant to come back to: what they started is the chat it routed them to.
-///
-/// A session is named by its provider AND its id: each provider picks its
-/// own ids, so a Codex session sharing a Claude front desk's id is someone
-/// else's conversation. An id recorded before the provider was is hidden
-/// only while it is the one session listed under that id; when two
-/// providers share it, nothing says which was the front desk, and showing
-/// a hidden chat beats hiding a real one.
-pub(crate) fn without_front_desks(
-    sessions: Vec<HistorySession>,
-    desks: &[crate::team::FrontDeskChat],
-) -> Vec<HistorySession> {
-    use std::collections::HashSet;
-    let hidden: HashSet<(&str, &str)> = desks
-        .iter()
-        .flat_map(|desk| &desk.sessions)
-        .map(|s| (s.provider.id(), s.session_id.as_str()))
-        .collect();
-    let unproven: HashSet<&str> = desks
-        .iter()
-        .flat_map(|desk| desk.session_ids.iter().map(String::as_str))
-        .collect();
-    let mut listed: HashMap<String, usize> = HashMap::new();
-    for s in sessions
-        .iter()
-        .filter(|s| unproven.contains(s.session_id.as_str()))
-    {
-        *listed.entry(s.session_id.clone()).or_default() += 1;
-    }
-    sessions
-        .into_iter()
-        .filter(|s| {
-            let id = s.session_id.as_str();
-            !hidden.contains(&(s.agent.as_str(), id))
-                && !(unproven.contains(id) && listed.get(id) == Some(&1))
-        })
-        .collect()
+/// Whether a user turn is the opening a build with a front desk sent its desk:
+/// the person's words, then that build's own brief. Such a session was never
+/// meant to be come back to, and the agent still has it on disk, so it is left
+/// where it is and not listed.
+fn opened_a_front_desk(parts: &[String]) -> bool {
+    parts.iter().any(|part| {
+        part.rsplit_once(crate::team::BRIEF_MARK)
+            .is_some_and(|(_, brief)| brief.starts_with("Front desk: "))
+    })
 }
 
 // ---- reading one session back --------------------------------------------
@@ -331,8 +300,8 @@ pub fn agent_history_import(
     agent: String,
     session_id: String,
 ) -> Result<Imported, String> {
-    // Only an ordinary chat's record. A worker's or a desk's is not a place a
-    // browser gets to write history into.
+    // Only an ordinary chat's record. A worker's is not a place a browser gets
+    // to write history into.
     if !key.starts_with("chat:") {
         return Err(format!("not a chat: {key:?}"));
     }
@@ -678,6 +647,7 @@ fn parse_claude(path: &Path, created: i64, modified: i64) -> Option<HistorySessi
     let mut cwd = String::new();
     let mut model = None;
     let mut effort = None;
+    let mut desk = false;
 
     // Only the two kinds of line that carry anything: what was said, and what
     // said it. `cwd` rides on both, so nothing is lost by ignoring the rest.
@@ -708,6 +678,10 @@ fn parse_claude(path: &Path, created: i64, modified: i64) -> Option<HistorySessi
                     return false;
                 }
                 let parts = text_parts(line.pointer("/message/content").unwrap_or(&Value::Null));
+                if opened_a_front_desk(&parts) {
+                    desk = true;
+                    return true;
+                }
                 offer_title(&parts, &mut title, &mut fallback);
             }
             Some("assistant") if model.is_none() => {
@@ -725,6 +699,9 @@ fn parse_claude(path: &Path, created: i64, modified: i64) -> Option<HistorySessi
         title.is_some() && model.is_some() && !cwd.is_empty()
     });
 
+    if desk {
+        return None;
+    }
     // Nothing was ever said in it. That is a session that failed to start, and
     // listing it only makes the real ones harder to find.
     let title = title.or(fallback)?;
@@ -753,6 +730,7 @@ fn parse_codex(path: &Path, created: i64, modified: i64) -> Option<HistorySessio
     let mut model = None;
     let mut effort = None;
     let mut origin = None;
+    let mut desk = false;
 
     // The header, the turn settings, and the user's own words. Everything else
     // in a rollout — the base instructions, the developer preamble, every tool
@@ -808,13 +786,22 @@ fn parse_codex(path: &Path, created: i64, modified: i64) -> Option<HistorySessio
                     && payload.get("type").and_then(Value::as_str) == Some("user_message") =>
             {
                 let text = payload.get("message").and_then(Value::as_str).unwrap_or("");
-                offer_title(&[text.to_string()], &mut title, &mut fallback);
+                let parts = [text.to_string()];
+                if opened_a_front_desk(&parts) {
+                    desk = true;
+                    return true;
+                }
+                offer_title(&parts, &mut title, &mut fallback);
             }
             "response_item"
                 if title.is_none()
                     && payload.get("role").and_then(Value::as_str) == Some("user") =>
             {
                 let parts = text_parts(payload.get("content").unwrap_or(&Value::Null));
+                if opened_a_front_desk(&parts) {
+                    desk = true;
+                    return true;
+                }
                 offer_title(&parts, &mut title, &mut fallback);
             }
             _ => {}
@@ -822,7 +809,7 @@ fn parse_codex(path: &Path, created: i64, modified: i64) -> Option<HistorySessio
         title.is_some() && model.is_some() && !session_id.is_empty()
     });
 
-    if session_id.is_empty() {
+    if desk || session_id.is_empty() {
         return None;
     }
     let title = title.or(fallback)?;
@@ -879,71 +866,51 @@ mod tests {
         );
     }
 
-    fn desk(
-        sessions: &[(crate::agent_chat::ChatAgent, &str)],
-        legacy: &[&str],
-    ) -> crate::team::FrontDeskChat {
-        crate::team::FrontDeskChat {
-            chat_key: "chat:desk".into(),
-            agent_id: "desk".into(),
-            sessions: sessions
-                .iter()
-                .map(|(provider, id)| crate::team::FrontDeskSession {
-                    provider: *provider,
-                    session_id: (*id).into(),
-                })
-                .collect(),
-            session_ids: legacy.iter().map(|id| (*id).to_string()).collect(),
-            created_at: 1,
-            opening: None,
+    /// The opening a build with a front desk sent its desk is in no list, on
+    /// either provider. The person's own words, an agent's ordinary brief
+    /// (even one for an agent still named Front desk) and a quoted marker are
+    /// all listed.
+    #[test]
+    fn a_leftover_front_desk_session_is_not_in_the_resume_list() {
+        let mark = crate::team::BRIEF_MARK;
+        let desk = format!("Fix the login bug{mark}Front desk: Desk\n\nYou are Desk.");
+        let lead = format!("Fix the login bug{mark}Lead: Front desk\n\nYou are Front desk.");
+        let quoted = format!("What does{mark}mean? Front desk: no");
+        for (opening, shown) in [
+            (desk.as_str(), false),
+            (lead.as_str(), true),
+            (quoted.as_str(), true),
+            ("Front desk: who answers it?", true),
+        ] {
+            let claude = json!({
+                "type": "user",
+                "cwd": "/repos/app",
+                "message": { "role": "user", "content": opening },
+            });
+            let path = write("desk-claude.jsonl", &format!("{claude}\n"));
+            assert_eq!(parse_claude(&path, 1, 2).is_some(), shown, "{opening}");
+
+            let header = json!({
+                "type": "session_meta",
+                "payload": { "id": "s1", "cwd": "/repos/app" },
+            });
+            let item = json!({
+                "type": "response_item",
+                "payload": {
+                    "type": "message",
+                    "role": "user",
+                    "content": [{ "type": "input_text", "text": opening }],
+                },
+            });
+            let event = json!({
+                "type": "event_msg",
+                "payload": { "type": "user_message", "message": opening },
+            });
+            for line in [item, event] {
+                let path = write("rollout-desk.jsonl", &format!("{header}\n{line}\n"));
+                assert_eq!(parse_codex(&path, 1, 2).is_some(), shown, "{opening}");
+            }
         }
-    }
-
-    fn kept(sessions: Vec<HistorySession>, desks: &[crate::team::FrontDeskChat]) -> Vec<String> {
-        without_front_desks(sessions, desks)
-            .into_iter()
-            .map(|s| format!("{}:{}", s.agent, s.session_id))
-            .collect()
-    }
-
-    /// Two providers pick their ids apart, so one id can be a Claude front
-    /// desk AND someone's ordinary Codex session. Only the front desk goes.
-    #[test]
-    fn a_front_desk_hides_its_own_provider_session_and_not_one_sharing_its_id() {
-        use crate::agent_chat::ChatAgent;
-        let both = || vec![listed("claude", "same"), listed("codex", "same")];
-        assert_eq!(
-            kept(both(), &[desk(&[(ChatAgent::Claude, "same")], &[])]),
-            vec!["codex:same"]
-        );
-        assert_eq!(
-            kept(both(), &[desk(&[(ChatAgent::Codex, "same")], &[])]),
-            vec!["claude:same"]
-        );
-        assert_eq!(kept(both(), &[]), vec!["claude:same", "codex:same"]);
-    }
-
-    /// An id recorded before sessions carried their provider still hides
-    /// its own session, and never one another provider shares it with.
-    #[test]
-    fn a_front_desk_id_without_a_provider_hides_only_a_session_it_alone_names() {
-        let old = [desk(&[], &["old"])];
-        assert_eq!(
-            kept(
-                vec![listed("claude", "old"), listed("codex", "other")],
-                &old
-            ),
-            vec!["codex:other"]
-        );
-        assert_eq!(
-            kept(vec![listed("codex", "old")], &old),
-            Vec::<String>::new()
-        );
-        assert_eq!(
-            kept(vec![listed("claude", "old"), listed("codex", "old")], &old),
-            vec!["claude:old", "codex:old"],
-            "two providers share it: nothing proves which was the desk"
-        );
     }
 
     #[test]

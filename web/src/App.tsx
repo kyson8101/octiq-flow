@@ -176,15 +176,10 @@ import { AgentsDashboard } from "./components/AgentsDashboard";
 import { pendingPlan, type LeadRecord } from "./lib/agentsDashboard";
 import { crossProjectChatKeys } from "./lib/conversationProjects";
 import {
-  agentIdentity, conversationRecipient, conversationRecipients, leadSettings, loadFrontDesk, loadHead, loadHome,
+  agentIdentity, conversationRecipient, conversationRecipients, leadSettings, loadHead, loadHome,
   loadLeads, loadTeam, onTeamChanged, recallAgentsMode, rememberAgentsMode, taskBrief,
-  type TeamAgent, type UnfinishedDeskChat,
+  type TeamAgent,
 } from "./lib/agentsMode";
-import { ContinueDesk } from "./components/ContinueDesk";
-import {
-  FRONT_DESK_GREETING, currentFrontDesk, directRecipients, frontDeskExecution, frontDeskText,
-  newChatLead,
-} from "./lib/frontDesk";
 import { autoExecution, headCoordination, type ExecutionOverrides } from "./lib/agentExecution";
 import { keepAssignees, personaFor, senderName, type Assignees } from "./lib/agentPersona";
 import type { LaunchPlan } from "./lib/taskEnvironment";
@@ -210,12 +205,8 @@ import {
 import { ChatPlanCards } from "./components/ChatPlanCards";
 import { ChatRunDecisionCards, hasChatRunDecisions } from "./components/ChatRunDecisionCards";
 import { HandoverCards, handoverTranscript } from "./components/HandoverCards";
-import {
-  chatIdOf, handoverAnchorKey, handoverLayout, handoverPlaces, handoversFor, handoverTail, isRoute,
-  type Handover, type HandoverAction,
-} from "./lib/handover";
+import { chatIdOf, handoverAnchorKey, handoverLayout, handoverPlaces, handoversFor } from "./lib/handover";
 import { useHandovers } from "./lib/handoverStore";
-import { composerLanding, forgetIdentity, landIdentity, routeAfter, routeStands, type PageNow, type RouteTravel } from "./lib/identityTravel";
 import { watchReading } from "./lib/readingWatch";
 import { makePendingActionsView, PendingActionsContext, showPendingCard, type PendingActionsView } from "./components/PendingActionBadge";
 import { pendingByRow, pendingByTask, pendingReading, type PendingAction, type SourcesRead } from "./lib/pendingActions";
@@ -278,7 +269,6 @@ import { filterVisibleChatNotices, shouldShowChatStatus } from "./lib/chatStatus
 import { workingSurface } from "./lib/liveRow";
 import { useProjectBranches } from "./lib/useProjectBranches";
 import { useCommandCatalog } from "./lib/useCommandCatalog";
-import { useContinuableDeskChats } from "./lib/useContinuableDeskChats";
 import { FocusFontSizeControl, FocusModeButton, focusFontStyle, useFocusFontSize, useFocusMode } from "./components/FocusMode";
 import {
   PullRequestsDashboard,
@@ -306,11 +296,6 @@ const NO_BRANCHES: WorkLocationBranches = {
  *  its row start to empty and press it again; short enough that the agent a
  *  delete is meant to stop is not still running a minute later. */
 const UNDO_MS = 2000;
-
-/** How long the page keeps the card of a route it confirmed while it finds
- *  the chat that route opened (`goingRoute`). Finding it is one request to
- *  the host at most; past this the card goes and the page says where it is. */
-const GOING_MS = 8000;
 
 /** The final visual beat after an undoable delete commits. Keep this aligned
  *  with `.chat-row`'s transition in styles.css: the row must stay mounted for
@@ -840,16 +825,6 @@ export default function App() {
   // registered agent (to name the lead of a conversation from any project),
   // and which chats were handed to whom.
   const [head, setHead] = useState<TeamAgent | null>(null);
-  /** The front desk every new conversation opens on (Settings, Agents), or
-   *  null for the plain picker. */
-  const [frontDeskAgent, setFrontDeskAgent] = useState<TeamAgent | null>(null);
-  /** The chats this page started with the front desk. They are never listed
-   *  (the host leaves them out of every list too), never saved to the index,
-   *  and say who they are with although no lead record names them. */
-  const frontDeskChatIds = useRef(new Set<string>());
-  const [frontDeskChats, setFrontDeskChats] = useState<ReadonlySet<string>>(() => new Set());
-  /** "Talk to someone else" is open on the new-chat page. */
-  const [rosterOpen, setRosterOpen] = useState(false);
   const [roster, setRoster] = useState<TeamAgent[]>([]);
   const [leads, setLeads] = useState<LeadRecord[]>([]);
   /** Who the new conversation on screen is with, when the person picked
@@ -1890,9 +1865,6 @@ export default function App() {
         for (const [id, s] of Object.entries(chats)) {
           if (!screenChats.current.has(id)) continue;
           if (undoable.has(id) || gone.current.has(id) || chatReads.current.has(id) || chatHistory.current.isPartial(id) || !catchUp.current.holds(keyFor(id))) continue;
-          // A front-desk chat is never listed or saved: what the person meant
-          // to start is the chat it routes them to.
-          if (frontDeskChatIds.current.has(id)) continue;
           const info = meta.current[id];
           if (!info || s.messages.length === 0) continue;
           const before = list.find((c) => c.id === id);
@@ -2137,13 +2109,10 @@ export default function App() {
     setLeadRecordsState("loading");
     Promise.all([
       loadHead(), loadTeam(null, true), loadLeads(), loadHome().catch(() => null),
-      // An older server has no front desk: the plain picker stays.
-      loadFrontDesk().catch(() => null),
     ])
-      .then(([configured, everyone, handed, home, desk]) => {
+      .then(([configured, everyone, handed, home]) => {
         if (!alive) return;
         setHead(configured);
-        setFrontDeskAgent(desk);
         setRoster(everyone);
         setLeads(handed);
         setHomeId(home);
@@ -2173,20 +2142,9 @@ export default function App() {
     () => conversationRecipients(roster, head?.id, (id) => workspaces.some((w) => w.id === id)),
     [roster, head?.id, workspaces],
   );
-  // With a front desk designated, a new conversation opens on it; the
-  // person can still pick anyone directly ("Talk to someone else").
-  const frontDesk = useMemo(() => currentFrontDesk(frontDeskAgent, roster), [frontDeskAgent, roster]);
   const lead = newTask
-    ? newChatLead({
-      recipients,
-      pickedId: recipientId,
-      desk: frontDesk,
-      projectId: project?.id,
-      fallback: () => conversationRecipient({ recipients, pickedId: null, headId: head?.id, projectId: project?.id }),
-    })
+    ? conversationRecipient({ recipients, pickedId: recipientId, headId: head?.id, projectId: project?.id })
     : null;
-  const talkingToDesk = !!frontDesk && lead?.id === frontDesk.id;
-  const pickable = useMemo(() => directRecipients(recipients, frontDesk), [recipients, frontDesk]);
   useEffect(() => {
     if (!newTask || !lead) return;
     const settings = leadSettings(lead);
@@ -2205,7 +2163,6 @@ export default function App() {
   const composerIdentity = useMemo(() => {
     if (!agentsMode || workerChat) return null;
     if (conversationId) {
-      if (frontDeskChats.has(conversationId) && frontDesk) return agentIdentity(frontDesk, frontDesk.name, choice);
       if (threadAgentId) {
         const agent = roster.find(a => a.id === threadAgentId);
         return agentIdentity(agent, agent?.name ?? leadReading.threads?.find(t => t.agentId === threadAgentId)?.name ?? "Lead", choice);
@@ -2214,16 +2171,14 @@ export default function App() {
       return agentIdentity(roster.find((agent) => agent.id === chatLead.leadId), chatLead.leadName, choice);
     }
     return lead ? agentIdentity(lead, lead.name, choice) : null;
-  }, [agentsMode, workerChat, conversationId, chatLead, roster, lead, choice, frontDeskChats, frontDesk, threadAgentId, leadReading.threads]);
+  }, [agentsMode, workerChat, conversationId, chatLead, roster, lead, choice, threadAgentId, leadReading.threads]);
   // Agents mode: where a new task runs, chosen automatically (lib/agentExecution).
   // The head coordinates from home, whichever page the conversation was
   // started from; a project lead gets a new worktree. Only what the person
   // changes under Advanced overrides it.
   const headAtHome = newTask && headCoordination({ recipientId: lead?.id, headId: head?.id });
   const executionPlan = useMemo(
-    () => newTask && talkingToDesk
-      ? frontDeskExecution(homeId)
-      : newTask
+    () => newTask
       ? autoExecution({
         toHead: headAtHome,
         project: project ?? null,
@@ -2232,7 +2187,7 @@ export default function App() {
         overrides,
       })
       : null,
-    [newTask, talkingToDesk, headAtHome, project, homeId, branches, overrides],
+    [newTask, headAtHome, project, homeId, branches, overrides],
   );
   // The registered agent a chat belongs to — its lead, or the assignee of the
   // task a worker chat runs. It is the voice of every reply in that chat.
@@ -2265,14 +2220,12 @@ export default function App() {
     [agentsMode, leads, roster, workerAssignees, leadReading.threads],
   );
   const persona = useMemo(
-    () => agentsMode && conversationId && frontDeskChats.has(conversationId) && composerIdentity
-      ? { id: composerIdentity.id, name: composerIdentity.name, avatar: composerIdentity.avatar }
-      : agentsMode && conversationId
+    () => agentsMode && conversationId
       ? personaForChat(keyFor(conversationId))
       : agentsMode && composerIdentity
         ? { id: composerIdentity.id, name: composerIdentity.name, avatar: composerIdentity.avatar }
         : null,
-    [agentsMode, conversationId, personaForChat, composerIdentity, frontDeskChats],
+    [agentsMode, conversationId, personaForChat, composerIdentity],
   );
   // Task details combine the chat's recorded launch plan, the newest worker
   // attempt and registered persona with live host verification.
@@ -2335,8 +2288,8 @@ export default function App() {
   // automatic failover (`lib/runtimeSwitch`, contract in docs/agents-mode.md).
   // The host decides: the page's `choice` and `effort` follow its word
   // (`applyHostRuntime`, called by its event and by a `switched` answer) and
-  // never the press. Not offered for a worker's chat, a front desk, a removed
-  // agent's chat or a conversation nobody has sent a message in yet.
+  // never the press. Not offered for a worker's chat, a removed agent's chat
+  // or a conversation nobody has sent a message in yet.
   // The host's word on what a registered chat runs on, read with the fact
   // that it is registered: a saved, sent chat takes it when it differs from
   // what the page drew (a pick made before the page knew the chat was
@@ -2354,7 +2307,6 @@ export default function App() {
     identity: true,
     removed: !!composerIdentity.removed,
     workerChat,
-    frontDesk: frontDeskChats.has(conversationId),
     saved: !!openRecord,
     started: chat.messages.length > 0,
   }) ? conversationId : null;
@@ -2758,7 +2710,6 @@ export default function App() {
     setUnavailableChat(null);
     setNewChatError(null);
     setRecipientId(null);
-    setRosterOpen(false);
     setPendingNotification(null);
     setProjectId(null);
     setConversationId(null);
@@ -3744,29 +3695,9 @@ export default function App() {
       // pushing a whole file into the prompt sight unseen.
       const images = attachments.filter((a) => a.isImage).map((a) => a.path);
       const id = conversationId ?? crypto.randomUUID();
-      // The front desk is told every file by path, pictures too: the paths
-      // are how it hands them on to the agent it routes the person to.
-      const deskChat = (!!taskLead && !!frontDesk && taskLead.id === frontDesk.id)
-        || (!!conversationId && frontDeskChatIds.current.has(conversationId));
-      if (deskChat) {
-        text = frontDeskText(text, attachments);
-      } else {
-        text = attachmentPrompt(text, attachments);
-      }
+      text = attachmentPrompt(text, attachments);
       const typed = text;
-      if (taskLead && deskChat) {
-        try {
-          text = await taskBrief(keyFor(id), targetProject.id, taskLead.id, text, false);
-        } catch (error) {
-          setNewChatError(
-            `Could not reach ${taskLead.name}: ${String((error as Error).message ?? error)}`,
-          );
-          return false;
-        }
-        // Hidden from every list from its first message on; no lead record.
-        frontDeskChatIds.current.add(id);
-        setFrontDeskChats(new Set(frontDeskChatIds.current));
-      } else if (taskLead) {
+      if (taskLead) {
         try {
           text = await taskBrief(keyFor(id), targetProject.id, taskLead.id, text, crossProject);
         } catch (error) {
@@ -3942,15 +3873,13 @@ export default function App() {
         });
         // A user send is meaningful activity and moves the row immediately.
         // The later streaming transcript saves preserve this timestamp until
-        // the agent finishes the turn and touches it once more. A front-desk
-        // chat has no row and no index entry at all: nothing lists it, and
-        // the host removes its transcript at the next start.
-        if (!deskChat) setConversations((current) => {
+        // the agent finishes the turn and touches it once more.
+        setConversations((current) => {
           const next = [activity, ...current.filter((conversation) => conversation.id !== id)];
           saveConversations(next);
           return next;
         });
-        if (!deskChat) saveIndexEntry({
+        saveIndexEntry({
           id: activity.id,
           projectId: activity.projectId,
           title: activity.title,
@@ -4089,7 +4018,6 @@ export default function App() {
       syncQueue,
       agentsMode,
       lead,
-      frontDesk,
       recipients,
       leadRecordsState,
       workspaces,
@@ -4634,161 +4562,17 @@ export default function App() {
   const openHandoverChat = useCallback((chatKey: string, projectId: string | null) => {
     onOpenChat.current({ conversationId: chatIdOf(chatKey), projectId });
   }, []);
-  // The route this page confirmed and is on its way to. Its card would leave
-  // the moment the record says confirmed, while the page gets to the new chat
-  // only once that chat is found (`onOpenChat`, which may ask the host): the
-  // card stays, saying the chat is opening, until this chat is left
-  // (`handoverTail`). Not for ever: a chat that cannot be opened says so on
-  // its own page, and one that takes this long is not being waited for.
-  const [goingRoute, setGoingRoute] = useState<string | null>(null);
-  // The face and the name of that card travel to the chat it opened, and to
-  // no other: the travel belongs to this one confirmation, made in the chat
-  // on screen then, and stands in one chat at a time and only while that
-  // chat is what the page shows (`lib/identityTravel.routeAfter`). Whatever
-  // else comes on screen calls it off: a chat picked by hand, one a
-  // notification or the address bar brought, the same agent's older chat, the
-  // chat it was confirmed in once the page has got to the one it opened, a
-  // page or a panel drawn in the chat's place, a chat called unavailable, or
-  // the card's hold running out. What the page shows is one fact, `page`,
-  // and the rule hangs on it: nothing that changes it is asked one by one.
-  const routeTravel = useRef<RouteTravel | null>(null);
-  const page: PageNow = { chat: conversationId, shown: chatShown, unavailable: !!unavailableChat };
-  const pageRef = useRef(page);
-  pageRef.current = page;
-  const dropTravel = useCallback((id: string | null) => {
-    const route = routeTravel.current;
-    if (!route || route.id !== id) return;
-    routeTravel.current = null;
-    forgetIdentity(route.id);
-  }, []);
-  const notGoing = useCallback((id: string) => setGoingRoute((now) => (now === id ? null : now)), []);
-  useEffect(() => {
-    if (!goingRoute) return;
-    const timer = window.setTimeout(() => {
-      setGoingRoute(null);
-      dropTravel(goingRoute);
-    }, GOING_MS);
-    return () => window.clearTimeout(timer);
-  }, [goingRoute, dropTravel]);
-  useEffect(() => {
-    setGoingRoute(null);
-  }, [conversationId, unavailableChat]);
-  // Asked again whenever any part of what the page shows changes: the travel
-  // goes on, arrives, or is called off, and that is the rule's to say.
-  useEffect(() => {
-    const route = routeTravel.current;
-    if (!route) return;
-    const next = routeAfter(route, pageRef.current);
-    if (next) routeTravel.current = next;
-    else dropTravel(route.id);
-  }, [page.chat, page.shown, page.unavailable, dropTravel]);
-  const handoverTailHere = useMemo(
-    () => handoverTail(handoversHere.outgoing, goingRoute),
-    [handoversHere, goingRoute],
-  );
-  // The person confirmed the front desk's card: the chat it opened is where
-  // they go. The front-desk chat behind them is never listed.
-  const decideAndGo = useCallback(async (id: string, action: HandoverAction) => {
-    // Said before the host answers: the record can say confirmed, over the
-    // socket, ahead of this call's own answer. Only a route is ever kept.
-    const going = action === "confirm";
-    if (going) {
-      setGoingRoute(id);
-      // One travel at a time, from the chat this was pressed in. Which chat
-      // it opened is the host's to say.
-      const before = routeTravel.current;
-      if (before && before.id !== id) dropTravel(before.id);
-      routeTravel.current = { id, from: visibleRef.current, to: null, arrived: false };
-    }
-    let record: Handover;
-    try {
-      record = await decideHandover(id, action);
-    } catch (reason) {
-      notGoing(id);
-      dropTravel(id);
-      throw reason;
-    }
-    const target = record.targetChatKey;
-    if (isRoute(record) && record.status === "confirmed" && target) {
-      // The host recorded the new chat as this agent's; known here at once,
-      // so its composer names the agent rather than a model picker.
-      if (record.to.agentId) {
-        const routedLead: LeadRecord = {
-          chatKey: target, leadId: record.to.agentId, leadName: record.to.name,
-          projectId: record.destination.projectId, crossProject: record.route?.crossProject || undefined,
-          createdAt: record.decidedAt ?? Date.now(),
-        };
-        setLeads((current) => [...current.filter((item) => item.chatKey !== target), routedLead]);
-      }
-      openHandoverChat(target, record.destination.projectId);
-      // The card goes with the chat it was asked in: its face and name go
-      // on to where the chat it opened names the agent, on that chat's
-      // composer and no other's. Only once that is drawn; a chat that never
-      // opens is not travelled to. And only while the page still shows the
-      // chat this was confirmed in: the person may have left it, or put a
-      // page over it, while the host was answering.
-      const route = routeTravel.current;
-      if (route?.id === id && routeStands(route, pageRef.current)) {
-        const opened = chatIdOf(target);
-        route.to = opened;
-        landIdentity(id, () => composerLanding(opened));
-      } else {
-        if (route?.id === id) routeTravel.current = null;
-        forgetIdentity(id);
-      }
-      loadLeads().then(setLeads, () => undefined);
-    } else {
-      notGoing(id);
-      if (routeTravel.current?.id === id) routeTravel.current = null;
-      // Not opened: nothing of a route's card travels anywhere. A handover's
-      // card stays in this chat and lands on its own line (`HandoverLine`),
-      // so its travel is not called off here.
-      if (isRoute(record)) forgetIdentity(id);
-    }
-    return record;
-  }, [decideHandover, openHandoverChat, notGoing, dropTravel]);
-  const deskOnScreen = newTask && !!frontDesk;
-  const { deskChatsToContinue, setUnfinishedDesk } = useContinuableDeskChats(deskOnScreen, frontDesk, conn, handovers);
-  const continueDeskChat = useCallback(async (desk: UnfinishedDeskChat) => {
-    if (!frontDesk) return;
-    const id = chatIdOf(desk.chatKey);
-    // Known as the front desk's before it opens, so the composer names it
-    // and the chat stays out of every list, exactly as when it was started.
-    frontDeskChatIds.current.add(id);
-    setFrontDeskChats(new Set(frontDeskChatIds.current));
-    let homeProject = homeId ?? workspaces.find((w) => w.name.trim().toLowerCase() === "general")?.id;
-    if (!homeProject) {
-      try {
-        homeProject = (await ensureGeneralWorkspace())?.id;
-      } catch {
-        homeProject = undefined;
-      }
-    }
-    if (!homeProject) return;
-    const settings = leadSettings(frontDesk);
-    showConversation({
-      id,
-      projectId: homeProject,
-      title: desk.opening ?? frontDesk.name,
-      messages: chatsRef.current[id]?.messages ?? [],
-      modelId: settings?.choice.id,
-      permission: settings?.access,
-      effort: settings?.effort,
-      createdAt: desk.createdAt,
-      updatedAt: desk.createdAt,
-    });
-    if (settings) setEffort(settings.effort);
-  }, [frontDesk, homeId, workspaces, ensureGeneralWorkspace, showConversation]);
-  const handoverProjectOf = useCallback(
-    (chatKey: string) => conversationsRef.current.find((c) => c.id === chatIdOf(chatKey))?.projectId ?? null,
-    [],
-  );
   // Only a handover still waiting on the person holds the end of the chat. A
   // settled one is history: a line under the turn that asked for it, or, when
   // that turn is not loaded or not shown yet, at the head of the transcript,
   // after the one this chat was started by. Each is drawn exactly once, and
   // neither follows new messages.
   const handoverPlace = useMemo(() => handoverPlaces(handoversHere), [handoversHere]);
+  const handoverTailHere = handoverPlace.tail;
+  const handoverProjectOf = useCallback(
+    (chatKey: string) => conversationsRef.current.find((c) => c.id === chatIdOf(chatKey))?.projectId ?? null,
+    [],
+  );
   // Walks the transcript, so only while there is something to place; the key
   // keeps the lines' identity across the streaming deltas that move nothing.
   const handoverAnchorsKey = useMemo(
@@ -4848,21 +4632,21 @@ export default function App() {
     };
   }, [conversationId, workerChat, questionsHere, setQuestions]);
   const hasRunDecisionCards = useMemo(() => !!conversationId
-    && chatKindOf({ key: keyFor(conversationId), worker: workerChat, frontDesk: frontDeskChats.has(conversationId) }) === "main"
+    && chatKindOf({ key: keyFor(conversationId), worker: workerChat }) === "main"
     && hasChatRunDecisions(orchestrationState.snapshot, keyFor(conversationId)),
-    [conversationId, workerChat, frontDeskChats, orchestrationState.snapshot]);
+    [conversationId, workerChat, orchestrationState.snapshot]);
   const answerRunInChat = useCallback((key: string, message?: string) => {
     if (message) setPendingGateDecision({ id: chatIdOf(key), text: message });
   }, []);
   const planTail = useMemo(
     () => {
-      const plans = conversationId && chatKindOf({ key: keyFor(conversationId), worker: workerChat, frontDesk: frontDeskChats.has(conversationId) }) === "main"
+      const plans = conversationId && chatKindOf({ key: keyFor(conversationId), worker: workerChat }) === "main"
         ? <ChatPlanCards key={conversationId} chatKey={keyFor(conversationId)} plans={plansHere} drafting={planDrafting} projectName={planProjectName} late={lateTail} /> : null;
-      const decisions = conversationId && chatKindOf({ key: keyFor(conversationId), worker: workerChat, frontDesk: frontDeskChats.has(conversationId) }) === "main" && hasRunDecisionCards
+      const decisions = conversationId && chatKindOf({ key: keyFor(conversationId), worker: workerChat }) === "main" && hasRunDecisionCards
         ? <ChatRunDecisionCards key={`decisions:${conversationId}`} snapshot={orchestrationState.snapshot}
             chatKey={keyFor(conversationId)} onOpenChat={answerRunInChat} /> : null;
       const handed = handoverTailHere.length
-        ? <HandoverCards outgoing={handoverTailHere} onDecide={decideAndGo} late={lateTail} />
+        ? <HandoverCards outgoing={handoverTailHere} onDecide={decideHandover} late={lateTail} />
         : null;
       const refused = !workerChat && safetySplit.folded.length
         ? <SafetyLines blocks={safetySplit.folded} reveal={safetyReveal} late={lateTail}
@@ -4870,7 +4654,7 @@ export default function App() {
         : null;
       return plans || decisions || handed || refused ? <>{refused}{handed}{plans}{decisions}</> : undefined;
     },
-    [conversationId, frontDeskChats, plansHere, planDrafting, planProjectName, orchestrationState.snapshot, hasRunDecisionCards, answerRunInChat, handoverTailHere, decideAndGo,
+    [conversationId, plansHere, planDrafting, planProjectName, orchestrationState.snapshot, hasRunDecisionCards, answerRunInChat, handoverTailHere, decideHandover,
       workerChat, safetySplit, safetyReveal, answeredSafety, continueSafety, lateTail],
   );
 
@@ -5302,10 +5086,10 @@ export default function App() {
       } catch (error) { setLeadOpenError(String((error as Error).message ?? error)); }
       return;
     }
-    const [configured, everyone, desk] = await Promise.all([
-      loadHead().catch(() => head), loadTeam(null, true).catch(() => roster), loadFrontDesk().catch(() => frontDeskAgent),
+    const [configured, everyone] = await Promise.all([
+      loadHead().catch(() => head), loadTeam(null, true).catch(() => roster),
     ]);
-    setHead(configured); setFrontDeskAgent(desk); setRoster(everyone);
+    setHead(configured); setRoster(everyone);
     if (conversationRecipients(everyone, configured?.id).length === 0) { openAgentsSettings(); return; }
     newChat();
   };
@@ -5348,9 +5132,7 @@ export default function App() {
   const act = (id: string, keep: number, node: ReactNode, more: Partial<BarAction> = {}): BarAction => ({ id, keep, node, ...more });
   const onChat = !mainPage && !showingProjects;
   const completeChatAction = completeAction({
-    kind: conversationId
-      ? chatKindOf({ key: keyFor(conversationId), worker: workerChat, frontDesk: frontDeskChats.has(conversationId) })
-      : "worker",
+    kind: conversationId ? chatKindOf({ key: keyFor(conversationId), worker: workerChat }) : "worker",
     completing: !!conversationId && completingChats.has(conversationId),
     connected: conn === "open",
   });
@@ -5379,7 +5161,7 @@ export default function App() {
       action
       chatId={conversationId}
       connected={conn === "open"}
-      context={{ ...panelContext, canLead: chatKindOf({ key: keyFor(conversationId), worker: workerChat, frontDesk: frontDeskChats.has(conversationId) }) === "main" }}
+      context={{ ...panelContext, canLead: chatKindOf({ key: keyFor(conversationId), worker: workerChat }) === "main" }}
       busy={chat.busy && !cutOff}
       // The page's one reading of a wait (`lib/chatWait`), as the composer
       // and the chat list have it, its third answer included: a chat the
@@ -5842,15 +5624,10 @@ export default function App() {
                   key={lead.id}
                   name={lead.name}
                   role={lead.role ?? ""}
-                  greeting={talkingToDesk ? FRONT_DESK_GREETING : undefined}
-                  scope={talkingToDesk
-                    ? "Your front desk"
-                    : headAtHome
+                  scope={headAtHome
                     ? "Works across every project"
                     : `Works ${lead.projectId ? `only in ${project?.name ?? "its project"}` : "in any project"}`}
-                  how={talkingToDesk
-                    ? "Say what you need. It finds the right agent and project, shows you who on a card, and opens that agent's chat with your request once you confirm."
-                    : headAtHome
+                  how={headAtHome
                     ? "Picks the project, repository and teammate for each part, and you approve the plan before anyone starts."
                     : "Does the work itself or hands parts to its team, and you approve any plan first."}
                 />
@@ -5858,50 +5635,14 @@ export default function App() {
               {(!project || newTask) && (
                 newChatError && <p className="hero-route-error" role="alert">{newChatError}</p>
               )}
-              {newTask && talkingToDesk && frontDesk && (
-                <ContinueDesk
-                  name={frontDesk.name}
-                  chats={deskChatsToContinue}
-                  now={Date.now()}
-                  onContinue={(desk) => void continueDeskChat(desk)}
-                  onCancel={async (desk) => {
-                    await bridge.invoke("front_desk_dismiss", { chatKey: desk.chatKey });
-                    setUnfinishedDesk((chats) => chats.filter((chat) => chat.chatKey !== desk.chatKey));
-                  }}
-                />
-              )}
-              {/* With a front desk, the full picker is one tap away rather than
-                  the first thing on the page; without one it is the page. */}
-              {newTask && frontDesk && (
-                talkingToDesk ? (
-                  <button
-                    className="hero-link hero-roster-toggle"
-                    type="button"
-                    aria-expanded={rosterOpen}
-                    onClick={() => setRosterOpen((open) => !open)}
-                  >
-                    Talk to someone else
-                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>
-                  </button>
-                ) : (
-                  <button
-                    className="hero-link hero-roster-toggle"
-                    type="button"
-                    onClick={() => { setRecipientId(null); setRosterOpen(false); }}
-                  >
-                    Back to {frontDesk.name}
-                  </button>
-                )
-              )}
-              {newTask && (!frontDesk || rosterOpen) && (
+              {newTask && (
                 <RecipientPicker
-                  agents={frontDesk ? pickable : recipients}
-                  selectedId={talkingToDesk ? null : lead?.id ?? null}
+                  agents={recipients}
+                  selectedId={lead?.id ?? null}
                   projectName={(id) => workspaces.find((w) => w.id === id)?.name}
                   onPick={pickRecipient}
                   onManage={openAgentsSettings}
                   showManage={false}
-                  label={frontDesk ? "Talk to someone else" : "Talk to"}
                 />
               )}
               {/* One quiet row: managing agents and picking up an earlier

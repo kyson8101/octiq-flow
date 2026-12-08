@@ -49,22 +49,20 @@ export type CompletePreview = {
 
 // ---- Who is offered the action --------------------------------------------
 
-/** What the chat on screen is. A worker's chat ends with its task, a front
- *  desk only routes, and a second voice in a room is not the chat's own
- *  agent; the host refuses all three, so none of them is offered the action. */
-export type ChatKind = "main" | "worker" | "front-desk" | "seat";
+/** What the chat on screen is. A worker's chat ends with its task, and a
+ *  second voice in a room is not the chat's own agent; the host refuses both,
+ *  so neither is offered the action. */
+export type ChatKind = "main" | "worker" | "seat";
 
 /** A process key that is not the chat's own voice. The page only ever opens a
  *  chat under `chat:<id>`, so anything after the id is someone else's seat. */
-export function chatKindOf(chat: { key: string; worker: boolean; frontDesk: boolean }): ChatKind {
+export function chatKindOf(chat: { key: string; worker: boolean }): ChatKind {
   if (chat.worker) return "worker";
-  if (chat.frontDesk) return "front-desk";
   return /^chat:[^#/:]+$/.test(chat.key) ? "main" : "seat";
 }
 
 export const NOT_OFFERED: Record<Exclude<ChatKind, "main">, string> = {
   worker: "A worker's chat ends with its task. Complete the main chat that coordinates it.",
-  "front-desk": "A front desk only routes. There is nothing in it to complete.",
   seat: "Only a chat's own agent can be completed.",
 };
 

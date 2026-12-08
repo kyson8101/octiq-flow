@@ -26,7 +26,7 @@ failover with one press (below); the registration is never touched.
   never behind a hover alone. The button's target is the whole chip (its
   `::before`, placed by the chip and so not cut with the text).
 - **Where it is not offered the chip is read-only as it was**: a worker's
-  chat (no composer), a front desk, a removed agent's chat and a
+  chat (no composer), a removed agent's chat and a
   conversation not sent yet (`runtimeSwitchable`). Its sheet then shows the
   three values whole (`Model`, `Effort`, `Access`) with the last turn's
   receipt and holds no control.
@@ -95,9 +95,7 @@ failover with one press (below); the registration is never touched.
   (`chatSettings.runsAtParts`): the model and the effort give way first,
   and the access, which says what the agent may do, is cut only once they
   are gone (`opus la… · Plan`, then `· Plan`; at 390px it read `opus · high
-  · …`). `.composer-identity-name` stays the name alone: it is what a
-  confirmed route's name lands on (`identityTravel.composerLanding`,
-  `cutShort`).
+  · …`). `.composer-identity-name` stays the name alone.
 - **The chip's tooltip names both, apart.** `Claude Opus latest · set in
   Settings, Agents` is the registration's; `This chat runs at opus latest ·
   high · Plan` is the session's. The session's values are never filled in

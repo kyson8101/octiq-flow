@@ -125,14 +125,12 @@ describe("a row of a change", () => {
 const TEAM_LABELS = ["Membership", "Other teams"];
 
 describe("what a removal does to the chart", () => {
-  // The host's own sentences (`team_tools.rs`), each longer than a short fact.
+  // The host's own sentence (`team_tools.rs`), longer than a short fact.
   const noHead = "The cross-project conversation will have no head until another is chosen.";
-  const noFrontDesk = "Incoming requests will have no front desk until another is chosen.";
 
   it("is never folded: the seat that empties is drawn whole", () => {
     expect(noHead.length).toBeGreaterThan(SHORT_FACT);
     expect(rowFold({ label: "Head", value: noHead })).toEqual({ folded: false });
-    expect(rowFold({ label: "Front desk", value: noFrontDesk })).toEqual({ folded: false });
     expect(rowFold({ label: "Direct reports", value: "Dev, Ops will report to Potato." })).toEqual({ folded: false });
     // The same sentence under any other name is a long value like any other.
     expect(rowFold({ label: "Role", value: noHead })).toEqual({ folded: true, note: "73 characters" });
@@ -165,7 +163,6 @@ describe("what a removal does to the chart", () => {
     for (const label of STRUCTURAL) expect(TEAM_LABELS.includes(label) ? team : facts, label).toContain(`"${label}"`);
     for (const label of TEAM_LABELS) expect(STRUCTURAL.has(label), label).toBe(true);
     expect(host).toContain(`const NO_HEAD: &str = "${noHead[0].toLowerCase()}${noHead.slice(1)}"`);
-    expect(host).toContain(`const NO_FRONT_DESK: &str = "${noFrontDesk[0].toLowerCase()}${noFrontDesk.slice(1)}"`);
   });
 
   describe("a team card", () => {
@@ -187,7 +184,7 @@ describe("what a removal does to the chart", () => {
     it("draws who leaves which team whole, up to the limit of a consequence", () => {
       // Two agents moving is already past a short fact (the host's own test).
       const two = "Ada leaves Web. Cy leaves Ops.";
-      const several = "Ada leaves Web. Bo leaves Ops. Cy leaves Platform. Di leaves the Front desk team.";
+      const several = "Ada leaves Web. Bo leaves Ops. Cy leaves Platform. Di leaves the Customer support team.";
       expect(several.length).toBeGreaterThan(SHORT_FACT);
       for (const value of [two, several]) expect(rowFold({ label: "Other teams", value })).toEqual({ folded: false });
     });
@@ -214,7 +211,7 @@ describe("what a removal does to the chart", () => {
         rows: [
           { label: "Added", value: "Bo, Cy" },
           { label: "Members", before: "Ada", after: "Ada, Bo, Cy" },
-          { label: "Other teams", value: "Bo leaves Ops. Cy leaves Platform. Di leaves the Front desk team.", summary: "3 agents leave their current teams" },
+          { label: "Other teams", value: "Bo leaves Ops. Cy leaves Platform. Di leaves the Customer support team.", summary: "3 agents leave their current teams" },
           { label: "Membership", value: grants },
         ],
       })!;

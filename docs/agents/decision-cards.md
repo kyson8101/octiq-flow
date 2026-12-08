@@ -9,7 +9,7 @@ short is `web/src/lib/cardFold.ts`'s to say (one line of about 60 characters,
 or a move whose two sides both are); everything longer is behind the card's
 ONE disclosure (`components/CardFold`). It applies to the permission card
 (tool calls and roster or policy changes), the access request, the handover
-and route cards, and the plan card in the lead's chat (`PlanReview` with
+cards, and the plan card in the lead's chat (`PlanReview` with
 `folds`; the run panel draws the plan out). The safety cards have their own
 folded line and are not part of this.
 
@@ -26,8 +26,8 @@ folded line and are not part of this.
   changes and its size, or the host's own `summary` for it (optional, on a
   stated value only, one line, at most 160 characters, validated in
   `askDetail.rowSummary`; an invalid one is dropped and the rows are kept; on
-  a move it is an unknown key like any other). The rows `Head` and `Front
-  desk` (`team_tools::delete_facts`) are sentences drawn whole up to 160
+  a move it is an unknown key like any other). The row `Head`
+  (`team_tools::delete_facts`) is a sentence drawn whole up to 160
   characters, and so are a team card's `Membership` (the one fixed sentence
   of what teammates may do with each other, which is what is approved) and
   `Other teams` (who leaves which team by joining this one;

@@ -333,7 +333,7 @@ try {
   const toolNames = () => requests.at(-1)?.tools ?? [];
   const calledStubs = () => (fs.existsSync(stubLog) ? fs.readFileSync(stubLog, "utf8").split("\n").filter(Boolean) : []);
 
-  // 9a. Isolated (a front desk or a worker below Full): only the host's server exists.
+  // 9a. Isolated (a worker below Full): only the host's server exists.
   asked.length = 0; requests.length = 0;
   const isolatedRun = await scene("mcp-isolated", callTask, { env: mcpEnv, isolated: true, args: ["--approve"] });
   assert(toolNames().includes("mcp__octiq__task_status"), toolNames().join());

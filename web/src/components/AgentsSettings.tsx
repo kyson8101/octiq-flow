@@ -2,13 +2,12 @@
 // agents — each a name, a role, and the provider/model/effort/access it runs
 // on, either global or belonging to one project — and the peer-help teams they
 // sit on, which group agents sideways and never change the org chart.
-import { AgentPolicyBlock, TeamsBlock, FrontDeskBlock, agentDetailsPatch, RegisteredAgentsTable, AgentDetailsDialog } from "./AgentsSettingsBlocks";
-export { RecipientPicker, CharCounter, AgentPolicyBlock, TeamsBlock, ModelFields, FrontDeskBlock, teamDraftFields, agentDetailsPatch, RegisteredAgentsTable, InlineAgentRow, AgentDetailsDialog, TeamForm } from "./AgentsSettingsBlocks";
+import { AgentPolicyBlock, TeamsBlock, agentDetailsPatch, RegisteredAgentsTable, AgentDetailsDialog } from "./AgentsSettingsBlocks";
+export { RecipientPicker, CharCounter, AgentPolicyBlock, TeamsBlock, ModelFields, teamDraftFields, agentDetailsPatch, RegisteredAgentsTable, InlineAgentRow, AgentDetailsDialog, TeamForm } from "./AgentsSettingsBlocks";
 import { ActionIcon } from "./ActionIcon";
 import { useEffect, useMemo, useRef, useState } from "react";
 import "./AgentsSettings.css";
-import { type Effort, type Provider } from "../lib/agentProviders";
-import { createFrontDesk, deleteAgentTeam, deleteTeamAgent, frontDeskDefaults, loadAgentPolicy, loadAgentTeams, loadFrontDesk, loadHead, loadHome, loadTeam, onTeamChanged, saveAgentPolicy, saveAgentTeam, saveFrontDesk, saveHead, saveHome, saveTeamAgent, type AgentTeam, type AgentTeamDraft, type TeamAgent, type TeamDraft } from "../lib/agentsMode";
+import { deleteAgentTeam, deleteTeamAgent, loadAgentPolicy, loadAgentTeams, loadHead, loadHome, loadTeam, onTeamChanged, saveAgentPolicy, saveAgentTeam, saveHead, saveHome, saveTeamAgent, type AgentTeam, type AgentTeamDraft, type TeamAgent, type TeamDraft } from "../lib/agentsMode";
 import { SchedulingSettings } from "./SchedulingSettings";
 import { rolePreview } from "./AgentRole";
 
@@ -38,8 +37,6 @@ export function AgentsSettings({ on, onToggle, projects }: {
   const [homeId, setHomeId] = useState<string | null>(null);
   const [teams, setTeams] = useState<AgentTeam[]>([]);
   const [teamDraft, setTeamDraft] = useState<AgentTeamDraft | null>(null);
-  const [deskId, setDeskId] = useState<string | null>(null);
-  const [deskBusy, setDeskBusy] = useState(false);
   // The saved policy, and what is in its box: they differ until Save.
   const [policy, setPolicy] = useState("");
   const [policyText, setPolicyText] = useState("");
@@ -52,18 +49,17 @@ export function AgentsSettings({ on, onToggle, projects }: {
 
   useEffect(() => {
     let alive = true;
-    // An older backend has no teams or front desk: those sections show none.
+    // An older backend has no teams: that section shows none.
     Promise.all([
       loadTeam(null, true), loadHead(), loadHome().catch(() => null), loadAgentTeams().catch(() => []),
-      loadFrontDesk().catch(() => null), loadAgentPolicy(),
+      loadAgentPolicy(),
     ])
-      .then(([agents, head, home, groups, desk, shared]) => {
+      .then(([agents, head, home, groups, shared]) => {
         if (!alive) return;
         setTeam(agents);
         setHeadId(head?.id ?? null);
         setHomeId(home);
         setTeams(groups);
-        setDeskId(desk?.id ?? null);
         setPolicy(shared.text);
         setPolicyText(shared.text);
       })
@@ -88,8 +84,7 @@ export function AgentsSettings({ on, onToggle, projects }: {
   }, []);
 
   // Only a global agent can be talked to from every project.
-  // The front desk only routes, so it is not offered as the lead either.
-  const globalAgents = useMemo(() => team.filter((agent) => !agent.projectId && agent.id !== deskId), [team, deskId]);
+  const globalAgents = useMemo(() => team.filter((agent) => !agent.projectId), [team]);
   const pickHead = async (id: string | null) => {
     setError("");
     try {
@@ -99,35 +94,6 @@ export function AgentsSettings({ on, onToggle, projects }: {
       setError(String((reason as Error).message ?? reason));
     }
   };
-
-  const desk = useMemo(() => team.find((agent) => agent.id === deskId) ?? null, [team, deskId]);
-  const deskAction = async (act: () => Promise<void>) => {
-    setError("");
-    setDeskBusy(true);
-    try {
-      await act();
-    } catch (reason) {
-      setError(String((reason as Error).message ?? reason));
-    } finally {
-      setDeskBusy(false);
-    }
-  };
-  const pickDesk = (id: string | null) => deskAction(async () => {
-    setDeskId((await saveFrontDesk(id))?.id ?? null);
-  });
-  const createDesk = () => deskAction(async () => {
-    const created = await createFrontDesk({ agent: "claude", ...frontDeskDefaults("claude") });
-    setTeam(await loadTeam(null, true));
-    setDeskId(created.id);
-  });
-  const changeDesk = (settings: { agent: Provider; model: string; effort?: Effort }) => deskAction(async () => {
-    if (!desk) return;
-    await saveTeamAgent({
-      id: desk.id, name: desk.name, role: desk.role, agent: settings.agent, model: settings.model,
-      effort: settings.effort, access: desk.access, projectId: null, reportsTo: null, teamId: desk.teamId ?? null,
-    });
-    setTeam(await loadTeam(null, true));
-  });
 
   const writePolicy = async (text: string) => {
     setError("");
@@ -247,7 +213,6 @@ export function AgentsSettings({ on, onToggle, projects }: {
       // longer the one you talk to.
       setTeam(await loadTeam(null, true));
       setHeadId((await loadHead())?.id ?? null);
-      setDeskId((await loadFrontDesk().catch(() => null))?.id ?? null);
       if (draft?.id === agent.id) setDraft(null);
     } catch (reason) {
       setError(String((reason as Error).message ?? reason));
@@ -300,17 +265,6 @@ export function AgentsSettings({ on, onToggle, projects }: {
           ))}
         </select>
       </div>
-
-      <FrontDeskBlock
-        desk={desk}
-        roster={team}
-        headId={headId}
-        loading={loading}
-        busy={deskBusy}
-        onPick={(id) => void pickDesk(id)}
-        onCreate={() => void createDesk()}
-        onSettings={(settings) => void changeDesk(settings)}
-      />
 
       <div className="settings-control-row team-choice-row">
         <div className="settings-control-copy">

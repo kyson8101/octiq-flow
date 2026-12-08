@@ -79,7 +79,7 @@ await new Promise(resolve => portFinder.listen(0, "127.0.0.1", resolve));
 const port = portFinder.address().port;
 await new Promise(resolve => portFinder.close(resolve));
 const token = "isolated-footprint-fixture";
-const env = { ...process.env, HOME: home, USERPROFILE: home, CODEX_HOME: path.join(home, ".codex"), CLAUDE_CONFIG_DIR: path.join(home, ".claude"), SHELL: shell, PATH: `${bin}:${process.env.PATH}`, FOOTPRINT_LOG: callsFile, OCTIQ_CHAT_KEY: "", OCTIQ_SESSION_KEY: "", OCTIQ_CHAT_CAPABILITY: "", OCTIQ_ORCHESTRATION_ATTEMPT: "", OCTIQ_FRONT_DESK: "", OCTIQ_HOOK_PORT: "", OCTIQ_ROOT: "",
+const env = { ...process.env, HOME: home, USERPROFILE: home, CODEX_HOME: path.join(home, ".codex"), CLAUDE_CONFIG_DIR: path.join(home, ".claude"), SHELL: shell, PATH: `${bin}:${process.env.PATH}`, FOOTPRINT_LOG: callsFile, OCTIQ_CHAT_KEY: "", OCTIQ_SESSION_KEY: "", OCTIQ_CHAT_CAPABILITY: "", OCTIQ_ORCHESTRATION_ATTEMPT: "", OCTIQ_HOOK_PORT: "", OCTIQ_ROOT: "",
   OCTIQ_WEB_BIND: "127.0.0.1", OCTIQ_WEB_PORT: String(port), OCTIQ_WEB_TOKEN: token, OCTIQ_CHAT_IDLE_MINS: "1", OCTIQ_CODEX_TRANSPORT: "app-server" };
 const server = spawn(binary, [], { env, stdio: ["ignore", "pipe", "pipe"] });
 let serverLog = "", ws, sequence = 0;

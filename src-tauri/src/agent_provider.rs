@@ -171,11 +171,8 @@ pub struct AgentCommand<'a> {
     /// This process owns one host orchestration attempt. Its decision and
     /// completion protocol overrides ordinary chat question behaviour.
     pub orchestration_worker: bool,
-    /// A front-desk chat (`handover::route`): it routes the person to an
-    /// agent and does nothing else, so it gets no tool but `route_chat`.
-    pub front_desk: bool,
-    /// The person's Codex MCP servers. Workers and front desks turn these
-    /// off individually; ordinary chats inherit them unchanged.
+    /// The person's Codex MCP servers. Workers turn these off individually;
+    /// ordinary chats inherit them unchanged.
     pub codex_user_mcp: &'a [CodexMcpServer],
     /// A Codex worker's browser: the person's own `playwright` definition as
     /// one inline TOML table under a host-owned name
@@ -202,7 +199,7 @@ pub struct AgentCommand<'a> {
     pub claude_worker_mcp: Option<&'a Path>,
     /// The person's personal preferences from Settings, already worded for a
     /// system prompt (`personal_preferences::prompt`). Every provider ends
-    /// its system prompt with them, front desk and workers included.
+    /// its system prompt with them, workers included.
     pub preferences: Option<&'a str>,
 }
 
@@ -311,9 +308,9 @@ pub fn codex_gate_servers(
 }
 
 /// The person's Codex MCP servers, read from `codex mcp list --json`. Codex
-/// has no `--strict-mcp-config`, so workers and front desks use this list to
-/// turn inherited servers off. An unaddressable name fails the launch closed.
-pub fn codex_front_desk_mcp_servers(json: &str) -> Result<Vec<CodexMcpServer>, String> {
+/// has no `--strict-mcp-config`, so workers use this list to turn inherited
+/// servers off. An unaddressable name fails the launch closed.
+pub fn codex_mcp_servers(json: &str) -> Result<Vec<CodexMcpServer>, String> {
     let listed: Vec<Value> = serde_json::from_str(json)
         .map_err(|e| format!("Codex's MCP server list could not be read: {e}"))?;
     let mut servers = Vec::new();
@@ -356,39 +353,6 @@ pub fn codex_front_desk_mcp_servers(json: &str) -> Result<Vec<CodexMcpServer>, S
         });
     }
     Ok(servers)
-}
-
-/// Codex features that hand the model a tool of its own: a shell, web search,
-/// apps and plugins (with their MCP servers), sub-agents, goals, images,
-/// browser and computer use. A front desk turns every one off; the person's
-/// hooks and memories go too. Probed against codex-cli 0.158.0, where what is
-/// left is `route_chat`, Codex's own question card, `view_image` and the MCP
-/// resource readers, which have no switch.
-const CODEX_FRONT_DESK_FEATURES_OFF: &[&str] = &[
-    "shell_tool",
-    "unified_exec",
-    "apps",
-    "plugins",
-    "goals",
-    "hooks",
-    "multi_agent",
-    "image_generation",
-    "browser_use",
-    "computer_use",
-    "tool_suggest",
-    "sleep_tool",
-    "memories",
-];
-
-/// Codex's equivalent of Claude's `--tools ''` and `--strict-mcp-config`.
-/// A server is turned off with a placeholder transport of its own kind,
-/// because Codex checks each `-c` override as a whole server entry.
-fn append_codex_front_desk(cmd: &mut String, servers: &[CodexMcpServer]) {
-    for feature in CODEX_FRONT_DESK_FEATURES_OFF {
-        cmd.push_str(&format!(" --disable {feature}"));
-    }
-    cmd.push_str(&format!(" -c {}", sh_quote("web_search=\"disabled\"")));
-    append_codex_inherited_mcp_off(cmd, servers);
 }
 
 /// Only the MCP selection changes for a worker: retain execution tools,
@@ -439,6 +403,8 @@ fn append_codex_worker_mcp(
     }
 }
 
+/// A server is turned off with a placeholder transport of its own kind,
+/// because Codex checks each `-c` override as a whole server entry.
 fn append_codex_inherited_mcp_off(cmd: &mut String, servers: &[CodexMcpServer]) {
     for server in servers {
         let off = if server.remote {
@@ -457,10 +423,6 @@ fn append_codex_inherited_mcp_off(cmd: &mut String, servers: &[CodexMcpServer]) 
         cmd.push_str(&format!(" -c {}", sh_quote(&off)));
     }
 }
-
-/// The whole system prompt of a front-desk chat. Its rules and roster are in
-/// its first message (`team::front_desk_brief`); this only says what it is.
-pub const FRONT_DESK_PROMPT: &str = "You are an OctiqFlow front desk. You route the person to the registered agent who should handle their request, by calling the route_chat tool, which only shows them a card to confirm. You have no other tools: you cannot read files, run commands, edit anything, use orchestration or act for another agent, and you must not try. If you need to know more, ask the person one short question.";
 
 /// A provider-specific permission request normalized for the shared responder.
 pub struct PermissionRequest<'a> {
@@ -885,13 +847,7 @@ impl AgentProvider for ClaudeProvider {
         if let Some(model) = request.model.and_then(safe_model) {
             cmd.push_str(&format!(" --model {}", sh_quote(&model)));
         }
-        if request.front_desk {
-            // A front desk's mode never comes from its access. `dontAsk` runs
-            // what the allow rules name (`route_chat`, below) and refuses the
-            // rest without a card. `plan` would ask about `route_chat` before
-            // the allow rule is read, and Full must never reach a front desk.
-            cmd.push_str(" --permission-mode dontAsk");
-        } else if let Some(access) = request.access {
+        if let Some(access) = request.access {
             // Claude refuses a live switch TO `bypassPermissions` unless the
             // process itself was launched in bypass mode. Starting Full this
             // way makes the requested level real, and a later switch up is
@@ -914,26 +870,12 @@ impl AgentProvider for ClaudeProvider {
         // that built-in tool is removed in favour of OctiqFlow's MCP tool.
         cmd.push_str(" --permission-prompt-tool stdio");
         cmd.push_str(" --disallowedTools AskUserQuestion");
-        if request.orchestration_worker && !request.front_desk && !request.lite {
+        if request.orchestration_worker && !request.lite {
             // Keep settings/hooks/skills and leave the system prompt last:
             // the Windows launch-line guard checks its final outage guidance.
             // Whatever its access: what a worker keeps of the person's
             // servers is the second config below, never their whole set.
             cmd.push_str(" --strict-mcp-config");
-        }
-        if request.front_desk {
-            // No built-in tool at all, the one MCP tool it needs, and none of
-            // the person's MCP servers, skills or settings.
-            cmd.push_str(" --tools ''");
-            if let Some(mcp) = request.mcp_config {
-                cmd.push_str(&format!(
-                    " --mcp-config {} --allowedTools mcp__octiq__route_chat --system-prompt {}",
-                    sh_quote(&mcp.to_string_lossy()),
-                    sh_quote(&with_preferences(FRONT_DESK_PROMPT, request.preferences)),
-                ));
-            }
-            cmd.push_str(" --strict-mcp-config --disable-slash-commands --setting-sources ''");
-            return cmd;
         }
         if let Some(mcp) = request.mcp_config {
             let worker_prompt = request
@@ -1108,7 +1050,7 @@ fn codex_exec_fallback() -> bool {
         .is_some_and(|value| value.eq_ignore_ascii_case("exec"))
 }
 
-fn append_codex_mcp(cmd: &mut String, mcp: Option<&Path>, front_desk: bool) {
+fn append_codex_mcp(cmd: &mut String, mcp: Option<&Path>) {
     let Some(mcp) = mcp else { return };
     // The shared writer gives us Claude's JSON config path; the stdio script
     // beside it is the part both providers need. The legacy MCP `ask_user`
@@ -1120,10 +1062,8 @@ fn append_codex_mcp(cmd: &mut String, mcp: Option<&Path>, front_desk: bool) {
         toml_string(&script.to_string_lossy()),
         toml_string("--disable-ask-user"),
     );
-    // Codex passes its MCP server only the variables named here. The front
-    // desk's marker is named for a front desk alone, so its MCP offers
-    // `route_chat` and nothing else (`octiq-ask.cjs`).
-    let mut vars = vec![
+    // Codex passes its MCP server only the variables named here.
+    let vars = [
         "OCTIQ_CHAT_KEY",
         "OCTIQ_ROOT",
         "OCTIQ_SESSION_KEY",
@@ -1131,9 +1071,6 @@ fn append_codex_mcp(cmd: &mut String, mcp: Option<&Path>, front_desk: bool) {
         "OCTIQ_CHAT_CAPABILITY",
         "OCTIQ_HOOK_PORT",
     ];
-    if front_desk {
-        vars.push("OCTIQ_FRONT_DESK");
-    }
     let env_vars = format!(
         "mcp_servers.octiq.env_vars=[{}]",
         vars.iter()
@@ -1148,13 +1085,7 @@ fn append_codex_mcp(cmd: &mut String, mcp: Option<&Path>, front_desk: bool) {
         sh_quote(&env_vars),
     ));
     // One host bookkeeping list for Claude hooks and Codex native approvals.
-    // Front desks still expose and approve only their routing tool.
-    let approved = if front_desk {
-        &["route_chat"][..]
-    } else {
-        crate::permission::HOST_BOOKKEEPING
-    };
-    for tool in approved {
+    for tool in crate::permission::HOST_BOOKKEEPING {
         cmd.push_str(&format!(
             " -c {}",
             sh_quote(&format!(
@@ -1194,25 +1125,19 @@ fn codex_exec_command(request: &AgentCommand<'_>, provider: &CodexProvider) -> S
     if let Some(effort) = effort {
         cmd.push_str(&format!(" -c model_reasoning_effort={}", sh_quote(effort)));
     }
-    let instructions = if request.front_desk {
-        codex_front_desk_instructions(model.as_deref(), effort, request.access)
-    } else {
-        codex_developer_instructions(
-            model.as_deref(),
-            effort,
-            request.access,
-            request.persistent_authorizations,
-            false,
-            request.orchestration_worker,
-        )
-    };
+    let instructions = codex_developer_instructions(
+        model.as_deref(),
+        effort,
+        request.access,
+        request.persistent_authorizations,
+        false,
+        request.orchestration_worker,
+    );
     let instructions = with_preferences(&instructions, request.preferences);
     let host_instructions = format!("developer_instructions={}", toml_string(&instructions));
     cmd.push_str(&format!(" -c {}", sh_quote(&host_instructions)));
-    append_codex_mcp(&mut cmd, request.mcp_config, request.front_desk);
-    if request.front_desk {
-        append_codex_front_desk(&mut cmd, request.codex_user_mcp);
-    } else if request.orchestration_worker {
+    append_codex_mcp(&mut cmd, request.mcp_config);
+    if request.orchestration_worker {
         append_codex_worker_mcp(
             &mut cmd,
             request.codex_user_mcp,
@@ -1221,16 +1146,8 @@ fn codex_exec_command(request: &AgentCommand<'_>, provider: &CodexProvider) -> S
             request.codex_worker_servers,
         );
     }
-    let extra_dirs: &[String] = if request.front_desk {
-        &[]
-    } else {
-        request.extra_dirs
-    };
-    let sandbox_roots = if request.front_desk {
-        &[][..]
-    } else {
-        request.sandbox_roots
-    };
+    let extra_dirs = request.extra_dirs;
+    let sandbox_roots = request.sandbox_roots;
     if resuming.is_some() || !sandbox_roots.is_empty() {
         let mut roots = extra_dirs.to_vec();
         for root in sandbox_roots {
@@ -1317,10 +1234,8 @@ impl AgentProvider for CodexProvider {
             // OctiqFlow answers app-server's native question request. Enable
             // it in Default mode so Codex never needs the legacy MCP ask tool.
             let mut cmd = String::from("codex app-server --enable default_mode_request_user_input");
-            append_codex_mcp(&mut cmd, request.mcp_config, request.front_desk);
-            if request.front_desk {
-                append_codex_front_desk(&mut cmd, request.codex_user_mcp);
-            } else if request.orchestration_worker {
+            append_codex_mcp(&mut cmd, request.mcp_config);
+            if request.orchestration_worker {
                 append_codex_worker_mcp(
                     &mut cmd,
                     request.codex_user_mcp,
@@ -1500,9 +1415,6 @@ fn pi_access_prompt(access: Access, worker: bool) -> String {
 /// paragraphs Claude reads from them (the card diagram, the media block) are
 /// here too.
 fn pi_system_prompt(request: &AgentCommand<'_>) -> String {
-    if request.front_desk {
-        return with_preferences(FRONT_DESK_PROMPT, request.preferences);
-    }
     let access = request.access.unwrap_or(Access::Read);
     let (upstream, id) = request
         .model
@@ -1548,12 +1460,8 @@ const PI_HOST_PROMPT: &str = "You are running inside OctiqFlow, which owns this 
 
 /// Pi's `--tools` allowlist for a launch. Read gets only the tools that
 /// cannot change anything; the host gate refuses the rest in any case. A
-/// front desk gets one MCP tool and a worker only OctiqFlow's own MCP
-/// tools beside the built-ins.
+/// worker gets only OctiqFlow's own MCP tools beside the built-ins.
 fn pi_tools(request: &AgentCommand<'_>, access: Access) -> String {
-    if request.front_desk {
-        return "mcp__octiq__route_chat".into();
-    }
     let mut tools = match access {
         Access::Read => String::from("read,grep,find,ls"),
         _ => String::from("read,bash,edit,write,grep,find,ls"),
@@ -1571,13 +1479,13 @@ fn pi_tools(request: &AgentCommand<'_>, access: Access) -> String {
 }
 
 /// Whether a launch keeps the person's own Pi extensions, skills and prompt
-/// templates, and their MCP servers. A front desk and a worker, whatever its
-/// access, do not (as Claude's `--strict-mcp-config` and Codex's `--disable plugins`):
-/// Pi's own MCP support is off too (`--no-mcp`), so nothing from the person's
-/// or the project's `mcp.json` connects; OctiqFlow's extension reaches the
+/// templates, and their MCP servers. A worker, whatever its access, does not
+/// (as Claude's `--strict-mcp-config` and Codex's `--disable plugins`): Pi's
+/// own MCP support is off too (`--no-mcp`), so nothing from the person's or
+/// the project's `mcp.json` connects; OctiqFlow's extension reaches the
 /// host's server itself.
 fn pi_isolated(request: &AgentCommand<'_>) -> bool {
-    request.front_desk || request.orchestration_worker
+    request.orchestration_worker
 }
 
 /// Pi's image content block for a `prompt` command.
@@ -1654,11 +1562,7 @@ impl AgentProvider for PiProvider {
     }
 
     fn build_command(&self, request: &AgentCommand<'_>) -> String {
-        let access = if request.front_desk {
-            Access::Read
-        } else {
-            request.access.unwrap_or(Access::Read)
-        };
+        let access = request.access.unwrap_or(Access::Read);
         let mut cmd = String::from("pi --mode rpc");
         if let Some(id) = request.resume.and_then(safe_session_id) {
             let reference = pi_sessions_dir()
@@ -1688,9 +1592,6 @@ impl AgentProvider for PiProvider {
             // it would read their `~/.pi/agent/mcp.json` and a trusted project's
             // `.pi/mcp.json`. OctiqFlow's extension connects the host's own server.
             cmd.push_str(" -ne --no-mcp");
-        }
-        if request.front_desk {
-            cmd.push_str(" --no-skills --no-prompt-templates --no-context-files");
         }
         if let Some(mcp) = request.mcp_config {
             cmd.push_str(&format!(
@@ -1926,24 +1827,19 @@ const ANTIGRAVITY_PLUGIN: &str = "octiqflow";
 /// folder above), so in any other Antigravity session it allows nothing.
 pub(crate) const ANTIGRAVITY_MCP_RULE: &str = "mcp(octiqflow_octiq/*)";
 
-/// Which plugin a launch gets: what its rules say differs, and a front desk's
-/// MCP server offers it `route_chat` alone (`OCTIQ_FRONT_DESK`, which the
-/// server inherits from the agent's own environment). A chat's and a
+/// Which plugin a launch gets: what its rules say differs. A chat's and a
 /// worker's rules name the access level they were launched at, so each level
 /// has a folder of its own: launches at different levels run side by side.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum AntigravityRole {
     Chat(Access),
     Worker(Access),
-    FrontDesk,
 }
 
 impl AntigravityRole {
     fn of(request: &AgentCommand<'_>) -> Self {
         let access = antigravity_access(request);
-        if request.front_desk {
-            Self::FrontDesk
-        } else if request.orchestration_worker {
+        if request.orchestration_worker {
             Self::Worker(access)
         } else {
             Self::Chat(access)
@@ -1954,19 +1850,13 @@ impl AntigravityRole {
         match self {
             Self::Chat(access) => format!("chat-{}", access.as_env()),
             Self::Worker(access) => format!("worker-{}", access.as_env()),
-            Self::FrontDesk => "front-desk".into(),
         }
     }
 }
 
-/// The level a launch really runs at: a front desk is always read-only, and
-/// an unset level is Read.
+/// The level a launch really runs at: an unset level is Read.
 fn antigravity_access(request: &AgentCommand<'_>) -> Access {
-    if request.front_desk {
-        Access::Read
-    } else {
-        request.access.unwrap_or(Access::Read)
-    }
+    request.access.unwrap_or(Access::Read)
 }
 
 /// The folder a launch adds with `--add-dir`:
@@ -2005,24 +1895,22 @@ fn antigravity_access_prompt(access: Access, worker: bool) -> String {
 /// The plugin's always-on rules file: the host prompt, then the rules every
 /// OctiqFlow chat follows (Claude's are its `--append-system-prompt`).
 fn antigravity_rules(role: AntigravityRole) -> String {
-    match role {
-        AntigravityRole::FrontDesk => FRONT_DESK_PROMPT.to_string(),
-        AntigravityRole::Chat(access) | AntigravityRole::Worker(access) => {
-            let worker = if matches!(role, AntigravityRole::Worker(_)) {
-                orchestration_worker_prompt()
-            } else {
-                String::new()
-            };
-            let access =
-                antigravity_access_prompt(access, matches!(role, AntigravityRole::Worker(_)));
-            format!(
-                "# OctiqFlow\n\n{ANTIGRAVITY_HOST_PROMPT}\n\n{access}\n\n{ASK_PROMPT}\n\n{READ_CONVERSATION_PROMPT}\n\n{HISTORY_PROMPT}\n\n{CHAT_TITLE_PROMPT}\n\n{DIAGRAM_PROMPT}\n\n{MEDIA_PROMPT}\n\n{FEEDBACK_PROMPT}\n\n{ORCHESTRATION_PROMPT}\n\n{MEMORY_VAULT_PROMPT}\n\n{DOCSPACE_PROMPT}\n\n{BANG_COMMAND_PROMPT}\n\n{worker}"
-            )
-            .trim_end()
-            .to_string()
-                + "\n"
-        }
-    }
+    let (access, is_worker) = match role {
+        AntigravityRole::Chat(access) => (access, false),
+        AntigravityRole::Worker(access) => (access, true),
+    };
+    let worker = if is_worker {
+        orchestration_worker_prompt()
+    } else {
+        String::new()
+    };
+    let access = antigravity_access_prompt(access, is_worker);
+    format!(
+        "# OctiqFlow\n\n{ANTIGRAVITY_HOST_PROMPT}\n\n{access}\n\n{ASK_PROMPT}\n\n{READ_CONVERSATION_PROMPT}\n\n{HISTORY_PROMPT}\n\n{CHAT_TITLE_PROMPT}\n\n{DIAGRAM_PROMPT}\n\n{MEDIA_PROMPT}\n\n{FEEDBACK_PROMPT}\n\n{ORCHESTRATION_PROMPT}\n\n{MEMORY_VAULT_PROMPT}\n\n{DOCSPACE_PROMPT}\n\n{BANG_COMMAND_PROMPT}\n\n{worker}"
+    )
+    .trim_end()
+    .to_string()
+        + "\n"
 }
 
 /// The plugin's three files, by path relative to its workspace folder.
@@ -2198,10 +2086,8 @@ impl AgentProvider for AntigravityProvider {
             }
         }
         cmd.push_str(antigravity_access_flag(antigravity_access(request)));
-        if !request.front_desk {
-            for dir in request.extra_dirs {
-                cmd.push_str(&format!(" --add-dir {}", sh_quote(dir)));
-            }
+        for dir in request.extra_dirs {
+            cmd.push_str(&format!(" --add-dir {}", sh_quote(dir)));
         }
         if let Some(mcp) = request.mcp_config {
             let workspace = antigravity_workspace(mcp, AntigravityRole::of(request));
@@ -2210,7 +2096,7 @@ impl AgentProvider for AntigravityProvider {
                 sh_quote(&workspace.to_string_lossy())
             ));
         }
-        if request.front_desk || request.lite {
+        if request.lite {
             cmd.push_str(" --disable-slash-commands");
         }
         cmd
@@ -2230,8 +2116,9 @@ impl AgentProvider for AntigravityProvider {
             )));
         };
         let settings = antigravity_settings(&home);
-        let backup = antigravity_workspace(mcp, AntigravityRole::FrontDesk)
-            .with_file_name(ANTIGRAVITY_SETTINGS_BACKUP);
+        let backup = mcp
+            .with_file_name(ANTIGRAVITY_DIR)
+            .join(ANTIGRAVITY_SETTINGS_BACKUP);
         Ok(crate::claude_allow::add_antigravity_allow_rule(
             &settings,
             ANTIGRAVITY_MCP_RULE,
@@ -2472,19 +2359,6 @@ pub(crate) fn codex_runtime_context(
     )
 }
 
-/// A Codex front desk's whole host prompt: what it is, and the runtime facts.
-/// None of the host prompts for tools it does not have.
-pub(crate) fn codex_front_desk_instructions(
-    model: Option<&str>,
-    effort: Option<&str>,
-    access: Option<Access>,
-) -> String {
-    let model = model.and_then(safe_model);
-    let effort = effort.and_then(|requested| CODEX.effort(requested));
-    let runtime = codex_runtime_context(model.as_deref(), effort, access);
-    format!("{FRONT_DESK_PROMPT}\n\n{runtime}")
-}
-
 pub(crate) fn codex_developer_instructions(
     model: Option<&str>,
     effort: Option<&str>,
@@ -2598,9 +2472,9 @@ pub(crate) const MEDIA_PROMPT: &str = r#"A reply can hold an octiq-media block: 
 const CHAT_TITLE_PROMPT: &str ="When the work in this chat becomes clear, use `set_chat_title` if available to give it a concise, specific title in the person's language. Update it when the focus meaningfully changes, not for each step or progress update. This tool affects only the current chat and preserves titles chosen by the person; if it reports a user-chosen title, leave it in place.";
 
 /// What a message the page draws as a command (`web/src/lib/bangCommand.ts`)
-/// asks of the agent. Every provider's chat and worker is told; a front desk
-/// is not, having no shell. It grants nothing: the command goes through the
-/// agent's shell tool and that tool's usual gate.
+/// asks of the agent. Every provider's chat and worker is told. It grants
+/// nothing: the command goes through the agent's shell tool and that tool's
+/// usual gate.
 const BANG_COMMAND_PROMPT: &str = "A user message that starts with `!` is a shell command: run it verbatim in your working folder with your shell tool and report its output; do not reinterpret it.";
 
 /// Docspace preferences are useful context, but loading all private preference

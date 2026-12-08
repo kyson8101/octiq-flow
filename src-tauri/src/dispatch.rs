@@ -296,31 +296,20 @@ fn start_chat(
 }
 
 /// Why a chat cannot be completed, for the kinds that never can: a worker's
-/// chat ends with its task, a front desk only routes, and a second voice in
-/// a chat is not the chat. By durable identity, like every hook that writes.
+/// chat ends with its task, and a second voice in a chat is not the chat. By
+/// durable identity, like every hook that writes.
 fn completion_refusal(svc: &Services, key: &str) -> Result<Option<&'static str>, String> {
-    completion_refusal_in(
-        &svc.orchestrations,
-        &svc.chats,
-        &crate::team::default_path(),
-        key,
-    )
+    completion_refusal_in(&svc.orchestrations, &svc.chats, key)
 }
 
 fn completion_refusal_in(
     orchestrations: &OrchestrationStore,
     chats: &ChatManager,
-    team: &std::path::Path,
     key: &str,
 ) -> Result<Option<&'static str>, String> {
     if orchestrations.is_worker_chat(key)? {
         return Ok(Some(
             "A worker's chat ends with its task. Complete the main chat that coordinates it.",
-        ));
-    }
-    if crate::team::is_front_desk_chat(team, key) {
-        return Ok(Some(
-            "A front desk only routes. There is nothing in it to complete.",
         ));
     }
     if !crate::agent_chat::is_own_voice(chats, key) {
@@ -337,14 +326,10 @@ fn completion_refusal_in(
 fn require_auto_plan_chat(
     orchestrations: &OrchestrationStore,
     chats: &ChatManager,
-    team: &std::path::Path,
     key: &str,
 ) -> Result<(), String> {
     if orchestrations.is_worker_chat(key)? {
         return Err("A worker chat cannot enable automatic plan approval.".into());
-    }
-    if crate::team::is_front_desk_chat(team, key) {
-        return Err("A front desk only routes and cannot enable automatic plan approval.".into());
     }
     if !crate::agent_chat::is_own_voice(chats, key) {
         return Err("A room seat cannot enable automatic plan approval for its chat.".into());
@@ -1244,11 +1229,9 @@ pub fn dispatch(svc: &Services, cmd: &str, args: Value) -> Result<Value, String>
             crate::profile::available()?;
             let coordinating = svc.orchestrations.coordinating_chats();
             let rows = if cmd == "chat_index_entry" {
-                crate::agent_chat::visible_chats(
-                    crate::chat_index::find(&arg::<String>(&args, "id")?)?
-                        .into_iter()
-                        .collect(),
-                )
+                crate::chat_index::find(&arg::<String>(&args, "id")?)?
+                    .into_iter()
+                    .collect()
             } else {
                 crate::agent_chat::chat_index_list()
             };
@@ -2125,12 +2108,7 @@ pub fn dispatch(svc: &Services, cmd: &str, args: Value) -> Result<Value, String>
             let enabled: bool = arg(&args, "enabled")?;
             let include_full: Option<bool> = arg(&args, "includeFull")?;
             let eligibility = if enabled {
-                require_auto_plan_chat(
-                    &svc.orchestrations,
-                    &svc.chats,
-                    &crate::team::default_path(),
-                    &chat,
-                )
+                require_auto_plan_chat(&svc.orchestrations, &svc.chats, &chat)
             } else {
                 Ok(())
             };
@@ -2217,16 +2195,6 @@ pub fn dispatch(svc: &Services, cmd: &str, args: Value) -> Result<Value, String>
             &arg::<String>(&args, "id")?,
             crate::handover::Decision::Abandon,
         )),
-        // Front-desk chats the person left before they routed anywhere, for
-        // the way back on the new-chat screen. No list shows them otherwise.
-        "front_desk_dismiss" => to_value(crate::team::dismiss_desk_chat(
-            &svc.handovers.team,
-            &arg::<String>(&args, "chatKey")?,
-        )),
-        "front_desk_unfinished" => to_value(crate::handover::route::unfinished_desks(
-            &svc.handovers.store,
-            &svc.handovers.team,
-        )),
         "lead_threads" => to_value(crate::lead_threads::list(
             &svc.handovers.team,
             &crate::workspaces::list_workspaces_impl(&svc.workspaces)?,
@@ -2269,25 +2237,6 @@ pub fn dispatch(svc: &Services, cmd: &str, args: Value) -> Result<Value, String>
             &crate::team::default_path(),
             arg::<Option<String>>(&args, "id")?.as_deref(),
         )),
-        // The front desk every new conversation opens on (`handover::route`).
-        // Browser-only, like the rest of the team store.
-        "team_front_desk" => to_value(crate::team::front_desk(&crate::team::default_path())),
-        "team_front_desk_set" => to_value(crate::team::set_front_desk(
-            &crate::team::default_path(),
-            arg::<Option<String>>(&args, "id")?.as_deref(),
-        )),
-        "team_front_desk_create" => {
-            let saved = crate::team::create_front_desk(
-                &crate::team::default_path(),
-                arg::<Option<crate::team::FrontDeskDraft>>(&args, "draft")?.unwrap_or_default(),
-            )?;
-            let _ = crate::team::ensure_memory(
-                &crate::memory_vault::Vault::profile(),
-                "octiq:team",
-                &saved,
-            );
-            to_value(Ok::<_, String>(saved))
-        }
         // The coordination home: the workspace the head's conversations live
         // in. Only a registered workspace may be chosen.
         "team_home" => to_value(crate::team::home(&crate::team::default_path())),

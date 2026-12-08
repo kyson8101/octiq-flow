@@ -1208,8 +1208,8 @@ fn now_ms() -> i64 {
 }
 
 /// Forget a chat. Its transcript is removed separately — this is only the
-/// entry in the list. Outside tests, only a route given up on before its
-/// chat ever started uses it (`handover::abandon`).
+/// entry in the list. Tests use it to take their chats back out.
+#[cfg(test)]
 pub fn remove(id: &str) -> Result<(), String> {
     crate::lead_threads::require_disposable(id)?;
     let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());

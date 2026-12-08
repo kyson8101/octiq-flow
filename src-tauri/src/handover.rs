@@ -311,8 +311,8 @@ pub struct OutcomeReceipt {
     pub at: i64,
 }
 
-/// What a record is: an agent handing its own task over, or the front desk
-/// opening a chat for the person (`route.rs`).
+/// What a record is: an agent handing its own task over, or a `route` made by
+/// a build that had a front desk. A route is only read (`route.rs`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Kind {
@@ -333,7 +333,7 @@ impl Kind {
 pub struct Handover {
     #[serde(default, skip_serializing_if = "Kind::is_handover")]
     pub kind: Kind,
-    /// What a route adds: the message the new chat receives and its files.
+    /// What a legacy route record carries: its message and its files.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub route: Option<route::RouteDetail>,
     pub id: String,
@@ -403,10 +403,6 @@ pub struct Handover {
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Public {
-    #[serde(skip_serializing_if = "Kind::is_handover")]
-    pub kind: Kind,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub route: Option<route::RouteDetail>,
     pub id: String,
     pub source_chat_key: String,
     pub source_title: String,
@@ -439,8 +435,6 @@ pub struct Public {
 impl Handover {
     pub fn public(&self) -> Public {
         Public {
-            kind: self.kind,
-            route: self.route.clone(),
             id: self.id.clone(),
             source_chat_key: self.source_chat_key.clone(),
             source_title: self.source_title.clone(),
@@ -493,7 +487,8 @@ impl Handover {
 struct Stored {
     #[serde(default)]
     handovers: BTreeMap<String, Handover>,
-    /// Route folders made for a card not yet saved (`route::request`).
+    /// Folders a build with a front desk made for a route card it had not
+    /// saved yet. Removed at the next start; nothing adds one now.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     staged_folders: Vec<String>,
 }
@@ -533,8 +528,11 @@ fn write(path: &Path, stored: &Stored) -> Result<(), String> {
     fs::rename(&tmp, path).map_err(|e| e.to_string())
 }
 
+/// A `route` record is never sent to a page: there is no card for one.
 fn announce(record: &Handover) {
-    crate::bus::emit("handover-changed", record.public());
+    if record.kind != Kind::Route {
+        crate::bus::emit("handover-changed", record.public());
+    }
 }
 
 /// Every handover, for the cards. Small: one per handed-over task.
@@ -543,8 +541,24 @@ pub fn list(path: &Path) -> Result<Vec<Public>, String> {
     Ok(read(path)?
         .handovers
         .values()
+        .filter(|record| record.kind != Kind::Route)
         .map(Handover::public)
         .collect())
+}
+
+/// A chat that works in a folder as it is: no worktree, no branch.
+fn folder_plan(path: &str) -> WorkspacePlan {
+    WorkspacePlan {
+        mode: "folder".into(),
+        path: path.to_owned(),
+        branch: String::new(),
+        head: String::new(),
+        uncommitted: None,
+        chosen: "new".into(),
+        git_dir: String::new(),
+        prepared_cwd: None,
+        prepared_branch: String::new(),
+    }
 }
 
 pub fn get(path: &Path, id: &str) -> Result<Handover, String> {
@@ -1034,7 +1048,7 @@ pub fn request(path: &Path, host: &dyn Host, source: Source, ask: Ask) -> Result
                     repository,
                 },
             },
-            route::folder_plan(&cwd),
+            folder_plan(&cwd),
         )
     } else {
         let resolved = resolve(
@@ -1349,11 +1363,6 @@ pub trait Host {
         &self,
         turn: &back::AnswerTurn,
     ) -> Result<crate::orchestration::peer::HelperAnswer, String>;
-    /// Where the person's uploads are kept (`agent_chat::save_attachment`):
-    /// the only files a route may carry.
-    fn attachments_dir(&self) -> Result<PathBuf, String>;
-    /// Take a chat out of the index: a route given up on leaves no row.
-    fn remove_index(&self, chat_id: &str) -> Result<(), String>;
     /// Say in a chat's own transcript that it could not be started.
     fn note_start_failed(&self, chat_key: &str, text: &str);
 }
@@ -1371,8 +1380,6 @@ pub struct Start {
     pub extra_dirs: Vec<String>,
     pub env: BTreeMap<String, String>,
     pub turn_id: String,
-    /// Pictures sent with the first message (a route's attachments).
-    pub images: Vec<String>,
 }
 
 /// What keeps the source agent from writing where the new chat works, as the
@@ -1417,6 +1424,9 @@ pub fn confirm(path: &Path, id: &str, host: &dyn Host) -> Result<Handover, Strin
             return Err("This handover was given up on. Ask the agent for a new one.".into())
         }
         Status::Pending | Status::Starting => {}
+    }
+    if record.kind == Kind::Route {
+        return Err("The front desk was removed, so this card can no longer be confirmed. Start a conversation with the agent instead.".into());
     }
     // Started before the record could say so (a failed save, a restart):
     // finish the record, never start a second time. Nothing is read from the
@@ -1519,11 +1529,8 @@ fn prepare(record: &mut Handover, host: &dyn Host) -> Result<Checked, String> {
                     .next()
                     .ok_or("The lead's project has no primary folder.")?,
             };
-            record.workspace = route::folder_plan(&cwd);
+            record.workspace = folder_plan(&cwd);
             record.target_chat_key = Some(crate::lead_threads::key(id));
-            if let Some(route) = record.route.as_mut() {
-                route.cross_project = false;
-            }
         }
     }
     let project = destination::verify(&projects, &record.destination)?.clone();
@@ -1542,21 +1549,6 @@ fn prepare(record: &mut Handover, host: &dyn Host) -> Result<Checked, String> {
                     agent.name, record.destination.project_name
                 ));
             }
-            // A route reaches only an agent who reports to the person; one
-            // moved under a manager since the card was drawn is refused.
-            if record.kind == Kind::Route && !team::reports_to_person(&agent, &team) {
-                let through = team::top_of_chain(&agent, &team).map_or(String::new(), |top| {
-                    format!(
-                        " Ask the front desk again: it can route you to {}.",
-                        top.name
-                    )
-                });
-                return Err(format!(
-                    "{} no longer reports to you, so the front desk cannot open a chat with it.{through}",
-                    agent.name
-                ));
-            }
-            // A discussion too: what a chat is for never narrows its access.
             let settings = settings_of(&agent);
             (Some(agent), settings)
         }
@@ -1569,17 +1561,6 @@ fn prepare(record: &mut Handover, host: &dyn Host) -> Result<Checked, String> {
     // every save of the record from here on carries both, and the first of
     // those is made before the chat is started (`launch`).
     record.lift_settled = true;
-    // A discussion recorded before its note changed says the chat is
-    // read-only, which it is not: its first message is written again from
-    // the record, so the agent is told what is true now.
-    if let Some(route) = record.route.as_mut().filter(|route| route.discuss) {
-        route.message = route::render(
-            &record.from.name,
-            &record.brief.objective,
-            &route.attachments,
-            true,
-        );
-    }
 
     if record.workspace.mode == "continue" {
         recheck_checkout(&record.destination, &mut record.workspace)?;
@@ -1588,13 +1569,11 @@ fn prepare(record: &mut Handover, host: &dyn Host) -> Result<Checked, String> {
         let key = record.target_chat_key.clone().unwrap_or_default();
         host.checkout_free(&record.workspace.path, &[&record.source_chat_key, &key])?;
     }
-    // A route's source is the front desk, which has no tool that writes.
     let fence = if record
         .target_chat_key
         .as_deref()
         .is_some_and(crate::lead_threads::is_key)
         || record.workspace.mode == "worktree"
-        || record.kind == Kind::Route
     {
         Fence::NotShared
     } else if source_waiting(&record.id)? {
@@ -1761,19 +1740,8 @@ fn launch(
         .iter()
         .map(|p| (p.id.clone(), p.name.clone()))
         .collect();
-    let prompt = match (&record.route, &checked.agent) {
-        // Exactly the message the card showed, then the agent's own brief.
-        (Some(route), Some(agent)) => team::route_brief(
-            &host.team_path(),
-            &key,
-            &record.destination.project_id,
-            &agent.id,
-            &route.message,
-            route.cross_project,
-            &names,
-        )?,
-        (Some(_), None) => return Err("A route needs a registered agent.".into()),
-        (None, Some(agent)) => team::handover_brief(
+    let prompt = match &checked.agent {
+        Some(agent) => team::handover_brief(
             &host.team_path(),
             &key,
             &record.destination.project_id,
@@ -1781,7 +1749,7 @@ fn launch(
             &render_message(record, &cwd, base.as_deref(), checked.fence),
             &names,
         )?,
-        (None, None) => render_message(record, &cwd, base.as_deref(), checked.fence),
+        None => render_message(record, &cwd, base.as_deref(), checked.fence),
     };
 
     let now = now_ms();
@@ -1818,22 +1786,6 @@ fn launch(
     }
     let mut extra_dirs = destination::repositories(&checked.project);
     extra_dirs.retain(|dir| dir != &record.destination.repository);
-    // A route's files are copied to a folder of their own, which the new
-    // chat may read like its checkout; nothing else of the uploads.
-    if let Some(folder) = record.route.as_ref().and_then(|r| r.folder.clone()) {
-        extra_dirs.push(folder);
-    }
-    let images = record
-        .route
-        .as_ref()
-        .map(|r| {
-            r.attachments
-                .iter()
-                .filter(|f| f.image)
-                .map(|f| f.path.clone())
-                .collect()
-        })
-        .unwrap_or_default();
     host.start(Start {
         key,
         cwd,
@@ -1845,7 +1797,6 @@ fn launch(
         extra_dirs,
         env: checked.project.env.clone(),
         turn_id: record.start_turn_id(),
-        images,
     })
 }
 
@@ -1867,15 +1818,6 @@ pub fn decline(path: &Path, id: &str) -> Result<Handover, String> {
         }
         Status::Abandoned => return Err("This handover was already given up on.".into()),
         Status::Pending => {}
-    }
-    if record.kind == Kind::Route {
-        // Cancelled leaves nothing: no record, no copied file. Pages are
-        // told once more, declined, so the card goes.
-        let mut stored = read(path)?;
-        let gone = route::forget(&mut stored, id).unwrap_or(record);
-        write(path, &stored)?;
-        announce(&gone);
-        return Ok(gone);
     }
     record.status = Status::Declined;
     record.decided_at = Some(now_ms());
@@ -1911,22 +1853,6 @@ pub fn abandon(path: &Path, id: &str, host: &dyn Host) -> Result<Handover, Strin
     }
     record.status = Status::Abandoned;
     record.abandonable = false;
-    if record.kind == Kind::Route {
-        // Nothing started, and the person gave up: no chat row, no record.
-        if let Some(key) = record
-            .target_chat_key
-            .as_ref()
-            .filter(|k| !crate::lead_threads::is_key(k))
-        {
-            host.remove_index(key.strip_prefix("chat:").unwrap_or(key))?;
-        }
-        let mut stored = read(path)?;
-        stored.handovers.remove(id);
-        route::discard(&record);
-        write(path, &stored)?;
-        announce(&record);
-        return Ok(record);
-    }
     save_record(path, &record)?;
     Ok(record)
 }
@@ -1945,33 +1871,32 @@ pub fn recover(path: &Path, host: &dyn Host) -> Result<Vec<String>, String> {
     let mut stored = read(path)?;
     let mut finished = Vec::new();
     let mut changed = Vec::new();
-    // A pending route's card lived in a front-desk chat, which is never
-    // indexed and so was removed at this start: nobody can see the card any
-    // more, so the route goes with it rather than waiting forever.
-    let unseen: Vec<String> = stored
+    // A `route` record was made by a build that had a front desk. Its card
+    // lived in a chat nobody can open, so a pending one can never be
+    // answered: it goes, with the files copied for it.
+    let unanswerable: Vec<String> = stored
         .handovers
         .values()
         .filter(|h| h.kind == Kind::Route && h.status == Status::Pending)
         .map(|h| h.id.clone())
         .collect();
-    for id in &unseen {
-        if let Some(gone) = route::forget(&mut stored, id) {
-            changed.push(gone);
-        }
+    let mut forgot = false;
+    for id in &unanswerable {
+        forgot |= route::forget(&mut stored, id);
     }
-    // A route the person confirmed is finished below, never left waiting on
-    // a card nobody sees.
-    let confirmed_routes: Vec<String> = stored
+    // A route confirmed and never started is not started now. It is settled
+    // below, where the person can see it.
+    let unstarted_routes: Vec<String> = stored
         .handovers
         .values()
         .filter(|h| h.kind == Kind::Route && h.status == Status::Starting)
-        .filter(|h| !launched(h, host))
+        .filter(|h| !may_have_started(h, host))
         .map(|h| h.id.clone())
         .collect();
     for record in stored
         .handovers
         .values_mut()
-        .filter(|h| h.status == Status::Starting && !confirmed_routes.contains(&h.id))
+        .filter(|h| h.status == Status::Starting && !unstarted_routes.contains(&h.id))
     {
         if launched(record, host) {
             // Its chat was started before this start of the server, on what
@@ -2000,42 +1925,28 @@ pub fn recover(path: &Path, host: &dyn Host) -> Result<Vec<String>, String> {
         }
     }
     let staged = route::discard_staged(&mut stored);
-    if staged || !changed.is_empty() {
+    if forgot || staged || !changed.is_empty() {
         write(path, &stored)?;
         changed.iter().for_each(announce);
     }
-    for id in confirmed_routes {
-        if let Some(done) = finish_route(path, &id, host)? {
-            finished.push(done);
-        }
+    for id in unstarted_routes {
+        settle_unstarted_route(path, &id, host)?;
     }
     Ok(finished)
 }
 
-/// Start a route the person confirmed before a restart cut it off. When it
-/// cannot be started, say so in the chat it was meant to open, with the
-/// brief, so the failure is where the person looks: never only on a card in
-/// a front-desk chat nobody can see any more. Called under `LOCK`.
-fn finish_route(path: &Path, id: &str, host: &dyn Host) -> Result<Option<String>, String> {
+/// What the chat of a route that was confirmed and never started says.
+const DESK_REMOVED: &str =
+    "the front desk was removed before this chat was started. Send the request below to start it.";
+
+/// Give up on a route the person confirmed and nothing started, left by a
+/// build that had a front desk. The failure and the request are written into
+/// the chat it was meant to open, so they are where the person looks.
+/// Called under `LOCK`.
+fn settle_unstarted_route(path: &Path, id: &str, host: &dyn Host) -> Result<(), String> {
     let Some(mut record) = read(path)?.handovers.remove(id) else {
-        return Ok(None);
+        return Ok(());
     };
-    let tried =
-        prepare(&mut record, host).and_then(|checked| launch(path, &mut record, host, &checked));
-    let error = match tried {
-        Ok(()) => {
-            finish(path, record)?;
-            return Ok(Some(id.to_owned()));
-        }
-        Err(error) => error,
-    };
-    if may_have_started(&record, host) {
-        // It may be running: leave it starting, to be finished next time.
-        record.error = Some(error);
-        record.abandonable = false;
-        save_record(path, &record)?;
-        return Ok(None);
-    }
     let key = record
         .target_chat_key
         .clone()
@@ -2072,13 +1983,12 @@ fn finish_route(path: &Path, id: &str, host: &dyn Host) -> Result<Option<String>
             launch: None,
         })?;
     }
-    host.note_start_failed(&key, &route::failure_text(&record, &error));
+    host.note_start_failed(&key, &route::failure_text(&record, DESK_REMOVED));
     record.target_chat_key = Some(key);
     record.status = Status::Abandoned;
-    record.error = Some(error);
+    record.error = Some(DESK_REMOVED.into());
     record.abandonable = false;
-    save_record(path, &record)?;
-    Ok(None)
+    save_record(path, &record)
 }
 
 /// Hold the tool open on `id` until a decision or the timeout. Answers what

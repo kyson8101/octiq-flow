@@ -1,7 +1,7 @@
 "use strict";
 // The media block paragraph, its limits and restrained use, as a chat agent
 // reads it over MCP. Rust and web tests hold the same words to the reader in
-// web/src/lib/mediaBlock.ts. Front desks get no paragraph of this kind.
+// web/src/lib/mediaBlock.ts.
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
@@ -14,7 +14,7 @@ function instructions(env = {}, flags = []) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "octiq-media-mcp-"));
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [path.join(__dirname, "octiq-ask.cjs"), ...flags], {
-      env: { ...process.env, OCTIQ_ROOT: root, OCTIQ_ORCHESTRATION_ATTEMPT: "", OCTIQ_FRONT_DESK: "", ...env },
+      env: { ...process.env, OCTIQ_ROOT: root, OCTIQ_ORCHESTRATION_ATTEMPT: "", ...env },
       stdio: ["pipe", "pipe", "pipe"],
     });
     let out = "";
@@ -45,10 +45,6 @@ test("chat agents get one media paragraph inside the 4096 limit", async () => {
     assert.match(said, /Limits: title 80 characters, text 1200, caption 120\./);
     assert.match(said, /never by default, and at most a few per reply\./);
   }
-});
-
-test("front desks get no media block paragraph", async () => {
-  assert.doesNotMatch(await instructions({ OCTIQ_FRONT_DESK: "1" }), /octiq-media/);
 });
 
 test("the single ASCII paragraph is identical to the Rust host prompt", () => {

@@ -27,7 +27,7 @@ const KEPT = 4096;
 function ask(method, env = {}, flags = []) {
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [path.join(__dirname, "octiq-ask.cjs"), ...flags], {
-      env: { ...process.env, OCTIQ_CHAT_KEY: "chat:lead", OCTIQ_SESSION_KEY: "", OCTIQ_CHAT_CAPABILITY: "", OCTIQ_ORCHESTRATION_ATTEMPT: "", OCTIQ_FRONT_DESK: "", ...env },
+      env: { ...process.env, OCTIQ_CHAT_KEY: "chat:lead", OCTIQ_SESSION_KEY: "", OCTIQ_CHAT_CAPABILITY: "", OCTIQ_ORCHESTRATION_ATTEMPT: "", ...env },
       stdio: ["pipe", "pipe", "pipe"],
     });
     const timer = setTimeout(() => { child.kill(); reject(new Error("MCP timed out")); }, 5000);
@@ -52,7 +52,6 @@ const KINDS = [
   ["a worker", { OCTIQ_ORCHESTRATION_ATTEMPT: "attempt_1" }, []],
   ["a claiming worker without an attempt", { OCTIQ_CHAT_KEY: "chat:orch-batch", OCTIQ_ORCHESTRATION_ATTEMPT: "" }, []],
   ["a worker without ask_user", { OCTIQ_ORCHESTRATION_ATTEMPT: "attempt_1" }, ["--disable-ask-user"]],
-  ["a front desk", { OCTIQ_FRONT_DESK: "1" }, []],
 ];
 
 test("assigned task tools expose effort independently of registered identity", async () => {
@@ -142,7 +141,7 @@ test("batch cleanup is a coordinator proposal, never a socket answer tool", asyn
   for (const [kind, env, flags] of KINDS) {
     const { tools } = await ask("tools/list", env, flags);
     const offered = tools.find(tool => tool.name === name);
-    assert.equal(Boolean(offered), !kind.includes("worker") && !kind.includes("front desk"), kind);
+    assert.equal(Boolean(offered), !kind.includes("worker"), kind);
     assert.ok(!tools.some(tool => tool.name === name + "_answer"));
     if (offered) {
       assert.deepEqual(Object.keys(offered.inputSchema.properties), ["runId", "runIds"]);

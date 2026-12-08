@@ -37,8 +37,7 @@
 /* The tip of a place is set against its sentence, so it is never wider than
    the card's own column, on a phone least of all. */
 .handover-fact { position: relative; margin: 0; color: var(--fg-1); font-size: 13px; line-height: 19px; overflow-wrap: anywhere; }
-.handover-fact code,
-.handover-files code { font-family: var(--mono); font-size: 12px; color: var(--fg-1); }
+.handover-fact code { font-family: var(--mono); font-size: 12px; color: var(--fg-1); }
 /* The chat's settings: one line of small print, not three pills. */
 .handover-settings { margin: 2px 0 0; color: var(--fg-3); font-size: 12px; line-height: 17px; overflow-wrap: anywhere; }
 .handover-sr { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
@@ -64,16 +63,6 @@
    pointer still over the word and the focus still on it, and a pseudo-class
    is true for as long as either stays. */
 .handover-place.has-tip[data-open] .handover-tip { opacity: 1; visibility: visible; }
-
-.handover-files { margin: 12px 0 0; color: var(--fg-1); font-size: 13px; line-height: 19px; overflow-wrap: anywhere; }
-/* The one place amber is allowed on this card: a file that was not passed on
-   is a problem, not a question. */
-.handover-unpassed { display: grid; gap: 2px; margin: 8px 0 0; padding: 0; list-style: none; }
-.handover-unpassed li {
-  display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 6px; align-items: start;
-  color: var(--warn); font-size: 12.5px; line-height: 18px; overflow-wrap: anywhere;
-}
-.handover-unpassed svg { width: 14px; height: 14px; margin-top: 2px; }
 
 /* The envelope: the card's one disclosure (`CardFold`'s line and control,
    dressed for this card). It names what is folded and how much, never a
@@ -322,34 +311,3 @@
 /* Who has it now, on the line a confirmed handover leaves: the face the
    card showed, at the size of the line. */
 .handover-line-face { margin: 0 -1px; }
-
-/* The front desk's proposal. What is its own: a short brief that stays on
-   the card as a fact, and, inside the envelope, the brief as prose, the
-   first message to the letter and the folder the chat opens in. */
-.route-brief { margin-top: 12px; min-width: 0; }
-.route-brief h4 { margin: 0 0 3px; color: var(--fg-2); font-size: 11.5px; font-weight: 600; }
-.route-brief-from { color: var(--fg-3); font-weight: 400; }
-/* Prose at a reading measure, with no box round it. */
-.route-brief-text {
-  margin: 0; max-width: 70ch;
-  color: var(--fg-0); font-size: 13px; line-height: 1.5;
-  white-space: pre-wrap; overflow-wrap: anywhere;
-}
-.route-brief-text code {
-  padding: 1px 4px; border-radius: 5px;
-  background: color-mix(in srgb, var(--fg-1) 9%, transparent);
-  color: var(--fg-1); font-family: var(--mono); font-size: 12px;
-  -webkit-box-decoration-break: clone; box-decoration-break: clone;
-}
-.route-message h4 { margin: 0 0 3px; color: var(--fg-2); font-size: 11.5px; font-weight: 600; }
-/* Quieter than the brief: the message to the letter. Opened, the detail is
-   the one scroll, and the message is whole inside it. */
-.card-fold-in > .route-message:not(:first-child),
-.card-fold-in > .route-opens:not(:first-child) { margin-top: 12px; }
-.route-message-text {
-  margin: 0; overflow: visible;
-  padding: 8px 10px; border: 1px solid var(--border); border-radius: var(--r-sm);
-  background: var(--bg-sunken, var(--bg-0));
-  color: var(--fg-2); font-family: var(--mono); font-size: 11.5px; line-height: 1.5;
-  white-space: pre-wrap; overflow-wrap: anywhere;
-}

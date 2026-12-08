@@ -46,7 +46,7 @@ try {
         case 'chat_index_list': return empty ? [] : chats.map(c=>({...c,messages:undefined}));
         case 'chat_page': return {events:[],context:[],before:null};
         case 'orchestration_summary': case 'orchestration_snapshot': return {runs:[],tasks:[],attempts:[],gates:[],messages:[]};
-        case 'team_head': case 'team_front_desk': return null;
+        case 'team_head': return null;
         case 'team_home': return 'octiq';
         case 'memory_usage': return {totalMb:0,procs:0,rows:[]};
         case 'chat_queue_state': return {live:false,queuedTurnIds:[]};

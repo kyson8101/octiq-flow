@@ -261,19 +261,6 @@ struct Stored {
     /// falls back to the project named General.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     home: Option<String>,
-    /// The agent every new conversation opens on, which only routes the
-    /// person to the right agent (`front_desk_brief`). Configured, never
-    /// inferred; `None` keeps the plain "Talk to" picker.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    front_desk: Option<String>,
-    /// The conversations started as front-desk chats. Kept apart from
-    /// `leads`, and the only thing that hides a chat: an agent designated
-    /// later keeps its earlier ordinary chats, and one undesignated keeps its
-    /// front-desk chats hidden.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    front_desk_chats: Vec<FrontDeskChat>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    dismissed_desk_chats: Vec<String>,
     /// The person's shared rules for every registered agent, put ahead of
     /// each one's own instructions in every brief (`standing_brief`). Empty:
     /// none. Absent in files written before it existed.
@@ -296,70 +283,6 @@ pub struct AgentPolicy {
     pub text: String,
     pub updated_at: i64,
 }
-
-/// A conversation started with the front desk. Hidden from every chat list,
-/// search and the resume list: what the person meant to start is the chat
-/// the front desk routes them to.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct FrontDeskChat {
-    pub chat_key: String,
-    pub agent_id: String,
-    /// The provider's own ids for this conversation, as its processes named
-    /// them, so its session stays out of "Resume an earlier session". Each
-    /// with its provider: two providers' ids are not one namespace.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub sessions: Vec<FrontDeskSession>,
-    /// Ids recorded before the provider was, whose provider could not be
-    /// worked out since (`upgrade_front_desk_sessions`). Hidden only where
-    /// no other session shares the id (`agent_history::without_front_desks`).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub session_ids: Vec<String>,
-    pub created_at: i64,
-    /// The start of what the person first said, so the new-chat screen can
-    /// name a conversation they left before it routed them
-    /// (`handover::route::unfinished`). Absent on chats recorded before it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub opening: Option<String>,
-}
-
-/// How much of the person's first message a front-desk chat keeps.
-const FRONT_DESK_OPENING_MAX: usize = 160;
-
-/// The person's first words, on one line and cut on a character boundary.
-fn front_desk_opening(task: &str) -> Option<String> {
-    let line = task.split_whitespace().collect::<Vec<_>>().join(" ");
-    if line.is_empty() {
-        return None;
-    }
-    if line.chars().count() <= FRONT_DESK_OPENING_MAX {
-        return Some(line);
-    }
-    let cut: String = line.chars().take(FRONT_DESK_OPENING_MAX - 1).collect();
-    Some(format!("{}…", cut.trim_end()))
-}
-
-/// One provider session a front-desk chat ran as.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct FrontDeskSession {
-    pub provider: ChatAgent,
-    pub session_id: String,
-}
-
-/// How many front-desk chats are remembered. Their transcripts are not
-/// indexed, so the next start removes them; this only has to outlive that.
-const FRONT_DESK_CHATS_KEPT: usize = 500;
-
-/// The role a front desk is created with, in the person's words for it. The
-/// rules it works by are the host's (`front_desk_brief`), not this text.
-pub const FRONT_DESK_ROLE: &str = "Listens to what the person wants, works out which registered agent should handle it and in which project, and opens a new chat with that agent carrying a short brief of the request. Only routes: it does no work itself.";
-
-/// The model and effort a front desk is created with when nothing else is
-/// chosen: the smallest Claude model at its lowest effort. Routing reads a
-/// roster and writes a paragraph; it needs speed, not depth.
-pub const FRONT_DESK_MODEL: &str = "haiku";
-pub const FRONT_DESK_EFFORT: &str = "low";
 
 /// Serializes read-modify-write of the file; the store is small enough to be
 /// read whole on every call.
@@ -637,24 +560,6 @@ fn apply(
                 "{name} is the lead you talk to across projects, so it stays global. Choose another lead first."
             ));
         }
-        if stored.front_desk.as_deref() == Some(me.as_str()) {
-            return Err(format!(
-                "{name} is your front desk, which routes from every project, so it stays global. Choose another front desk first."
-            ));
-        }
-    }
-    // The front desk only routes: nobody reports to it.
-    if let (Some(manager), Some(desk)) = (&reports_to, stored.front_desk.as_deref()) {
-        if manager == desk {
-            let desk_name = stored
-                .agents
-                .iter()
-                .find(|a| a.id == desk)
-                .map_or("The front desk", |a| a.name.as_str());
-            return Err(format!(
-                "{desk_name} is your front desk. It only routes conversations, so no agent can report to it."
-            ));
-        }
     }
     if let Some(me) = &id {
         // Moving an agent into one project must not strand a report that is
@@ -753,32 +658,22 @@ pub fn delete(path: &Path, id: &str) -> Result<(), String> {
 }
 
 /// A conversation an agent speaks in as itself: one it leads (the head's
-/// cross-project conversation is one of them) or its front-desk chat. What a
-/// removal's guard looks at for a turn in flight or a run it coordinates.
+/// cross-project conversation is one of them). What a removal's guard looks
+/// at for a turn in flight or a run it coordinates.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OwnChat {
     pub chat_key: String,
-    pub front_desk: bool,
 }
 
 fn own_chats_of(stored: &Stored, id: &str) -> Vec<OwnChat> {
-    let leads = stored
+    stored
         .leads
         .iter()
         .filter(|record| record.lead_id == id)
         .map(|record| OwnChat {
             chat_key: record.chat_key.clone(),
-            front_desk: false,
-        });
-    let desks = stored
-        .front_desk_chats
-        .iter()
-        .filter(|chat| chat.agent_id == id)
-        .map(|chat| OwnChat {
-            chat_key: chat.chat_key.clone(),
-            front_desk: true,
-        });
-    leads.chain(desks).collect()
+        })
+        .collect()
 }
 
 /// The conversations the agent `id` speaks in as itself, for the check a
@@ -847,8 +742,8 @@ pub fn delete_idle(path: &Path, id: &str, idle: Idle) -> Result<(), String> {
 
 /// Everything a removal card states about the chart: the version of the agent
 /// it names, who that agent reports to, who reports to it, and whether it
-/// holds the head or the front-desk seat. `removal` is the one place it is
-/// worked out, for the card and again for the check when the person answers.
+/// holds the head seat. `removal` is the one place it is worked out, for
+/// the card and again for the check when the person answers.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Removal {
     pub updated_at: i64,
@@ -857,7 +752,6 @@ pub struct Removal {
     /// is not part of what was shown.
     pub reports: Vec<String>,
     pub head: bool,
-    pub front_desk: bool,
 }
 
 impl Removal {
@@ -880,25 +774,13 @@ impl Removal {
                 ": it is no longer the head"
             });
         }
-        if self.front_desk != now.front_desk {
-            return Some(if now.front_desk {
-                ": it is now the front desk"
-            } else {
-                ": it is no longer the front desk"
-            });
-        }
         None
     }
 }
 
-/// What removing `id` would do among `agents`, with `head` and `front_desk`
-/// the ids `head` and `front_desk` answer with. `None`: no such agent.
-pub fn removal(
-    agents: &[TeamAgent],
-    head: Option<&str>,
-    front_desk: Option<&str>,
-    id: &str,
-) -> Option<Removal> {
+/// What removing `id` would do among `agents`, with `head` the id `head`
+/// answers with. `None`: no such agent.
+pub fn removal(agents: &[TeamAgent], head: Option<&str>, id: &str) -> Option<Removal> {
     let gone = agents.iter().find(|a| a.id == id)?;
     let mut reports: Vec<String> = agents
         .iter()
@@ -911,7 +793,6 @@ pub fn removal(
         reports_to: gone.reports_to.clone(),
         reports,
         head: head == Some(id),
-        front_desk: front_desk == Some(id),
     })
 }
 
@@ -948,9 +829,8 @@ fn delete_checked(
         .ok_or("That agent no longer exists.")?;
     if let Some(shown) = shown {
         let head = head_of(&stored).map(|a| a.id);
-        let desk = desk_of(&stored).map(|a| a.id);
-        let changed = removal(&stored.agents, head.as_deref(), desk.as_deref(), id)
-            .and_then(|now| shown.changed(&now));
+        let changed =
+            removal(&stored.agents, head.as_deref(), id).and_then(|now| shown.changed(&now));
         if let Some(what) = changed {
             return Err(format!(
                 "{} was changed while this waited for approval, so nothing was removed{what}. Read it again and propose the removal again.",
@@ -965,9 +845,6 @@ fn delete_checked(
         stored.agents.retain(|a| a.id != id);
         if stored.head.as_deref() == Some(id) {
             stored.head = None;
-        }
-        if stored.front_desk.as_deref() == Some(id) {
-            stored.front_desk = None;
         }
         // A report that moves is a changed agent: a card made against it
         // before the move (`save_unchanged`, `delete_unchanged`) no longer
@@ -1585,254 +1462,12 @@ pub fn set_head(path: &Path, id: Option<&str>) -> Result<Option<TeamAgent>, Stri
                     agent.name
                 ));
             }
-            if stored.front_desk.as_deref() == Some(agent.id.as_str()) {
-                return Err(format!(
-                    "{} is your front desk, which only routes. Choose another lead, or another front desk first.",
-                    agent.name
-                ));
-            }
             Some(agent)
         }
     };
     stored.head = chosen.as_ref().map(|a| a.id.clone());
     write(path, &stored)?;
     Ok(chosen)
-}
-
-/// The designated front desk, when one is designated and still registered
-/// as a global agent.
-pub fn front_desk(path: &Path) -> Result<Option<TeamAgent>, String> {
-    let _guard = LOCK.lock().map_err(|e| e.to_string())?;
-    Ok(desk_of(&read(path)?))
-}
-
-fn desk_of(stored: &Stored) -> Option<TeamAgent> {
-    stored.front_desk.as_deref().and_then(|id| {
-        stored
-            .agents
-            .iter()
-            .find(|a| a.id == id && a.project_id.is_none())
-            .cloned()
-    })
-}
-
-/// Why `agent` cannot be the front desk, if it cannot. A front-desk chat is
-/// hidden and stripped of every tool but routing, so the head and anyone who
-/// manages agents would lose the conversations they lead. It routes from
-/// every project, so it is global.
-fn front_desk_refusal(stored: &Stored, agent: &TeamAgent) -> Option<String> {
-    if agent.project_id.is_some() {
-        return Some(format!(
-            "{} belongs to one project. The front desk routes from every project, so pick a global agent.",
-            agent.name
-        ));
-    }
-    if stored.head.as_deref() == Some(agent.id.as_str()) {
-        return Some(format!(
-            "{} is the lead you talk to across projects. A front desk only routes and its chats are hidden, so pick or create a separate agent.",
-            agent.name
-        ));
-    }
-    if stored
-        .agents
-        .iter()
-        .any(|a| a.reports_to.as_deref() == Some(agent.id.as_str()))
-    {
-        return Some(format!(
-            "{} manages other agents. A front desk only routes and its chats are hidden, so pick or create a separate agent.",
-            agent.name
-        ));
-    }
-    None
-}
-
-/// Designate (or clear, with `None`) the front desk. Changes no chat: the
-/// agent's earlier conversations stay as they were, and only conversations
-/// started with it from now on are front-desk chats.
-pub fn set_front_desk(path: &Path, id: Option<&str>) -> Result<Option<TeamAgent>, String> {
-    let _guard = LOCK.lock().map_err(|e| e.to_string())?;
-    let mut stored = read(path)?;
-    let chosen = match id.map(str::trim).filter(|id| !id.is_empty()) {
-        None => None,
-        Some(id) => {
-            let agent = stored
-                .agents
-                .iter()
-                .find(|a| a.id == id)
-                .cloned()
-                .ok_or("That agent no longer exists.")?;
-            if let Some(why) = front_desk_refusal(&stored, &agent) {
-                return Err(why);
-            }
-            Some(agent)
-        }
-    };
-    stored.front_desk = chosen.as_ref().map(|a| a.id.clone());
-    write(path, &stored)?;
-    Ok(chosen)
-}
-
-/// What the browser sends to create a front desk in one step. Everything is
-/// optional: the defaults are the router role and the smallest Claude model
-/// at its lowest effort.
-#[derive(Clone, Debug, Default, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct FrontDeskDraft {
-    #[serde(default)]
-    pub name: Option<String>,
-    #[serde(default)]
-    pub agent: Option<ChatAgent>,
-    #[serde(default)]
-    pub model: Option<String>,
-    #[serde(default)]
-    pub effort: Option<String>,
-}
-
-/// Register a new global agent with the router role and designate it.
-pub fn create_front_desk(path: &Path, draft: FrontDeskDraft) -> Result<TeamAgent, String> {
-    let agent = draft.agent.unwrap_or(ChatAgent::Claude);
-    let model = draft
-        .model
-        .map(|m| m.trim().to_owned())
-        .filter(|m| !m.is_empty())
-        .or_else(|| (agent == ChatAgent::Claude).then(|| FRONT_DESK_MODEL.to_owned()))
-        .ok_or("Choose the model the front desk runs on.")?;
-    let saved = save(
-        path,
-        TeamDraft {
-            id: None,
-            name: draft
-                .name
-                .map(|n| n.trim().to_owned())
-                .filter(|n| !n.is_empty())
-                .unwrap_or_else(|| "Front desk".into()),
-            role: FRONT_DESK_ROLE.into(),
-            agent,
-            model,
-            effort: Some(
-                draft
-                    .effort
-                    .filter(|e| !e.trim().is_empty())
-                    .unwrap_or_else(|| FRONT_DESK_EFFORT.into()),
-            ),
-            // It reads a roster and writes a brief; nothing it does needs
-            // more, and a Codex front desk is then sandboxed read-only.
-            access: Some(Access::Read),
-            project_id: None,
-            reports_to: None,
-            avatar: None,
-            team_id: None,
-            persistent_prompt: None,
-            desktop_tools: None,
-            worker_servers: None,
-        },
-    )?;
-    set_front_desk(path, Some(&saved.id))?;
-    Ok(saved)
-}
-
-/// Whether `chat_key` was started as a front-desk chat.
-pub fn is_front_desk_chat(path: &Path, chat_key: &str) -> bool {
-    front_desk_chat(path, chat_key).is_some()
-}
-
-pub fn front_desk_chat(path: &Path, chat_key: &str) -> Option<FrontDeskChat> {
-    let _guard = LOCK.lock().ok()?;
-    read(path)
-        .ok()?
-        .front_desk_chats
-        .into_iter()
-        .find(|c| c.chat_key == chat_key)
-}
-
-/// Hide a continuation offer while retaining its transcript and session identity.
-pub fn dismiss_desk_chat(path: &Path, chat_key: &str) -> Result<(), String> {
-    let _guard = LOCK.lock().map_err(|e| e.to_string())?;
-    let mut stored = read(path)?;
-    if !stored
-        .front_desk_chats
-        .iter()
-        .any(|chat| chat.chat_key == chat_key)
-    {
-        return Err("That front-desk conversation no longer exists.".into());
-    }
-    if !stored
-        .dismissed_desk_chats
-        .iter()
-        .any(|key| key == chat_key)
-    {
-        stored.dismissed_desk_chats.push(chat_key.to_owned());
-        write(path, &stored)?;
-    }
-    Ok(())
-}
-
-pub fn continuable_front_desk_chats(path: &Path) -> Result<Vec<FrontDeskChat>, String> {
-    let _guard = LOCK.lock().map_err(|e| e.to_string())?;
-    let stored = read(path)?;
-    Ok(stored
-        .front_desk_chats
-        .into_iter()
-        .filter(|chat| !stored.dismissed_desk_chats.contains(&chat.chat_key))
-        .collect())
-}
-
-/// Every front-desk chat, for the listings that leave them out.
-pub fn front_desk_chats(path: &Path) -> Vec<FrontDeskChat> {
-    let Ok(_guard) = LOCK.lock() else {
-        return Vec::new();
-    };
-    read(path).map(|s| s.front_desk_chats).unwrap_or_default()
-}
-
-/// Remember the provider's id for a front-desk chat's conversation, with
-/// the provider that named it. Nothing for any other chat.
-pub fn note_front_desk_session(path: &Path, chat_key: &str, provider: ChatAgent, session_id: &str) {
-    let Ok(_guard) = LOCK.lock() else {
-        return;
-    };
-    let Ok(mut stored) = read(path) else {
-        return;
-    };
-    let Some(chat) = stored
-        .front_desk_chats
-        .iter_mut()
-        .find(|c| c.chat_key == chat_key)
-    else {
-        return;
-    };
-    let session = FrontDeskSession {
-        provider,
-        session_id: session_id.to_owned(),
-    };
-    if chat.sessions.contains(&session) {
-        return;
-    }
-    chat.sessions.push(session);
-    let _ = write(path, &stored);
-}
-
-fn record_front_desk_chat(stored: &mut Stored, chat_key: &str, agent_id: &str, task: &str) {
-    if stored
-        .front_desk_chats
-        .iter()
-        .any(|c| c.chat_key == chat_key)
-    {
-        return;
-    }
-    stored.front_desk_chats.push(FrontDeskChat {
-        chat_key: chat_key.to_owned(),
-        agent_id: agent_id.to_owned(),
-        sessions: Vec::new(),
-        session_ids: Vec::new(),
-        created_at: now_ms(),
-        opening: front_desk_opening(task),
-    });
-    let over = stored
-        .front_desk_chats
-        .len()
-        .saturating_sub(FRONT_DESK_CHATS_KEPT);
-    stored.front_desk_chats.drain(..over);
 }
 
 /// The configured coordination home: a workspace id, or `None` when the
@@ -1860,8 +1495,7 @@ pub fn leads(path: &Path) -> Result<Vec<LeadRecord>, String> {
     Ok(read(path)?.leads)
 }
 
-/// The lead record for a chat, when that chat is an agents-mode task.
-/// The preset a main/front-desk chat belongs to, read without changing it.
+/// The preset a chat's lead was registered as, read without changing it.
 pub(crate) fn defaults_for_chat(path: &Path, chat_key: &str) -> Result<Option<TeamAgent>, String> {
     let _guard = LOCK.lock().map_err(|e| e.to_string())?;
     let stored = read(path)?;
@@ -1869,19 +1503,13 @@ pub(crate) fn defaults_for_chat(path: &Path, chat_key: &str) -> Result<Option<Te
         .leads
         .iter()
         .find(|lead| lead.chat_key == chat_key)
-        .map(|lead| lead.lead_id.as_str())
-        .or_else(|| {
-            stored
-                .front_desk_chats
-                .iter()
-                .find(|chat| chat.chat_key == chat_key)
-                .map(|chat| chat.agent_id.as_str())
-        });
+        .map(|lead| lead.lead_id.as_str());
     Ok(id
         .and_then(|id| stored.agents.iter().find(|agent| agent.id == id))
         .cloned())
 }
 
+/// The lead record for a chat, when that chat is an agents-mode task.
 pub fn lead_for_chat(path: &Path, chat_key: &str) -> Result<Option<LeadRecord>, String> {
     Ok(leads(path)?
         .into_iter()
@@ -1978,30 +1606,6 @@ pub fn reports_to_person(agent: &TeamAgent, team: &[TeamAgent]) -> bool {
         .reports_to
         .as_deref()
         .is_none_or(|manager| !team.iter().any(|a| a.id == manager))
-}
-
-/// The agent at the top of `agent`'s chain, who reports to the person: the
-/// one the person reaches `agent` through. `None` when `agent` is at the top
-/// itself, or the chain loops (`save` refuses a loop; a hand-edited file may
-/// not).
-pub fn top_of_chain<'a>(agent: &TeamAgent, team: &'a [TeamAgent]) -> Option<&'a TeamAgent> {
-    let mut at = agent;
-    let mut top = None;
-    for _ in 0..team.len() {
-        let Some(manager) = at
-            .reports_to
-            .as_deref()
-            .and_then(|m| team.iter().find(|a| a.id == m))
-        else {
-            return top;
-        };
-        if manager.id == agent.id {
-            return None;
-        }
-        top = Some(manager);
-        at = manager;
-    }
-    None
 }
 
 /// Whether `agent` may send work into `project_id`: a global agent anywhere, a
@@ -2735,9 +2339,6 @@ pub fn brief(
     cross_project: bool,
     projects: &[(String, String)],
 ) -> Result<String, String> {
-    if let Some(text) = front_desk_brief(path, chat_key, lead_id, task, projects)? {
-        return Ok(text);
-    }
     lead_brief(
         path,
         chat_key,
@@ -2749,10 +2350,6 @@ pub fn brief(
         true,
     )
 }
-
-/// The longest role a front-desk roster line carries. Roles run to a
-/// thousand characters and the roster lists every agent.
-const ROSTER_ROLE_MAX: usize = 400;
 
 /// The workspace conversations that belong to no code project live in: the
 /// configured home, else the project named General. `None` when neither is
@@ -2769,192 +2366,6 @@ pub fn home_project<'a>(
         })
 }
 
-/// The first message of a conversation with the front desk: the person's
-/// words, then everything the front desk needs to route them: every agent
-/// who reports to the person, with the names of the team under each, and
-/// every project. Like a conversation the person starts, a route goes only
-/// to an agent at the top of the chart; anyone lower down is reached through
-/// their manager (`route::request` refuses the rest). Records `chat_key` as
-/// a front-desk chat.
-///
-/// `None` when `lead_id` is not the designated front desk, or `chat_key`
-/// already belongs to an ordinary conversation with that agent: designating
-/// it later changes none of its earlier chats.
-pub fn front_desk_brief(
-    path: &Path,
-    chat_key: &str,
-    lead_id: &str,
-    task: &str,
-    projects: &[(String, String)],
-) -> Result<Option<String>, String> {
-    let task = task.trim();
-    let _guard = LOCK.lock().map_err(|e| e.to_string())?;
-    let mut stored = read(path)?;
-    let Some(desk) = desk_of(&stored).filter(|desk| desk.id == lead_id) else {
-        return Ok(None);
-    };
-    if stored
-        .leads
-        .iter()
-        .any(|record| record.chat_key == chat_key)
-    {
-        return Ok(None);
-    }
-    if task.is_empty() {
-        return Err("Say what you need first.".into());
-    }
-    let text = front_desk_text(&stored, &desk, task, projects);
-    record_front_desk_chat(&mut stored, chat_key, &desk.id, task);
-    write(path, &stored)?;
-    Ok(Some(text))
-}
-
-fn front_desk_text(
-    stored: &Stored,
-    desk: &TeamAgent,
-    task: &str,
-    projects: &[(String, String)],
-) -> String {
-    let name_of = |id: &str| {
-        projects
-            .iter()
-            .find(|(pid, _)| pid == id)
-            .map(|(_, name)| name.clone())
-    };
-    let home = home_project(stored.home.as_deref(), projects);
-    let head = desk_head(stored);
-    let project_rows = if projects.is_empty() {
-        "(none registered)".to_owned()
-    } else {
-        projects
-            .iter()
-            .map(|(id, name)| {
-                let mark = if home.is_some_and(|(home_id, _)| home_id == id) {
-                    " (home: for anything that belongs to no code project)"
-                } else {
-                    ""
-                };
-                format!("- id `{id}` · {name}{mark}")
-            })
-            .collect::<Vec<_>>()
-            .join("\n")
-    };
-    let agents: Vec<&TeamAgent> = stored
-        .agents
-        .iter()
-        .filter(|a| a.id != desk.id)
-        .filter(|a| reports_to_person(a, &stored.agents))
-        .filter(|a| {
-            a.project_id
-                .as_deref()
-                .is_none_or(|p| projects.iter().any(|(id, _)| id == p))
-        })
-        .collect();
-    let roster = if agents.is_empty() {
-        "(no other agent reports to the person)".to_owned()
-    } else {
-        agents
-            .iter()
-            .map(|agent| roster_line(agent, &stored.agents, head.as_ref(), &name_of))
-            .collect::<Vec<_>>()
-            .join("\n")
-    };
-    let role = if desk.role.trim().is_empty() {
-        String::new()
-    } else {
-        format!(
-            " Your role: {}.",
-            desk.role.replace('\n', " ").trim_end_matches('.')
-        )
-    };
-    let head_rule = match &head {
-        Some(head) => format!(
-            " {} is the person's lead across projects: send it work that spans several projects or needs planning across teams.",
-            head.name
-        ),
-        None => String::new(),
-    };
-    let home_rule = match home {
-        Some((_, name)) => {
-            format!(" Work that belongs to no code project goes to {name}, the home workspace.")
-        }
-        None => String::new(),
-    };
-    let standing = standing_brief(&stored.agent_policy, desk);
-    format!(
-        "{task}{BRIEF_MARK}Front desk: {name}\n\n\
-{standing}You are {name}, the person's front desk in OctiqFlow.{role} You never do the work yourself, never act for another agent, and have no tools but route_chat. Your one job is to find the registered agent who should handle what the person wants and open a new chat with them.\n\n\
-How to route:\n\
-- You route only to the agents below: they report to the person. Pick the ONE whose role and project fit the request best. When the person names an agent or a project, follow that if it is in the lists. When they name someone in an agent's team, route to that agent, who hands the work on, and name the one they asked for in the brief.\n\
-- If two or more agents fit and nothing in the request tells them apart, ask the person one short question that names the candidates, then end your turn. Do not guess.\n\
-- If the request clearly fits no registered agent, say so in one or two sentences, name the closest agents, and do not call route_chat.\n\
-- Otherwise call route_chat with `agent` (the agent's id), `project` (a project id from the list; a project agent's own project is the default),{home_short} `brief` and `attachments`. Write the brief for the agent, who has not seen this chat: what the person wants, the goal, and every constraint, name, link and detail they gave, in their words where it matters. Invent nothing. Pass every path listed under \"Attachments:\" in the person's messages unless they asked to leave one out. Pass files through `attachments`; do not paste their paths into the brief.\n\
-- Set `purpose` to \"discuss\" when the person wants to talk something through (brainstorm, explore an idea, ask questions, think out loud) rather than have something made, fixed or changed. A discussion opens on the agent's own settings like any chat, and its first message says it is a discussion. Leave it out (\"work\") when they want something done. If you cannot tell, ask.\n\
-- An agent that works only in one project can be sent only there.{head_rule}{home_rule}\n\
-- route_chat only shows the person a card with the agent, the project and your brief. Nothing is created until they confirm it. After calling it, say in one short line what the card proposes and end your turn. If the person asks for a change, call route_chat again with the revised brief; it replaces the card.\n\n\
-Reply briefly, in the person's language.\n\n\
-Registered projects:\n{project_rows}\n\n\
-Agents who report to the person:\n{roster}",
-        name = desk.name,
-        home_short = if home.is_some() {
-            " leave `project` out to use the home workspace,"
-        } else {
-            ""
-        },
-    )
-}
-
-/// The head, when one is configured and still registered.
-fn desk_head(stored: &Stored) -> Option<TeamAgent> {
-    stored
-        .head
-        .as_deref()
-        .and_then(|id| stored.agents.iter().find(|a| a.id == id).cloned())
-}
-
-/// One agent the front desk may route to. Its team is named, not described:
-/// enough to send a request for one of them to the manager on top.
-fn roster_line(
-    agent: &TeamAgent,
-    team: &[TeamAgent],
-    head: Option<&TeamAgent>,
-    name_of: &dyn Fn(&str) -> Option<String>,
-) -> String {
-    let mut role: String = agent.role.replace('\n', " ").trim().to_owned();
-    if role.chars().count() > ROSTER_ROLE_MAX {
-        role = role.chars().take(ROSTER_ROLE_MAX).collect::<String>() + "…";
-    }
-    if role.is_empty() {
-        role = "no role given".into();
-    }
-    let scope = match agent.project_id.as_deref() {
-        None => "works in any project".to_owned(),
-        Some(project) => format!(
-            "works only in project {} (id `{project}`)",
-            name_of(project).unwrap_or_else(|| "that no longer exists".into())
-        ),
-    };
-    let below: Vec<&str> = team
-        .iter()
-        .filter(|a| a.id != agent.id && top_of_chain(a, team).is_some_and(|t| t.id == agent.id))
-        .map(|a| a.name.as_str())
-        .collect();
-    let reports = if below.is_empty() {
-        String::new()
-    } else {
-        format!(" · their team: {}", below.join(", "))
-    };
-    let lead = if head.is_some_and(|h| h.id == agent.id) {
-        " · the person's lead across projects"
-    } else {
-        ""
-    };
-    format!(
-        "- id `{}` · {}{lead} — {role} · {scope}{reports}",
-        agent.id, agent.name
-    )
-}
-
 /// The first message of a chat a task was handed over to (`handover.rs`):
 /// the same lead brief as a new task, so the recipient can still pass the
 /// work on to its own reports. The person confirmed the handover, so the
@@ -2969,33 +2380,6 @@ pub fn handover_brief(
 ) -> Result<String, String> {
     lead_brief(
         path, chat_key, project_id, lead_id, task, false, projects, false,
-    )
-}
-
-/// The first message of a chat the front desk routed the person to: the
-/// same lead brief as a conversation they start themselves, so a lead still
-/// plans and delegates. `cross_project` is a route to the head, whose
-/// conversation spans every project exactly as "Talk to <head>" does. Only
-/// an agent who reports to the person is routed to (`route::request`, and
-/// again at confirm).
-pub fn route_brief(
-    path: &Path,
-    chat_key: &str,
-    project_id: &str,
-    lead_id: &str,
-    task: &str,
-    cross_project: bool,
-    projects: &[(String, String)],
-) -> Result<String, String> {
-    lead_brief(
-        path,
-        chat_key,
-        project_id,
-        lead_id,
-        task,
-        cross_project,
-        projects,
-        false,
     )
 }
 

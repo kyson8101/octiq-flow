@@ -24,7 +24,7 @@ describe("personal preferences in Settings", () => {
     expect(page).toContain("<h2 id=\"preferences-title\">Personal preferences</h2>");
     const html = block();
     expect(html).toContain("Ends the system prompt of every chat OctiqFlow starts");
-    expect(html).toContain("the front desk and task workers included");
+    expect(html).toContain("task workers included");
     expect(html).toContain("the next time it starts or resumes");
     expect(html).toContain(`maxLength="${PERSONAL_PREFERENCES_MAX}"`);
     expect(html).toContain("0 / 4,000");

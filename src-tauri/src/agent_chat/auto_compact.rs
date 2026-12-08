@@ -15,7 +15,7 @@ pub(super) const AUTO_COMPACT_WINDOW_VAR: &str = "CLAUDE_CODE_AUTO_COMPACT_WINDO
 
 /// An orchestration worker's window: one task, a brief and its own work.
 const WORKER_WINDOW: u64 = 200_000;
-/// Every other Claude chat: ordinary chats, lead threads, front desks.
+/// Every other Claude chat: ordinary chats and lead threads.
 const CHAT_WINDOW: u64 = 400_000;
 /// The least Claude Code accepts, and the room a turn needs over the memory
 /// files that every compaction keeps.

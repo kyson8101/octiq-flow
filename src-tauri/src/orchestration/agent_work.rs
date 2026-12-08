@@ -16,7 +16,7 @@
 //! Two more things are work in progress that no task records (review of
 //! 018a40a, H4), asked of the conversations the agent speaks in as itself
 //! (`team::OwnChat`: the ones it leads, the head's cross-project one among
-//! them, and its front-desk chat):
+//! them):
 //!
 //! - one of them coordinates a run that has neither finished nor been
 //!   stopped;
@@ -26,8 +26,8 @@
 //! with nothing scheduled is not running. It does not stop a removal; the
 //! removal's card says how many there are, because nothing reassigns them,
 //! and none of them starts as an agent that is gone. Nor does a seat the
-//! agent merely holds: an idle head or front desk is removed, and the card
-//! says the seat empties.
+//! agent merely holds: an idle head is removed, and the card says the seat
+//! empties.
 //!
 //! The check and the removal are one step (`Departure`): no task of the
 //! agent's starts between them.
@@ -155,8 +155,8 @@ fn coordinating(data: &Stored, name: &str, chats: &[crate::team::OwnChat]) -> Op
 }
 
 /// A turn in flight in one of the agent's own conversations, as a refusal.
-/// A seat that is merely held (the head, the front desk, with nothing being
-/// answered) is not one: the removal's card already says the seat empties.
+/// A seat that is merely held (the head, with nothing being answered) is not
+/// one: the removal's card already says the seat empties.
 ///
 /// The look never waits for a lock, so it can come back without an answer
 /// (`Turn::Unconfirmed`). The agent stays then too, and the words say what
@@ -172,18 +172,13 @@ fn mid_turn(
         .iter()
         .map(|chat| (chat, in_flight(&chat.chat_key)))
         .find(|(_, seen)| *seen != Turn::Idle)?;
-    let place = if busy.front_desk {
-        "its front-desk conversation"
-    } else {
-        "a conversation it leads"
-    };
     let key = &busy.chat_key;
     Some(match seen {
         Turn::Unconfirmed => format!(
-            "OctiqFlow could not confirm that {name} is idle in {place} ({key}): something else was using that conversation at that moment, so it was not looked at. Nothing was removed. Try again; if {name} is in the middle of a turn there, the answer will say so."
+            "OctiqFlow could not confirm that {name} is idle in a conversation it leads ({key}): something else was using that conversation at that moment, so it was not looked at. Nothing was removed. Try again; if {name} is in the middle of a turn there, the answer will say so."
         ),
         _ => format!(
-            "{name} is in the middle of a turn in {place} ({key}). Nothing was removed. Stop that turn or wait for it to end, then remove {name}."
+            "{name} is in the middle of a turn in a conversation it leads ({key}). Nothing was removed. Stop that turn or wait for it to end, then remove {name}."
         ),
     })
 }
@@ -1180,8 +1175,7 @@ mod tests {
         assert_eq!(
             own,
             [crate::team::OwnChat {
-                chat_key: CHAT.into(),
-                front_desk: false
+                chat_key: CHAT.into()
             }]
         );
         let store = OrchestrationStore::default();
@@ -1259,46 +1253,6 @@ mod tests {
         crate::team::delete_idle(&path, &lead.id, &departure).unwrap();
         assert!(names(&path).is_empty());
         assert!(crate::team::head(&path).unwrap().is_none());
-        chats.test_end(CHAT);
-    }
-
-    /// The same for the front desk: a turn in flight in its front-desk
-    /// conversation holds it, the seat alone does not.
-    #[test]
-    fn a_front_desk_mid_turn_is_not_removed_and_an_idle_one_is() {
-        const CHAT: &str = "chat:m2-desk";
-        let (_dir, path) = roster();
-        let desk = registered(&path, "Desk");
-        crate::team::set_front_desk(&path, Some(&desk.id)).unwrap();
-        crate::team::front_desk_brief(&path, CHAT, &desk.id, "Route me somewhere", &[])
-            .unwrap()
-            .expect("it is the front desk");
-        let own = crate::team::own_chats(&path, &desk.id).unwrap();
-        assert_eq!(
-            own,
-            [crate::team::OwnChat {
-                chat_key: CHAT.into(),
-                front_desk: true
-            }]
-        );
-        let store = OrchestrationStore::default();
-        let chats = ChatManager::default();
-        let departure = Departure {
-            store: &store,
-            chats: &chats,
-        };
-        chats.test_launch(CHAT);
-        chats.test_busy(CHAT, true);
-        let refused = crate::team::delete_idle(&path, &desk.id, &departure).unwrap_err();
-        assert_eq!(
-            refused,
-            "Desk is in the middle of a turn in its front-desk conversation (chat:m2-desk). Nothing was removed. Stop that turn or wait for it to end, then remove Desk."
-        );
-        assert_eq!(departure.check(&desk, &own).unwrap_err(), refused);
-        chats.test_busy(CHAT, false);
-        assert_eq!(departure.check(&desk, &own), Ok(None));
-        crate::team::delete_idle(&path, &desk.id, &departure).unwrap();
-        assert!(crate::team::front_desk(&path).unwrap().is_none());
         chats.test_end(CHAT);
     }
 }

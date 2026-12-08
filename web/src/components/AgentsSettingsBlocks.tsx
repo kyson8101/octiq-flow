@@ -6,12 +6,11 @@ import {
   ACCESS, AGENT_NAME, EFFORTS, providerFor,
   type AccessLevel, type Effort, type Provider,
 } from "../lib/agentProviders";
-import { AGENT_POLICY_MAX, PERSISTENT_PROMPT_MAX, ROLE_MAX, charCount, frontDeskDefaults, frontDeskRefusal, joinableTeams, leadOnly, serverNames, teamModelLabel, teamModels, type AgentTeam, type AgentTeamDraft, type TeamAgent, type TeamDraft } from "../lib/agentsMode";
+import { AGENT_POLICY_MAX, PERSISTENT_PROMPT_MAX, ROLE_MAX, charCount, joinableTeams, leadOnly, serverNames, sharedProject, teamModelLabel, teamModels, type AgentTeam, type AgentTeamDraft, type TeamAgent, type TeamDraft } from "../lib/agentsMode";
 import { orgChart, teamBadge } from "../lib/agentsDashboard";
 import { AgentAvatar } from "./AgentAvatar";
 import { AgentAvatarEditor } from "./AgentAvatarEditor";
 import { rolePreview } from "./AgentRole";
-import { sharedProject } from "../lib/frontDesk";
 import { useTeamModels } from "../lib/useTeamModels";
 import { modelOptions, selectedModel } from "./modelOptions";
 
@@ -23,7 +22,7 @@ const PROVIDERS: Provider[] = ["claude", "codex", "pi", "antigravity"];
  *  carries its brief. With a single choice already made there is nothing to
  *  pick, so it draws nothing. A radio group: arrow keys move the choice, Tab
  *  leaves it. */
-export function RecipientPicker({ agents, selectedId, projectName, onPick, onManage, showManage = true, label = "Talk to" }: {
+export function RecipientPicker({ agents, selectedId, projectName, onPick, onManage, showManage = true }: {
   agents: readonly TeamAgent[];
   selectedId: string | null;
   /** A project agent's project, named on its chip. */
@@ -32,7 +31,6 @@ export function RecipientPicker({ agents, selectedId, projectName, onPick, onMan
   onManage: () => void;
   /** Off where the page draws "Manage agents" itself, beside its other links. */
   showManage?: boolean;
-  label?: string;
 }) {
   if (agents.length === 0) {
     return (
@@ -64,7 +62,7 @@ export function RecipientPicker({ agents, selectedId, projectName, onPick, onMan
       {shared && (
         <p className="lead-picker-scope">All in {projectName(shared) ?? "another project"}</p>
       )}
-      <div className="lead-picker-list" role="radiogroup" aria-label={label} onKeyDown={move}>
+      <div className="lead-picker-list" role="radiogroup" aria-label="Talk to" onKeyDown={move}>
         {agents.map((agent) => {
           const project = agent.projectId ? projectName(agent.projectId) ?? "another project" : null;
           const meta = shared ? null : project;
@@ -235,7 +233,7 @@ export function TeamsBlock({ teams, agents, draft, projects, projectName, onDraf
 }
 
 /** Provider, model and effort: the same three selects wherever an agent's
- *  model is chosen (the agent form, the front desk). */
+ *  model is chosen (the table row and the full form). */
 export function ModelFields({ agent, model, effort, onProvider, onModel, onEffort, disabled }: {
   agent: Provider;
   model: string;
@@ -267,81 +265,6 @@ export function ModelFields({ agent, model, effort, onProvider, onModel, onEffor
         </select>
       </label>
     </>
-  );
-}
-
-/** Settings → Agents: the front desk every new chat opens on. Pick one, or
- *  create one in a step on the smallest model at its lowest effort, and
- *  change what it runs on here; it is read for every new chat, so a change
- *  needs no restart. The head and any agent who manages others are not
- *  offered: a front desk's chats are hidden and it only routes. */
-export function FrontDeskBlock({ desk, roster, headId, loading, busy, onPick, onCreate, onSettings }: {
-  desk: TeamAgent | null;
-  roster: readonly TeamAgent[];
-  headId: string | null;
-  loading: boolean;
-  busy: boolean;
-  onPick: (id: string | null) => void;
-  onCreate: () => void;
-  onSettings: (settings: { agent: Provider; model: string; effort?: Effort }) => void;
-}) {
-  const globals = roster.filter((agent) => !agent.projectId);
-  const unavailable = globals.filter((agent) => agent.id !== desk?.id && frontDeskRefusal(agent, roster, headId));
-  return (
-    <div className="front-desk-block">
-      <div className="settings-control-row team-choice-row">
-        <div className="settings-control-copy">
-          <h3>Front desk</h3>
-          <p>Every new chat opens on it. It works out who should handle what you ask and opens that agent's chat once you confirm on a card. Its own chats are never listed.</p>
-        </div>
-        <select
-          className="team-head-select"
-          aria-label="Front desk"
-          value={desk?.id ?? ""}
-          disabled={loading || busy}
-          onChange={(event) => onPick(event.target.value || null)}
-        >
-          <option value="">No front desk</option>
-          {globals.map((agent) => {
-            const refused = agent.id === desk?.id ? null : frontDeskRefusal(agent, roster, headId);
-            return (
-              <option key={agent.id} value={agent.id} disabled={!!refused}>
-                {agent.name}{refused ? " · not available" : ""}
-              </option>
-            );
-          })}
-        </select>
-      </div>
-      {unavailable.length > 0 && (
-        <p className="settings-note front-desk-unavailable">
-          Not available: {unavailable.map((agent) => agent.name).join(", ")}. The lead you talk to across projects
-          and agents who manage others keep their own chats; a front desk's chats are hidden and it only routes.
-        </p>
-      )}
-      {desk ? (
-        <div className="front-desk-model" role="group" aria-label={`What ${desk.name} runs on`}>
-          <ModelFields
-            agent={desk.agent}
-            model={desk.model}
-            effort={desk.effort}
-            disabled={busy}
-            onProvider={(agent) => onSettings({ agent, ...frontDeskDefaults(agent) })}
-            onModel={(model) => onSettings({ agent: desk.agent, model, effort: desk.effort })}
-            onEffort={(effort) => onSettings({ agent: desk.agent, model: desk.model, effort })}
-          />
-          <p className="settings-note">Now {AGENT_NAME[desk.agent]} {teamModelLabel(desk)}{desk.effort ? ` · ${desk.effort}` : ""}. Used from the next new chat.</p>
-        </div>
-      ) : (
-        <div className="front-desk-create">
-          <button className="settings-primary" type="button" disabled={loading || busy} onClick={onCreate}>
-            Create front desk
-          </button>
-          <span className="settings-note">
-            A router on {AGENT_NAME.claude} {teamModelLabel({ agent: "claude", model: frontDeskDefaults("claude").model })}, {frontDeskDefaults("claude").effort} effort. You can change what it runs on here after.
-          </span>
-        </div>
-      )}
-    </div>
   );
 }
 

@@ -23,13 +23,11 @@ bounded page, resolves storage-only init/commands references, uses logical event
 numbers across merged delta ranges, and reads tool results from their surviving
 `message.content`. Malformed physical lines remain counted and are skipped.
 Headers/cursors and historical-data safety text retain the old tool format.
-Deleted chats and front-desk records are absent from search/read.
+Deleted chats are absent from search/read.
 
 Ordinary chats, orchestration workers (including ended attempts whose launch
 still runs) and room seats retain these read-only tools. A room seat's current
-project is its owning chat's project. Front desks remain route-only: the existing
-MCP `tools/list` offers only `route_chat` and its `tools/call` refuses every other
-name; the new hook enforces the same rule independently. These reads neither
+project is its owning chat's project. These reads neither
 speak for the registered agent nor perform user-authorized mutations.
 
 The host checks `profile::available` before looking at stores and again after
@@ -54,7 +52,7 @@ The MCP transport test poisons every access to its profile path or
 `search-index.json`, exercises the actual stdio process and checks description
 limits, room/worker claims and host refusal metadata. Rust tests exercise live
 loopback hooks with stand-in launches, expired/unknown/mismatched capabilities,
-front desks, compact records, scopes, cursors, tools, and missing/replaced
+compact records, scopes, cursors, tools, and missing/replaced
 profiles. Providers are never started.
 
 The ignored equivalence/RSS test generates a synthetic scratch corpus in the

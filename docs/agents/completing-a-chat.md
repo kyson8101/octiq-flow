@@ -73,7 +73,7 @@ message starts it again and takes the tick away.
   them the answer is `chat '<key>' is not running`, and nothing is left
   completing.
 - **Refused, by what the chat is:** a worker's chat (`is_worker_chat`, so a
-  settled worker too), a front desk, a process key that is not the chat's own
+  settled worker too), a process key that is not the chat's own
   voice, a chat the index does not list, and a chat already completing.
 - **`ChatManager::completing` maps a chat to its wrap-up turn id.** It is
   decided at the full stop of exactly that turn (`session.answering` is its
@@ -156,7 +156,7 @@ message starts it again and takes the tick away.
 - **The page mirrors, and decides nothing** (`lib/chatComplete`,
   `lib/useChatCompletions`). The action is a button of the chat's action bar
   (`Complete`, between `Copy ID` and `Delete`), and is not drawn for a
-  worker's chat, a front desk or a seat.
+  worker's chat or a seat.
   The confirm (`CompleteChatConfirm`) is a decision surface: the decision
   colour, one line of what will happen, the host's preview as label and
   value, and the steps behind the one disclosure every decision card has

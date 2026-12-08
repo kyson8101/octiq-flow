@@ -13,23 +13,21 @@
 // piece of it, opening above the buttons.
 //
 // Confirmed, the face and the name go on to where the agent is named next
-// (`lib/identityTravel`): the composer of the chat a route opened, or the
-// line a handover leaves in this one.
+// (`lib/identityTravel`): the line the handover leaves in this chat.
 import { ActionIcon } from "./ActionIcon";
-import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useMemo, useReducer, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useReducer, useRef, useState, type ReactNode } from "react";
 import {
-  askBackSummary, chatIdOf, handoverHeadline, handoverWhere, homeShort, isRoute, latestOutcome, noticeLine,
-  outcomeText, placeLine, routeFact, routeHeadline, settingsLine, waitsOnPerson,
+  askBackSummary, chatIdOf, handoverHeadline, handoverWhere, homeShort, latestOutcome, noticeLine,
+  outcomeText, placeLine, settingsLine, waitsOnPerson,
   type Handover, type HandoverAction, type HandoverAsk, type handoverLayout,
 } from "../lib/handover";
 import { useRosterAgent } from "../lib/agentRoster";
-import { briefRuns } from "../lib/briefRuns";
-import { chars, count, isShort, lineCount, sizeLabel, tooLong, tooLongNote, WHOLE_MAX } from "../lib/cardFold";
+import { chars, count, lineCount, tooLongNote, WHOLE_MAX } from "../lib/cardFold";
 import { forgetIdentity, landIdentity, leaveIdentity, lineLanding, refreshIdentity, rememberIdentity } from "../lib/identityTravel";
 import { focusAt, hearEscape, NO_TIP, tipAfter, tipShown, type TipEvent } from "../lib/placeTip";
 import { AgentAvatar } from "./AgentAvatar";
 import { Arrive } from "./Arrive";
-import { FoldBody, FoldLine, useFold, WholeText } from "./CardFold";
+import { FoldBody, FoldLine, useFold } from "./CardFold";
 import "./HandoverCards.css";
 
 type Open = (chatKey: string, projectId: string | null) => void;
@@ -277,15 +275,6 @@ function useAnswers(handover: Handover, onDecide: Decide, over: string) {
   return { card, busy, error, decide, send, overId };
 }
 
-function WarnIcon() {
-  return (
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <path d="M12 4 2.5 20h19z" />
-      <path d="M12 10v4.5M12 17.4v.1" />
-    </svg>
-  );
-}
-
 /** The card that waits on the person: undecided, or confirmed and its new
  *  chat not running yet. Drawn at the end of the transcript until it settles,
  *  then replaced by a `HandoverLine` where the handover was asked for. */
@@ -365,174 +354,8 @@ function SourceCard({ handover, onDecide, startOpen = false }: {
   );
 }
 
-/** The last folder or file of a path, for a label. */
-function leafName(path: string): string {
-  return path.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || path;
-}
-
-/** A brief as prose: its ids, paths and branches in mono, the words round
- *  them as written. */
-function BriefProse({ text }: { text: string }) {
-  return (
-    <p className="route-brief-text">
-      {briefRuns(text).map((run, index) => run.mono ? <code key={index}>{run.text}</code> : run.text)}
-    </p>
-  );
-}
-
-/** The front desk's proposal: which agent, in which project, with the brief
- *  it will receive. Confirming is the only thing that opens the chat; the
- *  page then goes there. Read top to bottom it answers who (the face and the
- *  name), what kind of chat and where (one sentence), with which files, and
- *  what: the brief and the exact first message, file paths and all, are in
- *  the envelope, named by their size and opened whole. */
-export function RouteCard({ handover, onDecide, startOpen = false }: {
-  handover: Handover;
-  onDecide: Decide;
-  /** Draw it opened: for the tests, which cannot press the control. */
-  startOpen?: boolean;
-}) {
-  const fold = useFold(handover.id, { startOpen });
-  const pending = handover.status === "pending";
-  const starting = handover.status === "starting";
-  // Confirmed, and still drawn: this page confirmed it and is on its way to
-  // the chat (`lib/handover.handoverTail`). Nothing is left to answer.
-  const going = handover.status === "confirmed";
-  const route = handover.route;
-  const files = route?.attachments ?? [];
-  const unreadable = route?.unreadable ?? [];
-  const fact = routeFact(handover);
-  // A head's conversation spans every project, so it has no one folder.
-  const repository = route?.crossProject ? "" : handover.destination.repository;
-  // A brief of one short line is a fact and stays on the card; a longer one
-  // is what the person agrees to send, named by its size and opened whole.
-  const brief = handover.brief.objective;
-  const longBrief = !isShort(brief);
-  const briefHead = <h4>Brief{handover.from.name && <span className="route-brief-from"> · from {handover.from.name}</span>}</h4>;
-  // What opens the chat is the exact first message. One the page cannot draw
-  // whole is not drawn in part, and the chat cannot be opened from this card:
-  // what cannot be shown whole cannot be agreed to here.
-  const message = route?.message ?? "";
-  const over = useMemo(() => {
-    for (const [what, text] of [["first message", message], ["brief", brief]] as const) {
-      if (tooLong(text)) return tooLongNote(what, chars(text), "be sent from here", "Cancel it and ask for a shorter one.");
-    }
-    return "";
-  }, [message, brief]);
-  const { card, busy, error, decide, send, overId } = useAnswers(handover, onDecide, over);
-  // A confirmed route's start did not fail, whatever an earlier try said.
-  const failed = going ? undefined : error ?? handover.error;
-  const waiting = waitsOnPerson(handover);
-  return (
-    <section
-      ref={card}
-      className={`handover-card route-card is-${handover.status}${waiting ? " is-waiting" : ""}`}
-      data-handover={handover.id}
-      data-status={handover.status}
-      data-kind="route"
-      aria-label={routeHeadline(handover)}
-    >
-      <Identity handover={handover} opening={(starting || going) && !failed}>
-        <p className="handover-fact">
-          {fact.lead} · <Place name={fact.project} path={repository} />
-          {fact.notes.map((note) => <Fragment key={note}> · {note}</Fragment>)}
-        </p>
-      </Identity>
-      {files.length > 0 && (
-        <p className="handover-files">
-          With {count(files.length, "file")}: {files.map((file, index) => (
-            <Fragment key={file.path}>{index > 0 && ", "}<code>{file.name}</code></Fragment>
-          ))}
-        </p>
-      )}
-      {unreadable.length > 0 && (
-        <ul className="handover-unpassed" role="alert" aria-label="Not passed on">
-          {unreadable.map((file) => (
-            <li key={file.path}><WarnIcon /><span>Not passed on: {leafName(file.path)} ({file.problem})</span></li>
-          ))}
-        </ul>
-      )}
-      {!longBrief && brief.trim() && (
-        <div className="route-brief">
-          {briefHead}
-          <BriefProse text={brief} />
-        </div>
-      )}
-      {over ? <p className="handover-over" id={overId}>{over}</p> : <>
-        <FoldLine
-          fold={fold}
-          labels={[
-            longBrief && `Brief · ${sizeLabel(brief)}`,
-            message && `Exact first message · ${sizeLabel(message)}`,
-          ]}
-          what="the brief"
-        />
-        <FoldBody fold={fold}>
-          {longBrief && (
-            <div className="route-brief">
-              {briefHead}
-              <BriefProse text={brief} />
-            </div>
-          )}
-          {message && (
-            <div className="route-message">
-              <h4>Exact first message</h4>
-              <WholeText text={message} className="route-message-text" />
-            </div>
-          )}
-          {repository && (
-            <div className="handover-section route-opens">
-              <h4>Opens in</h4>
-              <p className="handover-mono">{homeShort(repository)}</p>
-            </div>
-          )}
-        </FoldBody>
-      </>}
-      {failed && <p className="handover-error" role="alert">{failed}</p>}
-      {pending && (
-        <footer className="handover-actions">
-          <span className="handover-hint">Nothing opens until you choose</span>
-          <button type="button" className="handover-quiet" disabled={!!busy} onClick={() => void decide("decline")} data-icon-action title={busy === "decline" ? "Cancelling…" : "Cancel"} aria-label={busy === "decline" ? "Cancelling…" : "Cancel"}>
-            <ActionIcon name="cancel" label="Cancel" />
-          </button>
-          <button type="button" className="handover-go" disabled={!!busy} {...send("confirm")} data-icon-action title={busy === "confirm" ? "Opening…" : route?.discuss ? `Discuss with ${handover.to.name}` : `Open chat with ${handover.to.name}`} aria-label={busy === "confirm" ? "Opening…" : route?.discuss ? `Discuss with ${handover.to.name}` : `Open chat with ${handover.to.name}`}>
-            <ActionIcon name="handover" label={route?.discuss ? "Discuss" : "Open chat"} />
-          </button>
-        </footer>
-      )}
-      {starting && (
-        <footer className="handover-actions">
-          <span className="handover-hint">
-            {!handover.error
-              ? "Opening the chat."
-              : handover.abandonable
-                ? "No chat was opened. Try again, or give up."
-                : "Its chat may already have started, so it can only be tried again."}
-          </span>
-          {handover.error && handover.abandonable && (
-            <button type="button" className="handover-quiet" disabled={!!busy} onClick={() => void decide("abandon")} data-icon-action title={busy === "abandon" ? "Giving up…" : "Give up"} aria-label={busy === "abandon" ? "Giving up…" : "Give up"}>
-              <ActionIcon name="cancel" label="Give up" />
-            </button>
-          )}
-          {handover.error && (
-            <button type="button" className="handover-go" disabled={!!busy} {...send("confirm")} data-icon-action title={busy === "confirm" ? "Opening…" : "Try again"} aria-label={busy === "confirm" ? "Opening…" : "Try again"}>
-              <ActionIcon name="retry" label="Try again" />
-            </button>
-          )}
-        </footer>
-      )}
-      {going && (
-        <footer className="handover-actions">
-          <span className="handover-hint">Opening the chat.</span>
-        </footer>
-      )}
-    </section>
-  );
-}
-
 /** The handovers at the end of a chat: the ones the person still has to act
- *  on (`handoverPlaces(…).tail`), and, on the page that confirmed it, a
- *  route whose chat is being gone to (`handoverTail`). */
+ *  on (`handoverPlaces(…).tail`). */
 export function HandoverCards({ outgoing, onDecide, late, startOpen }: {
   outgoing: readonly Handover[];
   onDecide: (id: string, action: HandoverAction) => Promise<unknown>;
@@ -547,9 +370,7 @@ export function HandoverCards({ outgoing, onDecide, late, startOpen }: {
     <div className="handover-cards">
       {outgoing.map((handover) => (
         <Arrive key={handover.id} late={!!late?.has(`handover:${handover.id}`)}>
-          {isRoute(handover)
-            ? <RouteCard handover={handover} onDecide={onDecide} startOpen={startOpen} />
-            : <SourceCard handover={handover} onDecide={onDecide} startOpen={startOpen} />}
+          <SourceCard handover={handover} onDecide={onDecide} startOpen={startOpen} />
         </Arrive>
       ))}
     </div>

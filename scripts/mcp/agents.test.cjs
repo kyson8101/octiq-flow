@@ -8,7 +8,7 @@ const { spawn } = require("node:child_process");
 function call(env, method, params, flags = []) {
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [path.join(__dirname, "octiq-ask.cjs"), ...flags], {
-      env: { ...process.env, OCTIQ_SESSION_KEY: "", OCTIQ_CHAT_CAPABILITY: "", OCTIQ_ORCHESTRATION_ATTEMPT: "", OCTIQ_FRONT_DESK: "", ...env },
+      env: { ...process.env, OCTIQ_SESSION_KEY: "", OCTIQ_CHAT_CAPABILITY: "", OCTIQ_ORCHESTRATION_ATTEMPT: "", ...env },
       stdio: ["pipe", "pipe", "pipe"],
     });
     const timer = setTimeout(() => { child.kill(); reject(new Error("MCP timed out")); }, 5000);
@@ -75,8 +75,6 @@ test("agent tools are offered to both providers, list-only for a worker, none ou
   }
   const worker = await call({ OCTIQ_CHAT_KEY: "chat:orch-w", OCTIQ_ORCHESTRATION_ATTEMPT: "attempt_1" }, "tools/list", {});
   assert.deepEqual(agentTools(worker), ["agent_list"]);
-  const desk = await call({ OCTIQ_CHAT_KEY: "chat:desk", OCTIQ_FRONT_DESK: "1" }, "tools/list", {});
-  assert.deepEqual(agentTools(desk), []);
   const standalone = await call({ OCTIQ_CHAT_KEY: "" }, "tools/list", {});
   assert.deepEqual(agentTools(standalone), []);
   assert.equal((await call({ OCTIQ_CHAT_KEY: "" }, "tools/call", { name: "agent_list", arguments: {} })).isError, true);

@@ -49,21 +49,6 @@ fn agent_named(path: &Path, name: &str) -> TeamAgent {
         .unwrap()
 }
 
-#[test]
-fn dismissing_a_desk_offer_persists_and_keeps_its_identity() {
-    let dir = crate::test_dir::TestDir::new("desk-dismiss");
-    let path = dir.join("team.json");
-    let mut stored = Stored::default();
-    record_front_desk_chat(&mut stored, "chat:desk", "desk", "Resume roadmap");
-    write(&path, &stored).unwrap();
-    assert_eq!(continuable_front_desk_chats(&path).unwrap().len(), 1);
-    dismiss_desk_chat(&path, "chat:desk").unwrap();
-    dismiss_desk_chat(&path, "chat:desk").unwrap();
-    assert!(continuable_front_desk_chats(&path).unwrap().is_empty());
-    assert_eq!(front_desk_chats(&path).len(), 1);
-    assert!(dismiss_desk_chat(&path, "chat:other").is_err());
-}
-
 fn codex_draft(name: &str) -> TeamDraft {
     TeamDraft {
         agent: ChatAgent::Codex,
@@ -697,18 +682,15 @@ fn a_removal_snapshot_ignores_order_and_a_plain_delete_needs_none() {
     let ops = save(&path, under("Ops", None, &cto)).unwrap();
     set_head(&path, Some(&cto.id)).unwrap();
     let agents = list(&path, None, true).unwrap();
-    let shown = removal(&agents, Some(&cto.id), None, &cto.id).unwrap();
+    let shown = removal(&agents, Some(&cto.id), &cto.id).unwrap();
     assert_eq!(shown.updated_at, cto.updated_at);
     assert_eq!(shown.reports_to.as_deref(), Some(ceo.id.as_str()));
     assert_eq!(shown.reports.len(), 2);
-    assert!(shown.head && !shown.front_desk);
+    assert!(shown.head);
     let mut reversed = agents.clone();
     reversed.reverse();
-    assert_eq!(
-        removal(&reversed, Some(&cto.id), None, &cto.id).unwrap(),
-        shown
-    );
-    assert!(removal(&agents, None, None, "agent_nobody").is_none());
+    assert_eq!(removal(&reversed, Some(&cto.id), &cto.id).unwrap(), shown);
+    assert!(removal(&agents, None, "agent_nobody").is_none());
     // Each thing the card states is compared, not only the version.
     let moved = Removal {
         reports_to: None,
@@ -771,7 +753,7 @@ fn a_removal_is_not_made_while_the_agent_is_not_idle() {
         assert!(LOCK.try_lock().is_err());
         Err(format!("{} still has 1 task in progress.", agent.name))
     });
-    let shown = removal(&before, None, None, &lead.id).unwrap();
+    let shown = removal(&before, None, &lead.id).unwrap();
     for refused in [
         delete_idle(&path, &lead.id, &busy).unwrap_err(),
         delete_unchanged(&path, &lead.id, &shown, &busy).unwrap_err(),
@@ -1641,268 +1623,24 @@ fn project_scoped_managers_keep_project_scoped_rosters() {
     .contains("no longer works in this project"));
 }
 
+/// A team file written by a build with a front desk still reads, its desk
+/// agent is an ordinary one, and the desk's fields leave at the next
+/// ordinary save. Reading it writes nothing.
 #[test]
-fn a_front_desk_is_created_in_one_step_on_the_smallest_model_at_its_lowest_effort() {
-    let path = temp();
-    assert!(
-        front_desk(&path).unwrap().is_none(),
-        "none until the person makes one"
-    );
-    let desk = create_front_desk(&path, FrontDeskDraft::default()).unwrap();
-    assert_eq!(desk.agent, ChatAgent::Claude);
-    assert_eq!(desk.model, FRONT_DESK_MODEL);
-    assert_eq!(desk.model, "haiku");
-    assert_eq!(desk.effort.as_deref(), Some("low"));
-    assert_eq!(desk.access, Access::Read);
-    assert!(desk.project_id.is_none() && desk.reports_to.is_none());
-    assert_eq!(desk.role, FRONT_DESK_ROLE);
-    assert_eq!(front_desk(&path).unwrap().unwrap().id, desk.id);
-
-    // The person picks Codex: the browser sends its smallest model.
-    let other = temp();
-    let codex = create_front_desk(
-        &other,
-        FrontDeskDraft {
-            name: Some("Reception".into()),
-            agent: Some(ChatAgent::Codex),
-            model: Some("gpt-5.6-luna".into()),
-            effort: None,
-        },
-    )
-    .unwrap();
-    assert_eq!(
-        (codex.name.as_str(), codex.model.as_str()),
-        ("Reception", "gpt-5.6-luna")
-    );
-    assert_eq!(codex.effort.as_deref(), Some("low"));
-    // Codex has no default model here to fall back on.
-    assert!(create_front_desk(
-        &temp(),
-        FrontDeskDraft {
-            agent: Some(ChatAgent::Codex),
-            ..FrontDeskDraft::default()
-        }
-    )
-    .is_err());
-}
-
-#[test]
-fn a_changed_front_desk_model_is_what_the_next_front_desk_chat_reads() {
-    let path = temp();
-    let desk = create_front_desk(&path, FrontDeskDraft::default()).unwrap();
-    save(
-        &path,
-        TeamDraft {
-            id: Some(desk.id.clone()),
-            model: "sonnet".into(),
-            effort: Some("medium".into()),
-            access: Some(desk.access),
-            role: desk.role.clone(),
-            ..draft(&desk.name, None)
-        },
-    )
-    .unwrap();
-    let now = front_desk(&path).unwrap().unwrap();
-    assert_eq!(
-        (now.model.as_str(), now.effort.as_deref()),
-        ("sonnet", Some("medium"))
-    );
-    // Read from the store each time: nothing to restart.
-    assert_eq!(now.id, desk.id);
-}
-
-#[test]
-fn the_head_managers_and_project_agents_cannot_be_the_front_desk() {
-    let path = temp();
-    let cto = save(&path, draft("Potato", None)).unwrap();
-    set_head(&path, Some(&cto.id)).unwrap();
-    assert!(set_front_desk(&path, Some(&cto.id))
-        .unwrap_err()
-        .contains("lead you talk to across projects"));
-    let lead = save(&path, draft("Lead", None)).unwrap();
-    save(&path, under("Worker", None, &lead)).unwrap();
-    assert!(set_front_desk(&path, Some(&lead.id))
-        .unwrap_err()
-        .contains("manages other agents"));
-    let local = save(&path, draft("Local", Some("p1"))).unwrap();
-    assert!(set_front_desk(&path, Some(&local.id))
-        .unwrap_err()
-        .contains("global agent"));
-    assert!(front_desk(&path).unwrap().is_none());
-
-    // And the other way round: the front desk stays a router.
-    let desk = save(&path, draft("Desk", None)).unwrap();
-    set_front_desk(&path, Some(&desk.id)).unwrap();
-    assert!(set_head(&path, Some(&desk.id))
-        .unwrap_err()
-        .contains("front desk"));
-    assert!(save(&path, under("Helper", None, &desk))
-        .unwrap_err()
-        .contains("no agent can report to it"));
-    let mut moved = draft("Desk", Some("p1"));
-    moved.id = Some(desk.id.clone());
-    assert!(save(&path, moved).unwrap_err().contains("stays global"));
-    // Clearing and removing leave no front desk behind.
-    assert!(set_front_desk(&path, None).unwrap().is_none());
-    set_front_desk(&path, Some(&desk.id)).unwrap();
-    delete(&path, &desk.id).unwrap();
-    assert!(front_desk(&path).unwrap().is_none());
-}
-
-#[test]
-fn the_front_desk_brief_lists_only_the_persons_reports_and_records_a_hidden_chat() {
-    let path = temp();
-    let cto = save(&path, draft("Potato", None)).unwrap();
-    set_head(&path, Some(&cto.id)).unwrap();
-    // Agents reporting to the person, to the head, and in one project.
-    let starfall = save(
-        &path,
-        TeamDraft {
-            role: "Writes the Starfall novel chapters.\nKeeps the tone.".into(),
-            ..draft("Vesper", Some("p-star"))
-        },
-    )
-    .unwrap();
-    let report = save(&path, under("Mango", Some("p-app"), &cto)).unwrap();
-    let desk = create_front_desk(&path, FrontDeskDraft::default()).unwrap();
-    let projects = [
-        ("p-app".to_owned(), "App".to_owned()),
-        ("p-star".to_owned(), "starfall-novel".to_owned()),
-        ("p-gen".to_owned(), "General".to_owned()),
-    ];
-    let text = brief(
-        &path,
-        "chat:desk1",
-        "p-gen",
-        &desk.id,
-        "Draft chapter 3",
-        false,
-        &projects,
-    )
-    .unwrap();
-    let (person, host) = text.split_once(BRIEF_MARK).unwrap();
-    assert_eq!(person, "Draft chapter 3");
-    assert!(
-        host.starts_with(&format!("Front desk: {}", desk.name)),
-        "{host}"
-    );
-    for agent in [&cto, &starfall] {
-        assert!(
-            host.contains(&format!("id `{}` · {}", agent.id, agent.name)),
-            "{host}"
-        );
-    }
-    // Mango reports to Potato: only named, under Potato's team, so a
-    // request for Mango goes to Potato.
-    assert!(!host.contains(&format!("id `{}`", report.id)), "{host}");
-    assert!(host.contains("their team: Mango"), "{host}");
-    assert!(
-        host.contains("You route only to the agents below"),
-        "{host}"
-    );
-    assert!(
-        !host.contains(&format!("id `{}`", desk.id)),
-        "not itself: {host}"
-    );
-    assert!(
-        host.contains("Writes the Starfall novel chapters. Keeps the tone."),
-        "{host}"
-    );
-    assert!(
-        host.contains("works only in project starfall-novel (id `p-star`)"),
-        "{host}"
-    );
-    assert!(host.contains("the person's lead across projects"), "{host}");
-    assert!(host.contains("id `p-gen` · General (home"), "{host}");
-    assert!(host.contains("ask the person one short question"), "{host}");
-    assert!(host.contains("fits no registered agent"), "{host}");
-    assert!(host.contains("route_chat"), "{host}");
-    // Talking an idea through changes the wording, never the settings.
-    assert!(
-        host.contains("Set `purpose` to \"discuss\" when the person wants to talk"),
-        "{host}"
-    );
-    assert!(
-            host.contains("A discussion opens on the agent's own settings like any chat, and its first message says it is a discussion."),
-            "{host}"
-        );
-    assert!(!host.contains("opens read-only"), "{host}");
-    // Recorded as a front-desk chat, never as anyone's lead.
-    assert!(is_front_desk_chat(&path, "chat:desk1"));
-    assert!(lead_for_chat(&path, "chat:desk1").unwrap().is_none());
-    assert!(text.len() < 20_000, "bounded");
-}
-
-#[test]
-fn designating_a_front_desk_changes_none_of_its_earlier_chats() {
-    let path = temp();
-    let agent = save(&path, draft("Desk", None)).unwrap();
-    // An ordinary conversation with it, before it is the front desk.
-    brief(&path, "chat:before", "p1", &agent.id, "Hello", false, &[]).unwrap();
-    set_front_desk(&path, Some(&agent.id)).unwrap();
-    // That chat keeps its lead brief and stays visible.
-    let later = brief(&path, "chat:before", "p1", &agent.id, "Again", false, &[]).unwrap();
-    assert!(!later.contains("Front desk:"), "{later}");
-    assert!(!is_front_desk_chat(&path, "chat:before"));
-    // A new one is a front-desk chat; clearing the designation keeps it hidden.
-    brief(&path, "chat:after", "p1", &agent.id, "Hello", false, &[]).unwrap();
-    assert!(is_front_desk_chat(&path, "chat:after"));
-    set_front_desk(&path, None).unwrap();
-    assert!(is_front_desk_chat(&path, "chat:after"));
-    let plain = brief(&path, "chat:third", "p1", &agent.id, "Hello", false, &[]).unwrap();
-    assert!(
-        !plain.contains("Front desk:"),
-        "no longer the desk: {plain}"
-    );
-}
-
-#[test]
-fn a_front_desk_chat_remembers_its_provider_sessions_and_nothing_else_does() {
-    let path = temp();
-    let desk = create_front_desk(&path, FrontDeskDraft::default()).unwrap();
-    brief(&path, "chat:desk1", "p1", &desk.id, "Hi", false, &[]).unwrap();
-    note_front_desk_session(&path, "chat:desk1", ChatAgent::Claude, "sess-1");
-    note_front_desk_session(&path, "chat:desk1", ChatAgent::Claude, "sess-1");
-    note_front_desk_session(&path, "chat:desk1", ChatAgent::Codex, "sess-1");
-    note_front_desk_session(&path, "chat:desk1", ChatAgent::Claude, "sess-2");
-    note_front_desk_session(&path, "chat:ordinary", ChatAgent::Claude, "sess-3");
-    let chats = front_desk_chats(&path);
-    assert_eq!(chats.len(), 1);
-    let session = |provider, id: &str| FrontDeskSession {
-        provider,
-        session_id: id.into(),
-    };
-    assert_eq!(
-        chats[0].sessions,
-        vec![
-            session(ChatAgent::Claude, "sess-1"),
-            session(ChatAgent::Codex, "sess-1"),
-            session(ChatAgent::Claude, "sess-2"),
-        ]
-    );
-    assert!(chats[0].session_ids.is_empty(), "never the old shape");
-}
-
-/// A record written before sessions carried their provider still reads,
-/// with its ids kept apart for `agent_history::without_front_desks`.
-#[test]
-fn a_front_desk_record_without_providers_still_reads() {
+fn a_team_file_from_a_front_desk_build_reads_and_drops_the_desk_at_the_next_save() {
     let path = temp();
     fs::create_dir_all(path.parent().unwrap()).unwrap();
-    fs::write(
-            &path,
-            r#"{"agents":[],"front_desk_chats":[{"chatKey":"chat:old","agentId":"a1","sessionIds":["sess-old"],"createdAt":1}]}"#,
-        )
-        .unwrap();
-    let chats = front_desk_chats(&path);
-    assert_eq!(chats.len(), 1);
-    assert!(chats[0].sessions.is_empty());
-    assert_eq!(chats[0].session_ids, vec!["sess-old"]);
-    // Learning a new session keeps the old ids where they were.
-    note_front_desk_session(&path, "chat:old", ChatAgent::Codex, "sess-new");
-    let chats = front_desk_chats(&path);
-    assert_eq!(chats[0].session_ids, vec!["sess-old"]);
-    assert_eq!(chats[0].sessions.len(), 1);
+    let old = r#"{"agents":[{"id":"agent_desk","name":"Front desk","role":"r","agent":"claude","model":"haiku","access":"read","memoryNote":"agent-zone/memory/agents/front-desk/memory.md","createdAt":1,"updatedAt":1}],"front_desk":"agent_desk","front_desk_chats":[{"chatKey":"chat:old","agentId":"agent_desk","sessionIds":["sess-old"],"sessions":[{"provider":"claude","sessionId":"sess-new"}],"createdAt":1,"title":"Old"}],"dismissed_desk_chats":["chat:old"]}"#;
+    fs::write(&path, old).unwrap();
+
+    assert_eq!(agent_named(&path, "Front desk").id, "agent_desk");
+    assert_eq!(fs::read_to_string(&path).unwrap(), old);
+
+    save(&path, draft("Dev", None)).unwrap();
+    let saved = fs::read_to_string(&path).unwrap();
+    assert!(!saved.contains("front_desk"), "{saved}");
+    assert!(!saved.contains("dismissed_desk_chats"), "{saved}");
+    assert_eq!(agent_named(&path, "Front desk").id, "agent_desk");
 }
 
 const POLICY: &str = "Work in a git worktree. Never push without asking.";
@@ -2086,8 +1824,8 @@ fn the_standing_brief_leaves_out_what_is_empty() {
         );
 }
 
-/// A conversation the person starts, a handover and a front-desk route
-/// all brief the agent the same way: policy, standing instructions, role.
+/// A conversation the person starts and a handover brief the agent the
+/// same way: policy, standing instructions, role.
 #[test]
 fn every_lead_brief_carries_the_policy_then_standing_instructions_then_the_role() {
     let path = temp();
@@ -2096,7 +1834,6 @@ fn every_lead_brief_carries_the_policy_then_standing_instructions_then_the_role(
     let briefs = [
         brief(&path, "chat:direct", "p1", &lead.id, "Fix it", false, &[]).unwrap(),
         handover_brief(&path, "chat:handed", "p1", &lead.id, "Fix it", &[]).unwrap(),
-        route_brief(&path, "chat:routed", "p1", &lead.id, "Fix it", false, &[]).unwrap(),
     ];
     for text in briefs {
         let (person, host) = text.split_once(BRIEF_MARK).unwrap();
@@ -2117,29 +1854,6 @@ fn every_lead_brief_carries_the_policy_then_standing_instructions_then_the_role(
     )));
     assert!(!text.contains("Shared agent policy"));
     assert!(!text.contains("Standing instructions"));
-}
-
-#[test]
-fn the_front_desk_is_briefed_with_the_policy_and_lists_roles_only() {
-    let path = temp();
-    set_policy(&path, POLICY).unwrap();
-    let worker = save(&path, standing("Vesper", None, "SECRET-RUNBOOK")).unwrap();
-    let desk = create_front_desk(&path, FrontDeskDraft::default()).unwrap();
-    save(
-        &path,
-        TeamDraft {
-            id: Some(desk.id.clone()),
-            role: FRONT_DESK_ROLE.into(),
-            ..standing(&desk.name, None, STANDING)
-        },
-    )
-    .unwrap();
-    let text = brief(&path, "chat:desk", "p1", &desk.id, "Help", false, &[]).unwrap();
-    let (_, host) = text.split_once(BRIEF_MARK).unwrap();
-    in_order(host, "Your role: Listens to what the person wants");
-    // The roster carries each agent's role, never its standing rules.
-    assert!(host.contains(&format!("id `{}` · Vesper — builds things", worker.id)));
-    assert!(!host.contains("SECRET-RUNBOOK"), "{host}");
 }
 
 /// An orchestration worker is told who it is after the task's dispatch:

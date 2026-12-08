@@ -22,8 +22,8 @@ pub fn chat_stop_impl(manager: &ChatManager, key: String) -> Result<(), String> 
     Ok(())
 }
 
-/// Whether this chat belongs to a registered agent (a lead's thread, or a
-/// front desk): the chats whose runtime only `chat_switch_runtime` changes.
+/// Whether this chat belongs to a registered agent (a lead's thread, say):
+/// the chats whose runtime only `chat_switch_runtime` changes.
 /// Derived from the roster, never from the page.
 pub(crate) fn is_registered_chat(key: &str) -> Result<bool, String> {
     if key.starts_with("chat:orch-") {

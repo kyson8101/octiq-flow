@@ -48,7 +48,7 @@ describe("the Complete action", () => {
   const draw = (kind: Parameters<typeof chatKindOf>[0], completing = false, connected = true) => renderToStaticMarkup(
     <CompleteChatButton action={completeAction({ kind: chatKindOf(kind), completing, connected })} onClick={nothing} />,
   );
-  const main = { key: "chat:c1", worker: false, frontDesk: false };
+  const main = { key: "chat:c1", worker: false };
 
   it("is an icon-only button, and the whole sentence as its name and tooltip", () => {
     const html = draw(main);
@@ -59,10 +59,9 @@ describe("the Complete action", () => {
     expect(html).not.toContain("disabled");
   });
 
-  it("is not drawn for a worker's chat, a front desk or a room seat", () => {
-    expect(draw({ key: "chat:orch-1", worker: true, frontDesk: false })).toBe("");
-    expect(draw({ key: "chat:c1", worker: false, frontDesk: true })).toBe("");
-    expect(draw({ key: "chat:c1#codex", worker: false, frontDesk: false })).toBe("");
+  it("is not drawn for a worker's chat or a room seat", () => {
+    expect(draw({ key: "chat:orch-1", worker: true })).toBe("");
+    expect(draw({ key: "chat:c1#codex", worker: false })).toBe("");
   });
 
   it("is disabled, and says why, while the chat is already completing", () => {

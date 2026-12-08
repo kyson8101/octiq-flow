@@ -23,12 +23,11 @@ impl Drop for CommandLineCodex {
 use super::*;
 
 #[test]
-fn installed_mcp_starts_and_exposes_front_desk_tool() {
+fn installed_mcp_starts_and_lists_its_tools() {
     use std::io::Write;
     let config = ask_mcp_config().expect("MCP bundle is installed in the test home");
     let mut child = std::process::Command::new("node")
         .arg(config.with_file_name("octiq-ask.cjs"))
-        .env("OCTIQ_FRONT_DESK", "1")
         .env("OCTIQ_CHAT_KEY", "chat:bundle-test")
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
@@ -49,8 +48,7 @@ fn installed_mcp_starts_and_exposes_front_desk_tool() {
     );
     let reply: Value = serde_json::from_slice(&output.stdout).expect("MCP discovery reply");
     let tools = reply["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 1);
-    assert_eq!(tools[0]["name"], "route_chat");
+    assert!(tools.iter().any(|tool| tool["name"] == "ask_user"));
 }
 
 /// Real `agy` 1.2.16 streams, captured on 2026-10-03 on this project's
@@ -93,7 +91,6 @@ fn request(prompt: &str) -> AgentCommand<'_> {
         mcp_config: None,
         persistent_authorizations: None,
         orchestration_worker: false,
-        front_desk: false,
         codex_user_mcp: &[],
         codex_worker_playwright: None,
         codex_worker_desktop: false,
@@ -344,7 +341,7 @@ fn only_claude_is_told_to_ask_permission_in_chat_not_on_a_card() {
     let mcp = dir.join("octiq-ask.json");
     let (_, prompt) = pi_launch(&AgentCommand {
         mcp_config: Some(&mcp),
-        ..codex_request(false, &[])
+        ..codex_request(&[])
     });
     assert!(!prompt.contains(rule), "{prompt}");
     assert!(!prompt.contains(typed));
@@ -408,54 +405,13 @@ fn an_orchestration_worker_gets_the_structured_gate_and_report_protocol() {
     assert!(claude.contains("orchestration_worker_report"));
 }
 
-#[test]
-fn a_front_desk_gets_route_chat_and_no_other_tool() {
-    let line = provider_for(AgentKind::Claude).build_command(&AgentCommand {
-        model: Some("haiku"),
-        // Whatever access it was given, the tools are what stop it.
-        access: Some(Access::Full),
-        extra_dirs: &["/tmp/extra".to_owned()],
-        effort: Some("low"),
-        lite: true,
-        mcp_config: Some(Path::new("octiq-ask.json")),
-        front_desk: true,
-        ..request("where do I take this")
-    });
-    assert!(line.contains(" --tools ''"), "no built-in tool: {line}");
-    assert!(line.contains(" --permission-mode dontAsk"), "{line}");
-    assert_eq!(line.matches("--permission-mode").count(), 1, "{line}");
-    assert!(!line.contains("--dangerously-skip-permissions"), "{line}");
-    assert_eq!(line.matches("--allowedTools").count(), 1, "{line}");
-    assert!(
-        line.contains("--allowedTools mcp__octiq__route_chat --system-prompt"),
-        "{line}"
-    );
-    assert!(line.contains("--strict-mcp-config --disable-slash-commands --setting-sources ''"));
-    assert!(
-        line.contains("--model 'haiku'") && line.contains("--effort low"),
-        "{line}"
-    );
-    for absent in [
-        "orchestration_run_create",
-        "mcp__octiq__handover",
-        "mcp__octiq__agent_register",
-        "mcp__octiq__team_create",
-        "vault_write",
-        "--append-system-prompt",
-        "--add-dir",
-    ] {
-        assert!(!line.contains(absent), "{absent} in {line}");
-    }
-}
-
-fn codex_request<'a>(front_desk: bool, servers: &'a [CodexMcpServer]) -> AgentCommand<'a> {
+fn codex_request<'a>(servers: &'a [CodexMcpServer]) -> AgentCommand<'a> {
     AgentCommand {
         model: Some("gpt-5.6-luna"),
         access: Some(Access::Read),
         effort: Some("low"),
         lite: true,
         mcp_config: Some(Path::new("octiq-ask.json")),
-        front_desk,
         codex_user_mcp: servers,
         ..request("where do I take this")
     }
@@ -474,7 +430,7 @@ fn codex_exec_keeps_all_roots_on_fresh_start_and_resume() {
             sandbox_roots: &git,
             resume,
             access: Some(Access::Auto),
-            ..codex_request(false, &[])
+            ..codex_request(&[])
         };
         let command = codex_exec_command(&request, &CODEX);
         assert_eq!(
@@ -512,36 +468,17 @@ fn person_servers() -> Vec<CodexMcpServer> {
     ]
 }
 
-/// Review of 7ca0e78: Codex forwards its MCP server only the variables
-/// named in `env_vars`, and the front desk's marker was not one of them,
-/// so a Codex front desk's MCP listed the ordinary tools and no
-/// `route_chat`. Both transports build the same MCP config.
+/// Read-only is approval policy `never`, under which Codex fails an MCP call
+/// that wants approval, so the host's bookkeeping tools are approved ahead
+/// and nothing else is. Both transports build the same MCP config.
 #[test]
-fn a_codex_front_desk_hands_its_marker_to_the_mcp_and_an_ordinary_chat_does_not() {
-    let servers = person_servers();
-    let desk = codex_request(true, &servers);
-    let ordinary = codex_request(false, &[]);
-    let marker = "\"OCTIQ_HOOK_PORT\",\"OCTIQ_FRONT_DESK\"]";
-    // Read-only is approval policy `never`, under which Codex fails an
-    // MCP call that wants approval: a live probe's route_chat did. A
-    // front desk has route_chat approved, an ordinary chat request_access;
-    // each only puts a card up, and nothing else is approved.
-    let approve = "-c 'mcp_servers.octiq.tools.route_chat.approval_mode=\"approve\"'";
-    for line in [
-        CODEX.build_command(&desk),
-        codex_exec_command(&desk, &CODEX),
-    ] {
-        assert!(line.contains(marker), "{line}");
-        assert!(line.contains(approve), "{line}");
-        assert_eq!(line.matches("approval_mode").count(), 1, "{line}");
-    }
+fn codex_approves_the_hosts_bookkeeping_tools_and_nothing_else() {
+    let ordinary = codex_request(&[]);
     let ask_access = "-c 'mcp_servers.octiq.tools.request_access.approval_mode=\"approve\"'";
     for line in [
         CODEX.build_command(&ordinary),
         codex_exec_command(&ordinary, &CODEX),
     ] {
-        assert!(!line.contains("OCTIQ_FRONT_DESK"), "{line}");
-        assert!(!line.contains("route_chat"), "{line}");
         // Access requests use a card.
         assert!(line.contains(ask_access), "{line}");
         assert_eq!(
@@ -574,47 +511,9 @@ fn a_codex_front_desk_hands_its_marker_to_the_mcp_and_an_ordinary_chat_does_not(
     // a lone tools entry would be an invalid server to Codex.
     let bare = AgentCommand {
         mcp_config: None,
-        ..codex_request(true, &[])
+        ..codex_request(&[])
     };
     assert!(!CODEX.build_command(&bare).contains("mcp_servers.octiq"));
-}
-
-/// Codex has no `--tools ''` and no `--strict-mcp-config`: a front desk
-/// turns off every feature that brings a tool, and each of the person's
-/// own MCP servers by name. An ordinary Codex chat keeps all of them.
-#[test]
-fn a_codex_front_desk_turns_off_its_own_tools_and_the_persons_mcp_servers() {
-    let servers = person_servers();
-    let desk = codex_request(true, &servers);
-    for line in [
-        CODEX.build_command(&desk),
-        codex_exec_command(&desk, &CODEX),
-    ] {
-        for feature in CODEX_FRONT_DESK_FEATURES_OFF {
-            assert!(
-                line.contains(&format!(" --disable {feature}")),
-                "{feature}: {line}"
-            );
-        }
-        assert!(line.contains("-c 'web_search=\"disabled\"'"), "{line}");
-        assert!(
-            line.contains("-c 'mcp_servers.node_repl={command=\"false\",enabled=false}'"),
-            "{line}"
-        );
-        assert!(
-            line.contains("-c 'mcp_servers.sentry={url=\"http://127.0.0.1:9/\",enabled=false}'"),
-            "{line}"
-        );
-    }
-    let ordinary = codex_request(false, &servers);
-    for line in [
-        CODEX.build_command(&ordinary),
-        codex_exec_command(&ordinary, &CODEX),
-    ] {
-        assert!(!line.contains(" --disable "), "{line}");
-        assert!(!line.contains("enabled=false"), "{line}");
-        assert!(!line.contains("web_search"), "{line}");
-    }
 }
 
 const PLAYWRIGHT_ENTRY: &str =
@@ -639,7 +538,7 @@ fn browser_worker<'a>(
         codex_worker_playwright: playwright,
         codex_worker_desktop: false,
         codex_worker_servers: &[],
-        ..codex_request(false, servers)
+        ..codex_request(servers)
     }
 }
 
@@ -767,19 +666,6 @@ fn with_desktop_tools_a_codex_worker_keeps_plugins_and_the_two_servers_only() {
     let line = CODEX.build_command(&both);
     assert!(line.contains("mcp_servers.octiq_playwright="), "{line}");
     assert!(!line.contains("s3cret-value"), "no env value: {line}");
-    // A front desk never gets it, whatever the flag says.
-    let desk = AgentCommand {
-        front_desk: true,
-        codex_worker_desktop: true,
-        codex_worker_servers: &[],
-        ..browser_worker(&servers, None)
-    };
-    let line = CODEX.build_command(&desk);
-    assert!(line.contains(" --disable plugins"), "{line}");
-    assert!(
-        line.contains("mcp_servers.cua_repl={command=\"false\",enabled=false}"),
-        "{line}"
-    );
 }
 
 #[test]
@@ -790,7 +676,7 @@ fn the_desktop_servers_are_found_by_name_and_carry_codexs_own_timeout() {
             {"name":"node_repl","enabled":true,"transport":{"type":"stdio","command":"node_repl"}},
             {"name":"sentry","enabled":true,"transport":{"type":"streamable_http","url":"https://x"}}
         ]"#;
-    let servers = codex_front_desk_mcp_servers(listed).unwrap();
+    let servers = codex_mcp_servers(listed).unwrap();
     let found: Vec<_> = codex_desktop_servers(&servers)
         .into_iter()
         .map(|s| (s.name.as_str(), s.startup_timeout_secs))
@@ -1000,32 +886,9 @@ fn a_codex_worker_keeps_only_the_servers_its_agent_names() {
     );
 }
 
-/// A name is the host's to keep for a worker alone: a front desk stays
-/// isolated even when one is handed in, and so does an ordinary chat's
-/// launch (which keeps the person's servers anyway).
 #[test]
-fn a_front_desk_or_lite_chat_stays_isolated_whatever_it_is_handed() {
+fn a_lite_claude_chat_stays_isolated_whatever_it_is_handed() {
     let servers = desktop_servers();
-    let keep = vec!["cua_repl".to_string()];
-    let desk = AgentCommand {
-        access: Some(Access::Full),
-        codex_worker_servers: &keep,
-        orchestration_worker: true,
-        ..codex_request(true, &servers)
-    };
-    for line in [
-        CODEX.build_command(&desk),
-        codex_exec_command(&desk, &CODEX),
-    ] {
-        assert!(line.contains(" --disable plugins"), "{line}");
-        assert!(
-            line.contains("mcp_servers.cua_repl={command=\"false\",enabled=false}"),
-            "{line}"
-        );
-    }
-    let claude = CLAUDE.build_command(&desk);
-    assert!(claude.contains("--strict-mcp-config"), "{claude}");
-    assert!(claude.contains("--tools ''"), "{claude}");
     let lite = AgentCommand {
         lite: true,
         access: Some(Access::Full),
@@ -1067,37 +930,23 @@ fn the_listing_says_whether_a_server_is_enabled() {
     let json = r#"[{"name":"codex_app","enabled":false,"transport":{"type":"stdio"},"startup_timeout_sec":10.0},
             {"name":"cua_repl","enabled":true,"transport":{"type":"stdio"},"startup_timeout_sec":120.0},
             {"name":"old","transport":{"type":"stdio"}}]"#;
-    let servers = codex_front_desk_mcp_servers(json).unwrap();
+    let servers = codex_mcp_servers(json).unwrap();
     assert_eq!(
         servers.iter().map(|s| s.enabled).collect::<Vec<_>>(),
         [false, true, true]
     );
 }
 
-/// A front desk keeps full isolation whatever it is handed, and an
-/// ordinary chat is untouched.
+/// An ordinary chat is untouched, whatever it is handed.
 #[test]
 fn the_browser_reaches_workers_only() {
     let servers = person_servers();
     let entry = browser();
-    let desk = AgentCommand {
-        codex_worker_playwright: Some(&entry),
-        codex_worker_desktop: false,
-        codex_worker_servers: &[],
-        ..codex_request(true, &servers)
-    };
-    for line in [
-        CODEX.build_command(&desk),
-        codex_exec_command(&desk, &CODEX),
-    ] {
-        assert!(!line.contains("octiq_playwright"), "{line}");
-        assert!(line.contains(" --disable plugins"), "{line}");
-    }
     let ordinary = AgentCommand {
         codex_worker_playwright: Some(&entry),
         codex_worker_desktop: false,
         codex_worker_servers: &[],
-        ..codex_request(false, &servers)
+        ..codex_request(&servers)
     };
     for line in [
         CODEX.build_command(&ordinary),
@@ -1141,48 +990,18 @@ fn a_claude_worker_gets_the_browser_config_and_no_other_launch_does() {
     let line = CLAUDE.build_command(&real);
     assert!(line.contains("worker-mcp-"), "{line}");
     assert!(!line.contains("s3cret-value"), "{line}");
-    for other in [
-        AgentCommand {
-            orchestration_worker: false,
-            ..AgentCommand {
-                claude_worker_mcp: Some(browser),
-                ..browser_worker(&[], None)
-            }
-        },
-        AgentCommand {
-            front_desk: true,
+    let other = AgentCommand {
+        orchestration_worker: false,
+        ..AgentCommand {
             claude_worker_mcp: Some(browser),
             ..browser_worker(&[], None)
-        },
-    ] {
-        let line = CLAUDE.build_command(&other);
-        assert!(!line.contains("worker-browser"), "{line}");
-    }
+        }
+    };
+    let line = CLAUDE.build_command(&other);
+    assert!(!line.contains("worker-browser"), "{line}");
     assert!(!CLAUDE
         .build_command(&browser_worker(&[], None))
         .contains("worker-browser"));
-}
-
-/// The host prompt a Codex front desk gets is the front desk's, not the
-/// one describing orchestration and the vault it cannot reach.
-#[test]
-fn a_codex_front_desk_is_told_it_only_routes() {
-    let desk = codex_front_desk_instructions(Some("gpt-5.6-luna"), Some("low"), Some(Access::Read));
-    assert!(desk.starts_with(FRONT_DESK_PROMPT), "{desk}");
-    assert!(desk.contains("model: gpt-5.6-luna"), "{desk}");
-    for absent in [ORCHESTRATION_PROMPT, MEMORY_VAULT_PROMPT, FEEDBACK_PROMPT] {
-        assert!(!desk.contains(absent));
-    }
-    let servers = person_servers();
-    let exec = codex_exec_command(&codex_request(true, &servers), &CODEX);
-    assert!(exec.contains("You are an OctiqFlow front desk"), "{exec}");
-    assert!(
-        !exec.contains("orchestration tools are a host-owned"),
-        "{exec}"
-    );
-    let ordinary = codex_exec_command(&codex_request(false, &[]), &CODEX);
-    assert!(!ordinary.contains("You are an OctiqFlow front desk"));
-    assert!(ordinary.contains("orchestration tools are a host-owned"));
 }
 
 #[test]
@@ -1194,7 +1013,7 @@ fn the_persons_codex_mcp_servers_are_read_from_codex_mcp_list() {
             {"name":"sentry","enabled":true,"transport":{"type":"streamable_http","url":"https://mcp.sentry.dev/mcp"}}
         ]"#;
     assert_eq!(
-        codex_front_desk_mcp_servers(listed).unwrap(),
+        codex_mcp_servers(listed).unwrap(),
         vec![
             CodexMcpServer {
                 name: "chatgpt-bridge".into(),
@@ -1217,18 +1036,13 @@ fn the_persons_codex_mcp_servers_are_read_from_codex_mcp_list() {
         ],
         "ours is set on the command line; a disabled one is turned off all the same"
     );
-    assert_eq!(codex_front_desk_mcp_servers("[]").unwrap(), vec![]);
+    assert_eq!(codex_mcp_servers("[]").unwrap(), vec![]);
     // A list it cannot read, or a name it cannot write as a config key,
     // stops the launch rather than leave a server on.
-    assert!(codex_front_desk_mcp_servers("Not logged in").is_err());
-    assert!(
-        codex_front_desk_mcp_servers(r#"[{"name":"a.b","transport":{"type":"stdio"}}]"#).is_err()
-    );
-    assert!(
-        codex_front_desk_mcp_servers(r#"[{"name":"x' -c y","transport":{"type":"stdio"}}]"#)
-            .is_err()
-    );
-    assert!(codex_front_desk_mcp_servers(r#"[{"transport":{"type":"stdio"}}]"#).is_err());
+    assert!(codex_mcp_servers("Not logged in").is_err());
+    assert!(codex_mcp_servers(r#"[{"name":"a.b","transport":{"type":"stdio"}}]"#).is_err());
+    assert!(codex_mcp_servers(r#"[{"name":"x' -c y","transport":{"type":"stdio"}}]"#).is_err());
+    assert!(codex_mcp_servers(r#"[{"transport":{"type":"stdio"}}]"#).is_err());
 }
 
 /// Feedback 57fbac34: the worker prompt, the card and the snapshot gave
@@ -1316,8 +1130,8 @@ fn providers_share_exact_host_bookkeeping_rules_and_keep_work_gated() {
         .collect();
     assert_eq!(actual, expected);
     for line in [
-        CODEX.build_command(&codex_request(false, &[])),
-        codex_exec_command(&codex_request(false, &[]), &CODEX),
+        CODEX.build_command(&codex_request(&[])),
+        codex_exec_command(&codex_request(&[]), &CODEX),
     ] {
         let actual: BTreeSet<_> = line
             .split("mcp_servers.octiq.tools.")
@@ -1425,7 +1239,7 @@ fn pi_request<'a>(mcp: &'a Path) -> AgentCommand<'a> {
         effort: Some("minimal"),
         lite: false,
         mcp_config: Some(mcp),
-        ..codex_request(false, &[])
+        ..codex_request(&[])
     }
 }
 
@@ -1668,16 +1482,6 @@ fn pi_tool_lists_follow_access_and_role() {
     });
     assert!(full_worker.contains("mcp__octiq__*'"), "{full_worker}");
     assert!(full_worker.contains(" -ne --no-mcp "), "{full_worker}");
-    // A front desk is read-only whatever it was asked for, with one tool.
-    let desk = line(AgentCommand {
-        access: Some(Access::Full),
-        front_desk: true,
-        ..pi_request(&mcp)
-    });
-    assert!(desk.contains("--tools 'mcp__octiq__route_chat'"), "{desk}");
-    assert!(desk.contains("-ne --no-mcp"));
-    assert!(!desk.contains("builtin:mcp"), "{desk}");
-    assert!(desk.contains("--no-skills --no-prompt-templates --no-context-files"));
 }
 
 #[test]
@@ -1779,27 +1583,11 @@ fn a_pi_launch_says_what_each_access_level_does_and_never_widens_auto() {
 }
 
 #[test]
-fn a_front_desk_pi_is_told_only_what_it_is() {
-    let dir = crate::test_dir::TestDir::new("pi-front-desk");
-    let mcp = dir.join("octiq-ask.json");
-    let (_, prompt) = pi_launch(&AgentCommand {
-        front_desk: true,
-        ..pi_request(&mcp)
-    });
-    assert!(
-        prompt.starts_with("You are an OctiqFlow front desk."),
-        "{prompt}"
-    );
-    assert!(!prompt.contains("octiq-diagram"));
-    assert!(!prompt.contains("mcp__octiq__"));
-}
-
-#[test]
 fn a_pi_launch_without_its_mcp_files_is_refused_not_run_ungated() {
     let refused = provider_for(AgentKind::Pi)
         .prepare_launch(&AgentCommand {
             mcp_config: None,
-            ..codex_request(false, &[])
+            ..codex_request(&[])
         })
         .unwrap_err();
     assert!(refused.contains("no approval gate"), "{refused}");
@@ -2194,73 +1982,55 @@ fn event_contract_normalizes_different_full_stops() {
 fn every_provider_is_told_that_a_bang_message_is_a_command() {
     const RULE: &str = "A user message that starts with `!` is a shell command: run it verbatim";
     let mcp = Some(Path::new("octiq-ask.json"));
-    let claude = |front_desk: bool, mcp: Option<&'static Path>| {
+    let claude = |mcp: Option<&'static Path>| {
         provider_for(AgentKind::Claude).build_command(&AgentCommand {
             mcp_config: mcp,
-            front_desk,
-            ..codex_request(false, &[])
+            ..codex_request(&[])
         })
     };
-    assert!(claude(false, mcp).contains(RULE));
-    assert!(claude(false, None).contains(RULE));
+    assert!(claude(mcp).contains(RULE));
+    assert!(claude(None).contains(RULE));
 
     // Codex: what the app-server is handed, and the `exec` command line.
     assert!(codex_developer_instructions(None, None, None, None, true, false).contains(RULE));
-    let exec = codex_exec_command(&codex_request(false, &[]), &CODEX);
+    let exec = codex_exec_command(&codex_request(&[]), &CODEX);
     assert!(exec.contains(RULE), "{exec}");
 
     let dir = crate::test_dir::TestDir::new("pi-bang");
     let pi_mcp = dir.join("octiq-ask.json");
-    let pi = |front_desk| {
-        pi_launch(&AgentCommand {
-            mcp_config: Some(&pi_mcp),
-            ..codex_request(front_desk, &[])
-        })
-        .1
-    };
-    assert!(pi(false).contains(RULE));
+    let pi = pi_launch(&AgentCommand {
+        mcp_config: Some(&pi_mcp),
+        ..codex_request(&[])
+    })
+    .1;
+    assert!(pi.contains(RULE));
     assert!(antigravity_rules(AntigravityRole::Chat(Access::Read)).contains(RULE));
-
-    // A front desk has no shell to run it with.
-    assert!(!claude(true, mcp).contains(RULE));
-    assert!(!codex_exec_command(&codex_request(true, &[]), &CODEX).contains(RULE));
-    assert!(!pi(true).contains(RULE));
-    assert!(!antigravity_rules(AntigravityRole::FrontDesk).contains(RULE));
 }
 
-/// The person's preferences end every provider's system prompt — the
-/// front desk's and a clean chat's too — and nothing changes without them.
+/// The person's preferences end every provider's system prompt — a clean
+/// chat's too — and nothing changes without them.
 #[test]
 fn every_provider_carries_the_persons_preferences() {
     let words = crate::personal_preferences::prompt("Reply in Malay.").unwrap();
     let prefs = Some(words.as_str());
-    let claude = |front_desk: bool, mcp: Option<&'static Path>, preferences| {
+    let claude = |mcp: Option<&'static Path>, preferences| {
         provider_for(AgentKind::Claude).build_command(&AgentCommand {
             mcp_config: mcp,
-            front_desk,
             preferences,
-            ..codex_request(false, &[])
+            ..codex_request(&[])
         })
     };
     let mcp = Some(Path::new("octiq-ask.json"));
 
-    let chat = claude(false, mcp, prefs);
+    let chat = claude(mcp, prefs);
     assert_eq!(chat.matches("--append-system-prompt").count(), 1, "{chat}");
     assert!(chat.contains("Reply in Malay."), "{chat}");
     // After the host's own rules, so the person has the last word.
     assert!(chat.find("Docspace may contain").unwrap() < chat.find("Reply in Malay.").unwrap());
-    assert!(!claude(false, mcp, None).contains("personal preferences"));
-
-    let desk = claude(true, mcp, prefs);
-    let system = desk.split("--system-prompt ").nth(1).unwrap();
-    assert!(
-        system.contains("You are an OctiqFlow front desk."),
-        "{desk}"
-    );
-    assert!(system.contains("Reply in Malay."), "{desk}");
+    assert!(!claude(mcp, None).contains("personal preferences"));
 
     // No OctiqFlow MCP at all: the preferences still go in, last.
-    let bare = claude(false, None, prefs);
+    let bare = claude(None, prefs);
     assert!(
         bare.contains(&format!(
             "--append-system-prompt {}",
@@ -2275,44 +2045,25 @@ fn every_provider_carries_the_persons_preferences() {
     let (line, prompt) = pi_launch(&AgentCommand {
         preferences: prefs,
         mcp_config: Some(&pi_mcp),
-        ..codex_request(false, &[])
+        ..codex_request(&[])
     });
     assert!(prompt.contains("Reply in Malay."));
     assert!(prompt.find("Docspace may contain").unwrap() < prompt.find("Reply in Malay.").unwrap());
     assert!(!line.contains("Reply in Malay."), "{line}");
-    let (_, desk) = pi_launch(&AgentCommand {
-        preferences: prefs,
-        mcp_config: Some(&pi_mcp),
-        ..codex_request(true, &[])
-    });
-    assert!(
-        desk.starts_with("You are an OctiqFlow front desk."),
-        "{desk}"
-    );
-    assert!(desk.contains("Reply in Malay."), "{desk}");
 
     let exec = codex_exec_command(
         &AgentCommand {
             preferences: prefs,
-            ..codex_request(false, &[])
+            ..codex_request(&[])
         },
         &CODEX,
     );
     assert!(exec.contains("developer_instructions="), "{exec}");
     assert!(exec.contains("Reply in Malay."), "{exec}");
-    let desk_exec = codex_exec_command(
-        &AgentCommand {
-            preferences: prefs,
-            ..codex_request(true, &[])
-        },
-        &CODEX,
-    );
-    assert!(desk_exec.contains("Reply in Malay."), "{desk_exec}");
 
     for role in [
         AntigravityRole::Chat(Access::Edits),
         AntigravityRole::Worker(Access::Auto),
-        AntigravityRole::FrontDesk,
     ] {
         let rules = antigravity_rules_with(role, prefs);
         assert!(rules.ends_with("Reply in Malay.\n"), "{rules}");
@@ -2467,19 +2218,6 @@ fn antigravity_gets_octiqflows_plugin_through_an_added_folder() {
         unset.contains(" --mode plan") && unset.ends_with(&plugin_arg("chat-read")),
         "{unset}"
     );
-    // A front desk is read-only, gets no folder of the chat's, and none
-    // of the person's slash commands.
-    let dirs = ["/repo".to_owned()];
-    let desk = ANTIGRAVITY.build_command(&AgentCommand {
-        front_desk: true,
-        extra_dirs: &dirs,
-        sandbox_roots: &[],
-        ..agy_request(Some(Access::Full), Some(mcp))
-    });
-    assert!(desk.contains(" --mode plan"), "{desk}");
-    assert!(!desk.contains("'/repo'"), "{desk}");
-    assert!(desk.contains(&format!(" --add-dir {}", plugin_arg("front-desk"))));
-    assert!(desk.ends_with(" --disable-slash-commands"), "{desk}");
     // No MCP config, no plugin and nothing to prepare.
     let bare = ANTIGRAVITY.build_command(&agy_request(Some(Access::Edits), None));
     assert!(!bare.contains("antigravity/"), "{bare}");
@@ -2520,15 +2258,10 @@ fn antigravity_gets_octiqflows_plugin_through_an_added_folder() {
     assert!(rules.contains("This chat runs at Auto access: every call runs without asking"));
     assert!(!antigravity_rules(AntigravityRole::Chat(Access::Edits))
         .contains("This chat is an OctiqFlow orchestration worker"));
-    assert_eq!(
-        antigravity_rules(AntigravityRole::FrontDesk),
-        FRONT_DESK_PROMPT
-    );
 }
 
 /// The card diagram is one paragraph, said the same way wherever a chat
-/// agent gets its host rules, and never to a front desk, which writes no
-/// reply of that kind.
+/// agent gets its host rules.
 #[test]
 fn every_chat_agent_is_told_the_card_diagram_in_the_same_words() {
     // The MCP server's instructions hold the paragraph word for word.
@@ -2555,8 +2288,6 @@ fn every_chat_agent_is_told_the_card_diagram_in_the_same_words() {
     assert!(!said(false).contains("octiq-diagram"));
     assert!(antigravity_rules(AntigravityRole::Chat(Access::Auto)).contains(DIAGRAM_PROMPT));
     assert!(antigravity_rules(AntigravityRole::Worker(Access::Auto)).contains(DIAGRAM_PROMPT));
-    assert!(!antigravity_rules(AntigravityRole::FrontDesk).contains("octiq-diagram"));
-    assert!(!FRONT_DESK_PROMPT.contains("octiq-diagram"));
     // Short all the same: every chat reads it at every launch.
     assert!(DIAGRAM_PROMPT.chars().count() <= 760);
     assert!(DIAGRAM_PROMPT.is_ascii());
@@ -2590,8 +2321,6 @@ fn every_chat_agent_is_told_the_media_block_in_the_same_words() {
     assert!(!said(false).contains("octiq-media"));
     assert!(antigravity_rules(AntigravityRole::Chat(Access::Auto)).contains(MEDIA_PROMPT));
     assert!(antigravity_rules(AntigravityRole::Worker(Access::Auto)).contains(MEDIA_PROMPT));
-    assert!(!antigravity_rules(AntigravityRole::FrontDesk).contains("octiq-media"));
-    assert!(!FRONT_DESK_PROMPT.contains("octiq-media"));
     // Short all the same: every chat reads it at every launch.
     assert!(MEDIA_PROMPT.chars().count() <= 560);
     assert!(MEDIA_PROMPT.is_ascii());

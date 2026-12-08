@@ -29,7 +29,7 @@ for (const name of ['readFileSync','readFile','writeFileSync','writeFile','creat
     });
   });
   await new Promise(resolve => server.listen(0,"127.0.0.1",resolve));
-  const child = spawn(process.execPath,["--require",preload,path.join(__dirname,"octiq-ask.cjs")],{env:{...process.env,OCTIQ_CHAT_KEY:"chat:current",OCTIQ_SESSION_KEY:"room:seat",OCTIQ_FRONT_DESK:"",OCTIQ_ORCHESTRATION_ATTEMPT:"test-worker",OCTIQ_ROOT:path.join(root,"profile"),OCTIQ_HOOK_PORT:String(server.address().port),OCTIQ_CHAT_CAPABILITY:"test-capability"},stdio:["pipe","pipe","inherit"]});
+  const child = spawn(process.execPath,["--require",preload,path.join(__dirname,"octiq-ask.cjs")],{env:{...process.env,OCTIQ_CHAT_KEY:"chat:current",OCTIQ_SESSION_KEY:"room:seat",OCTIQ_ORCHESTRATION_ATTEMPT:"test-worker",OCTIQ_ROOT:path.join(root,"profile"),OCTIQ_HOOK_PORT:String(server.address().port),OCTIQ_CHAT_CAPABILITY:"test-capability"},stdio:["pipe","pipe","inherit"]});
   const pending = new Map(); let id = 0;
   readline.createInterface({input:child.stdout}).on("line",line => { const m=JSON.parse(line); pending.get(m.id)?.(m.result); pending.delete(m.id); });
   const rpc = (method,params={}) => new Promise(resolve => { const n=++id; pending.set(n,resolve); child.stdin.write(JSON.stringify({jsonrpc:"2.0",id:n,method,params})+"\n"); });

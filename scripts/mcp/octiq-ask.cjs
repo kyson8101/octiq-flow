@@ -717,78 +717,6 @@ const HANDOVER = {
   },
 };
 
-/** A front-desk chat (team::front_desk_brief) routes the person and does
- *  nothing else: it is offered route_chat and no other tool. The host
- *  refuses every other hook from it by the chat's identity regardless. */
-const IS_FRONT_DESK = !!String(process.env.OCTIQ_FRONT_DESK || "").trim();
-
-const ROUTE_CHAT = {
-  name: "route_chat",
-  description:
-    "Front desk only: propose a new chat between the person and one registered " +
-    "agent, carrying a brief of what they want. The host checks the agent and " +
-    "the project it may work in, then shows the person a card with the agent, " +
-    "the project and your brief; nothing is created unless THEY confirm it, and " +
-    "the new chat runs on the agent's own registered settings. Returns at once. " +
-    "Call it again with a new requestId to revise the proposal; that replaces " +
-    "the card. Ask the person instead when the request fits more than one agent, " +
-    "and say so instead when it fits none.",
-  inputSchema: {
-    type: "object",
-    properties: {
-      agent: {
-        type: "string",
-        minLength: 1,
-        description: "The registered agent's id from your roster (or its exact name).",
-      },
-      project: {
-        type: "string",
-        description:
-          "A registered project's id or name. A project agent's own project is " +
-          "the default; leave it out for an agent that works in any project to " +
-          "use the home workspace.",
-      },
-      brief: {
-        type: "string",
-        minLength: 1,
-        maxLength: 8000,
-        description:
-          "For the agent, who has not seen this chat: what the person wants, the " +
-          "goal, and every constraint, name, link and detail they gave. Invent nothing.",
-      },
-      attachments: {
-        type: "array",
-        maxItems: 20,
-        items: { type: "string" },
-        description:
-          "Paths listed under \"Attachments:\" in the person's messages that " +
-          "the agent should get. The host copies them where the new chat can open them. Pass files through attachments; do not paste their paths into the brief.",
-      },
-      purpose: {
-        type: "string",
-        enum: ["work", "discuss"],
-        description:
-          "\"discuss\" when the person wants to talk something through (brainstorm, " +
-          "explore an idea, ask questions) rather than have something done: the chat's " +
-          "first message says it is a discussion. \"work\" is the default. Either way " +
-          "the chat opens on the agent's own settings, like any chat.",
-      },
-      requestId: {
-        type: "string",
-        minLength: 1,
-        maxLength: 128,
-        description: "A unique id for this proposal. Reuse it only to retry this exact call.",
-      },
-    },
-    required: ["agent", "brief", "requestId"],
-    additionalProperties: false,
-  },
-  // Read-only from the agent's side: it only shows a card, and nothing is
-  // created until the person confirms. It must say so, or Claude's plan mode
-  // (a front desk runs read-only) asks before the --allowedTools rule is read.
-  annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
-};
-
 const HANDOVER_ASK = {
   name: "handover_ask",
   description:
@@ -856,64 +784,6 @@ const HANDOVER_OUTCOME = {
     additionalProperties: false,
   },
 };
-
-/** The front desk proposing a chat. Only documented fields cross: who and
- *  where are checked, and the new chat's settings chosen, by the host. */
-function callRoute(args = {}) {
-  const text = (value) => (typeof value === "string" ? value : "");
-  const body = {
-    agent: text(args.agent),
-    ...(text(args.project).trim() ? { project: text(args.project) } : {}),
-    brief: text(args.brief),
-    attachments: Array.isArray(args.attachments)
-      ? args.attachments.filter((item) => typeof item === "string")
-      : [],
-    // Only the one value the host words differently; any other word is work.
-    ...(args.purpose === "discuss" ? { purpose: "discuss" } : {}),
-    requestId: text(args.requestId),
-  };
-  return new Promise((resolve, reject) => {
-    if (!CHAT_KEY) return reject(hostError("This tool requires an OctiqFlow chat.", "scope-refused"));
-    let port;
-    try {
-      port = hookPort();
-    } catch {
-      return reject(hostError("OctiqFlow is not reachable."));
-    }
-    const payload = JSON.stringify({
-      chatKey: CHAT_KEY,
-      sessionKey: process.env.OCTIQ_SESSION_KEY || CHAT_KEY,
-      launchId: process.env.OCTIQ_LAUNCH_ID || undefined,
-      args: body,
-    });
-    const req = http.request(
-      { host: "127.0.0.1", port, path: "/hook/route", method: "POST", headers: hookHeaders(payload) },
-      (res) => {
-        let out = "";
-        res.on("data", (chunk) => (out += chunk));
-        res.on("end", () => {
-          try {
-            const answer = JSON.parse(out);
-            if (res.statusCode < 200 || res.statusCode >= 300 || answer.error) {
-              reject(hostError(answer.error || `OctiqFlow returned ${res.statusCode}.`, answer.outcome));
-            } else {
-              resolve(answer.result?.text || "OctiqFlow showed the person the card.");
-            }
-          } catch {
-            reject(new Error("OctiqFlow gave no answer."));
-          }
-        });
-      },
-    );
-    req.on("error", () => reject(hostError("OctiqFlow could not be reached.")));
-    req.setTimeout(60 * 1000, () => {
-      req.destroy();
-      reject(hostError("The call timed out. Retry with the same requestId to read what was recorded.", "host-timeout"));
-    });
-    req.write(payload);
-    req.end();
-  });
-}
 
 /** One call back along a confirmed handover. Only documented fields cross:
  *  which chat is on the other end is the host's to say, never these. */
@@ -1348,7 +1218,7 @@ const WORKER_SERVERS_AVAILABLE = {
     "the person's Claude settings), codex for Codex workers (the servers Codex lists as enabled), and claudeError or codexError when a list " +
     "cannot be read. Every worker already has OctiqFlow's tools, Playwright and whatever its registered agent names, so those are not listed. " +
     "Name a server on a task only when the task needs it: each one adds its tools to every model call that worker makes, which costs tokens " +
-    "on every call. The person sees the list on the plan card and approves it. Workers, front desks and room seats are refused.",
+    "on every call. The person sees the list on the plan card and approves it. Workers and room seats are refused.",
   inputSchema: { type: "object", properties: {}, additionalProperties: false },
   annotations: {
     title: "List MCP servers for workers",
@@ -1605,7 +1475,7 @@ const ORCHESTRATION_PEER_ASK = {
     "lead chat's folder, read-only with no orchestration tools, and returns the answer here. " +
     "Your brief lists your teammates and their ids. At most 5 asks per worker attempt, or 5 " +
     "from a lead chat in any hour; long answers are cut. Asking yourself, someone off your " +
-    "team, or an unregistered agent is refused, as is a front desk or an additional agent " +
+    "team, or an unregistered agent is refused, as is an additional agent " +
     "in a room. The answer is advice: you still own the work and verify before acting on it.",
   inputSchema: {
     type: "object",
@@ -1641,7 +1511,7 @@ const ORCHESTRATION_PEER_REQUEST = {
     "while nothing is running: a gate that is open while the teammate's turn still runs is " +
     "working time. Refused: someone off your team (the " +
     "refusal names your teammates), yourself, a teammate on a lead-only model, a project or " +
-    "repository the teammate or you may not work in, a front desk, and an additional agent " +
+    "repository the teammate or you may not work in, and an additional agent " +
     "in a room. A peer-request task cannot be split, revised or passed on, you cannot send " +
     "its worker a message or answer its gates (only the person does), and its worker " +
     "cannot make a peer request. For a question, use orchestration_peer_ask.",
@@ -1693,7 +1563,7 @@ const WORKSPACE_TOOLS = [
 
 const ORCHESTRATION_WORKSPACE_CLEANUP_REQUEST = {
   name: "orchestration_workspace_cleanup_request",
-  description: "Ask the person on ONE card to clean up every eligible finished task worktree and close every eligible mission. Default: the runs this chat coordinates (runId limits it to one). From any of the person's own chats, runIds (1-50 distinct ids) names FINISHED runs (completed, failed or stopped, no worker, open decision or batch) it does not coordinate; an unfinished or unknown one is returned in keptRuns with the host's reason. Never implicit: there is no 'all runs'. Workers, front desks and room seats are refused. Results come back to the chat that asked. The host refreshes merge evidence and lists the exact task/mission, branch, path, HEAD, base branch and at-stake ignored-file count. This call removes nothing. Approve rechecks those exact items and HEADs through existing Cleanup and mission Close guards, one at a time; changed or unsafe items are kept with reasons. A result is removed only when the item's folders were on disk and are gone now, already-gone when this answer removed no folder or not all (record closed), else kept. keptWorktrees lists the runs' worktree folders still on disk and not on the card, each with why. No Abandon or Archive is included. Codex returns pending before its MCP deadline: end the turn and wait for the host notification containing the decision and per-item results. If preparing a large batch takes over 40 seconds, the call returns preparing and the host notifies when the card is ready. Other providers may wait briefly; an unanswered card stays pending and the eventual result is a notification. Do not repeat a pending request. Empty batches create no card.",
+  description: "Ask the person on ONE card to clean up every eligible finished task worktree and close every eligible mission. Default: the runs this chat coordinates (runId limits it to one). From any of the person's own chats, runIds (1-50 distinct ids) names FINISHED runs (completed, failed or stopped, no worker, open decision or batch) it does not coordinate; an unfinished or unknown one is returned in keptRuns with the host's reason. Never implicit: there is no 'all runs'. Workers and room seats are refused. Results come back to the chat that asked. The host refreshes merge evidence and lists the exact task/mission, branch, path, HEAD, base branch and at-stake ignored-file count. This call removes nothing. Approve rechecks those exact items and HEADs through existing Cleanup and mission Close guards, one at a time; changed or unsafe items are kept with reasons. A result is removed only when the item's folders were on disk and are gone now, already-gone when this answer removed no folder or not all (record closed), else kept. keptWorktrees lists the runs' worktree folders still on disk and not on the card, each with why. No Abandon or Archive is included. Codex returns pending before its MCP deadline: end the turn and wait for the host notification containing the decision and per-item results. If preparing a large batch takes over 40 seconds, the call returns preparing and the host notifies when the card is ready. Other providers may wait briefly; an unanswered card stays pending and the eventual result is a notification. Do not repeat a pending request. Empty batches create no card.",
   inputSchema: { type: "object", properties: {
     runId: { type: "string", minLength: 1, description: "One run this chat coordinates. Omit for every run it coordinates." },
     runIds: { type: "array", minItems: 1, maxItems: 50, uniqueItems: true, items: { type: "string", minLength: 1 }, description: "Finished runs to propose, coordinated by this chat or not. Not with runId." },
@@ -1848,7 +1718,7 @@ const AGENT_UPDATE = agentTool("update", "Agents mode: propose changing one regi
 const AGENT_POLICY_UPDATE = agentTool("policy_update", "Agents mode: propose replacing the shared agent policy, the person's rules that every registered agent's brief starts with, ahead of its own standing instructions and role. Pass the whole new text; \"\" clears it." + AGENT_APPROVAL, {
   policy: { type: "string", maxLength: 4000, description: "The whole new policy text." },
 }, ["policy"], false);
-const AGENT_DELETE = agentTool("delete", "Agents mode: propose removing one registered agent. Its direct reports move up to its own manager, and its memory note in the vault is kept. The card shows the agent and what moves. An agent with work in progress is refused, before any card and again when one is answered: a task of its being prepared, running, blocked on an open decision or due an automatic retry, a workspace being prepared or cleaned up for one, or a peer request in flight that it asked for or was asked to do. So is an agent whose own conversation coordinates a run that has neither finished nor been stopped, and one in the middle of a turn in a conversation it leads or its front-desk chat; a head or front desk that is merely idle is not held. The refusal says which it is, and for tasks how many and in which runs; stop them or wait, then propose it again. Its unfinished tasks that nobody is working on do not stop it: the card says how many, and none of them starts as an agent that is gone, so reassign them with orchestration_task_reassign." + AGENT_APPROVAL, {
+const AGENT_DELETE = agentTool("delete", "Agents mode: propose removing one registered agent. Its direct reports move up to its own manager, and its memory note in the vault is kept. The card shows the agent and what moves. An agent with work in progress is refused, before any card and again when one is answered: a task of its being prepared, running, blocked on an open decision or due an automatic retry, a workspace being prepared or cleaned up for one, or a peer request in flight that it asked for or was asked to do. So is an agent whose own conversation coordinates a run that has neither finished nor been stopped, and one in the middle of a turn in a conversation it leads; a head that is merely idle is not held. The refusal says which it is, and for tasks how many and in which runs; stop them or wait, then propose it again. Its unfinished tasks that nobody is working on do not stop it: the card says how many, and none of them starts as an agent that is gone, so reassign them with orchestration_task_reassign." + AGENT_APPROVAL, {
   agent: { type: "string", minLength: 1, description: "The agent to remove: its id or name from agent_list." },
 }, ["agent"], false);
 // Peer-help teams ride the same hook and the same card. A team tool names a
@@ -1917,14 +1787,7 @@ const BASE_SERVER_INSTRUCTIONS =
   "Use set_chat_title once the work is clear and when its focus changes. " +
   "Use create_artifact for a standalone reading document or an item-by-item review.";
 
-const FRONT_DESK_INSTRUCTIONS =
-  "You are a front desk. Use route_chat to propose a new chat between the person " +
-  "and the registered agent who should handle their request; the person confirms " +
-  "it on a card. You have no other tools.";
-
-const SERVER_INSTRUCTIONS = IS_FRONT_DESK
-  ? FRONT_DESK_INSTRUCTIONS
-  : ASK_USER_ENABLED
+const SERVER_INSTRUCTIONS = ASK_USER_ENABLED
   ? BASE_SERVER_INSTRUCTIONS +
     " Ask the person a decision question with ask_user, every question in one " +
     "call. Permission for an action with side effects is asked in the chat " +
@@ -1963,7 +1826,6 @@ async function handle(msg) {
       // Inert outside OctiqFlow: with no chat to answer into, offering the
       // chat-bound tools would only give the agent something that always
       // fails. Conversation reads now require the host launch capability too.
-      if (CHAT_KEY && IS_FRONT_DESK) return reply(msg.id, { tools: [ROUTE_CHAT] });
       return reply(msg.id, {
         tools: CHAT_KEY
           ? [
@@ -1986,24 +1848,6 @@ async function handle(msg) {
       });
 
     case "tools/call": {
-      if (IS_FRONT_DESK && msg.params?.name !== "route_chat") {
-        return reply(msg.id, {
-          isError: true,
-          outcome: hostOutcome("scope-refused"),
-          content: [{ type: "text", text: "A front desk only routes: route_chat is its one tool." }],
-        });
-      }
-      if (msg.params?.name === "route_chat") {
-        try {
-          const text = await callRoute(msg.params.arguments || {});
-          return reply(msg.id, { content: [{ type: "text", text }] });
-        } catch (error) {
-          return reply(msg.id, { outcome: error?.outcome,
-            isError: true,
-            content: [{ type: "text", text: error instanceof Error ? error.message : "The chat could not be proposed." }],
-          });
-        }
-      }
       if (/^(agent_|team_(create|update)$)/.test(String(msg.params?.name || ""))) {
         const tool = AGENT_TOOLS(IS_WORKER).find(candidate => candidate.name === msg.params.name);
         if (!CHAT_KEY || !tool) {

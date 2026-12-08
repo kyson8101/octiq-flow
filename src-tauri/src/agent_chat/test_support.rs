@@ -64,7 +64,6 @@ pub(super) fn build_command_with_mcp(
         mcp_config,
         persistent_authorizations: None,
         orchestration_worker: false,
-        front_desk: false,
         codex_user_mcp: &[],
         codex_worker_playwright: None,
         codex_worker_desktop: false,

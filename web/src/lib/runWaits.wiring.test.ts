@@ -68,7 +68,7 @@ describe("the app's hand-off of the cards the page holds", () => {
   });
 
   it("puts run decision cards in the main chat's existing tail only", () => {
-    expect(app).toMatch(/const decisions = conversationId && chatKindOf\(\{ key: keyFor\(conversationId\), worker: workerChat, frontDesk: frontDeskChats.has\(conversationId\) \}\) === "main"/);
+    expect(app).toMatch(/const decisions = conversationId && chatKindOf\(\{ key: keyFor\(conversationId\), worker: workerChat \}\) === "main"/);
     expect(app).toMatch(/<ChatRunDecisionCards[^>]+snapshot=\{orchestrationState.snapshot\}[^>]+chatKey=\{keyFor\(conversationId\)\}/s);
     expect(app).toContain("<>{refused}{handed}{plans}{decisions}</>");
     expect(app).toContain("tail={planTail}");

@@ -389,7 +389,7 @@ impl OrchestrationStore {
     }
 
     /// Durable worker identity outlives a settled attempt. The hook separately
-    /// refuses front desks and room seats before it drops its HookCaller.
+    /// refuses room seats before it drops its HookCaller.
     pub(crate) fn cleanup_request_runs(
         &self,
         actor: &str,

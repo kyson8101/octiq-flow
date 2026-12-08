@@ -55,7 +55,7 @@ describe("a finished turn's work stretch", () => {
   it("keeps subagents, skills, stopped calls, questions, decisions, and host events outside", () => {
     const special: Block[] = [tool("task", "done", "Task"), tool("skill", "done", "Skill"), tool("stopped", "stopped"),
       tool("question", "done", "mcp__octiq__ask_user"), tool("access", "done", "mcp__octiq__request_access"),
-      tool("route", "done", "mcp__octiq__route_chat"), { kind: "compacted", text: "history" }, { kind: "notice", text: "recovered" }];
+      { kind: "compacted", text: "history" }, { kind: "notice", text: "recovered" }];
     const messages = [message([tool("ordinary"), ...special, text("Done")])];
     expect(visible(messages)).toEqual([...special, text("Done")]);
     expect(turnFold(messages, { live: false, keepOut: () => true }).hidden.size).toBe(0);

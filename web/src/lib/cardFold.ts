@@ -33,7 +33,7 @@ export const SHORT_TEXT = 200;
  *  the people on a team may do with each other, which is what is being
  *  approved. `Other teams` is who leaves which team by joining this one. Left
  *  to the short-fact rule both folded to a size on every team card. */
-export const STRUCTURAL = new Set(["Head", "Front desk", "Direct report", "Direct reports", "Membership", "Other teams"]);
+export const STRUCTURAL = new Set(["Head", "Direct report","Direct reports", "Membership", "Other teams"]);
 
 /** How long a consequence may run and still be drawn whole. */
 export const STRUCTURAL_WHOLE = 160;

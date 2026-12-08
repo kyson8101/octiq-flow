@@ -21,7 +21,7 @@
 //! the chat at read since: only that it was opened there.
 //!
 //! **A record this build makes, confirms or finishes is born looked at.**
-//! Both constructors store `lift_settled`, and `prepare` sets it with the
+//! A new handover stores `lift_settled`, and `prepare` sets it with the
 //! settings it reads from the roster, so a chat this build opens at read
 //! because its agent is registered at read is never raised here when that
 //! registration changes: no standing rule raises a chat. Both are on disk
@@ -51,7 +51,7 @@
 //!
 //! - the record's agent is on the roster and registered above read;
 //! - the chat is that agent's own conversation (its lead record names the
-//!   agent), and not a front desk's or a worker's;
+//!   agent), and not a worker's;
 //! - the agent's scope covers the project the lead record names;
 //! - the chat index lists the chat, out of the trash, at exactly read:
 //!   anything else was changed since (a card's Upgrade, the access picker);
@@ -109,7 +109,6 @@ use crate::team::{self, TeamAgent};
 pub(crate) enum Left {
     AgentRemoved,
     RegisteredAtRead,
-    FrontDesk,
     Worker,
     AnotherAgents,
     OutOfScope,
@@ -123,7 +122,6 @@ impl Left {
         match self {
             Left::AgentRemoved => "agent removed",
             Left::RegisteredAtRead => "agent registered at read",
-            Left::FrontDesk => "a front desk's chat",
             Left::Worker => "a worker's chat",
             Left::AnotherAgents => "not that agent's conversation",
             Left::OutOfScope => "agent no longer works in the chat's project",
@@ -287,9 +285,6 @@ fn settle(
     let registered = agent.access;
     if rank(registered) <= rank(Access::Read) {
         return left(Left::RegisteredAtRead);
-    }
-    if team::front_desk_chat(team_path, key).is_some() {
-        return left(Left::FrontDesk);
     }
     match ledger.is_worker_chat(key) {
         Ok(false) => {}

@@ -3,27 +3,7 @@ use super::*;
 /// The chats that exist, newest first.
 pub fn chat_index_list() -> Vec<crate::chat_index::ChatMeta> {
     let _ = purge_deleted_chats();
-    visible_chats(crate::chat_index::list())
-}
-
-/// Every chat but the front-desk ones (`team::FrontDeskChat`), which no list,
-/// count or search ever shows. Keyed by the chat's identity on the host, so
-/// a page that saved one anyway still never gets it back.
-pub(crate) fn visible_chats(
-    chats: Vec<crate::chat_index::ChatMeta>,
-) -> Vec<crate::chat_index::ChatMeta> {
-    let hidden: std::collections::HashSet<String> =
-        crate::team::front_desk_chats(&crate::team::default_path())
-            .into_iter()
-            .map(|chat| chat.chat_key)
-            .collect();
-    if hidden.is_empty() {
-        return chats;
-    }
-    chats
-        .into_iter()
-        .filter(|meta| !hidden.contains(&format!("chat:{}", meta.id)))
-        .collect()
+    crate::chat_index::list()
 }
 
 /// Chats in the one-day trash, newest deletion first.
@@ -437,9 +417,6 @@ pub(crate) fn announce_index_change(id: &str, gone: bool) {
     let _announce = ANNOUNCE.lock().unwrap_or_else(|e| e.into_inner());
     let mut payload = serde_json::json!({ "id": id, "gone": gone });
     if let Ok(entry) = crate::chat_index::find(id) {
-        let entry = visible_chats(entry.into_iter().collect())
-            .into_iter()
-            .next();
         payload["entry"] = serde_json::json!(entry);
         if gone {
             payload["deleted"] = serde_json::json!(crate::chat_index::deleted()
@@ -453,11 +430,6 @@ pub(crate) fn announce_index_change(id: &str, gone: bool) {
 /// Record a chat, or update what is known about it.
 pub fn chat_index_save(meta: crate::chat_index::ChatMeta) -> Result<(), String> {
     let id = meta.id.clone();
-    // A front-desk chat is never recorded: nothing lists it, and its
-    // transcript goes at the next start like any chat no row points at.
-    if crate::team::is_front_desk_chat(&crate::team::default_path(), &format!("chat:{id}")) {
-        return Ok(());
-    }
     registered_runtime::audit_index_change(&meta)?;
     crate::chat_index::upsert(meta)?;
     // Only once it is actually on disk. Announcing a write that failed would

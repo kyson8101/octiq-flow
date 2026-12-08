@@ -645,7 +645,6 @@ fn router(ctx: Ctx) -> Router {
         .route("/hook/agents", post(agents_handler))
         .route("/hook/vault", post(vault_handler))
         .route("/hook/handover", post(handover_handler))
-        .route("/hook/route", post(route_handler))
         .route("/hook/handover/ask", post(handover_ask_handler))
         .route("/hook/handover/outcome", post(handover_outcome_handler))
         .fallback(get(asset_handler))
@@ -1338,11 +1337,8 @@ async fn pi_tool_handler(
         Ok(caller) => caller,
         Err(refused) => return hook_refusal(refused),
     };
-    let front_desk =
-        crate::team::is_front_desk_chat(&ctx.services.handovers.team, &caller.chat_key);
     let answer = crate::pi_gate::gate(
         &ctx.services.chats,
-        front_desk,
         &caller.chat_key,
         &caller.session_key,
         call,
@@ -1538,9 +1534,7 @@ async fn handover_handler(
         session_key: request.session_key.as_deref(),
         launch_id: request.launch_id.as_deref(),
     };
-    let caller = match hook_caller(&ctx.services.chats, &headers, claim)
-        .and_then(|caller| not_front_desk(&ctx, caller))
-    {
+    let caller = match hook_caller(&ctx.services.chats, &headers, claim) {
         Ok(caller) => caller,
         Err(refused) => return hook_refusal(refused),
     };
@@ -1617,9 +1611,7 @@ async fn handover_back<A: Send + 'static>(
         session_key: request.session_key.as_deref(),
         launch_id: request.launch_id.as_deref(),
     };
-    let caller = match hook_caller(&ctx.services.chats, &headers, claim)
-        .and_then(|caller| not_front_desk(&ctx, caller))
-    {
+    let caller = match hook_caller(&ctx.services.chats, &headers, claim) {
         Ok(caller) => caller,
         Err(refused) => return hook_refusal(refused),
     };
@@ -1765,72 +1757,6 @@ fn hook_refusal((status, error): (StatusCode, &'static str)) -> Response {
     hook_failed(status, crate::outcome::Refusal::new(reason, error))
 }
 
-const FRONT_DESK_ONLY: &str = "This is a front-desk chat: it only routes the person with route_chat, and every other OctiqFlow tool is refused.";
-
-/// A front-desk chat routes and does nothing else (`handover::route`). Every
-/// hook but `/hook/route` (and a question to the person) refuses it, by the
-/// chat its capability proves, whatever its MCP offered.
-fn not_front_desk(ctx: &Ctx, caller: HookCaller) -> Result<HookCaller, (StatusCode, &'static str)> {
-    if crate::team::is_front_desk_chat(&ctx.services.handovers.team, &caller.chat_key) {
-        return Err((StatusCode::FORBIDDEN, FRONT_DESK_ONLY));
-    }
-    Ok(caller)
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct RouteHook {
-    #[serde(default)]
-    chat_key: Option<String>,
-    #[serde(default)]
-    session_key: Option<String>,
-    #[serde(default)]
-    launch_id: Option<String>,
-    args: crate::handover::route::RouteAsk,
-}
-
-/// The front desk proposing a chat with another agent. Like a handover it can
-/// only RECORD a pending card for the person; it never waits, so the person
-/// can talk on, and a newer proposal replaces the card.
-async fn route_handler(
-    AxumState(ctx): AxumState<Ctx>,
-    headers: axum::http::HeaderMap,
-    Json(request): Json<RouteHook>,
-) -> Response {
-    let claim = HookClaim {
-        chat_key: request.chat_key.as_deref(),
-        session_key: request.session_key.as_deref(),
-        launch_id: request.launch_id.as_deref(),
-    };
-    let caller = match hook_caller(&ctx.services.chats, &headers, claim) {
-        Ok(caller) => caller,
-        Err(refused) => return hook_refusal(refused),
-    };
-    let services = ctx.services.clone();
-    let ask = request.args;
-    let recorded = tokio::task::spawn_blocking(move || {
-        crate::outcome::forget();
-        crate::handover::live_route_request(
-            &services,
-            &caller.chat_key,
-            &caller.session_key,
-            &caller.launch_id,
-            ask,
-        )
-        .map_err(crate::outcome::classify)
-    })
-    .await
-    .map_err(|error| crate::outcome::Refusal::from(error.to_string()))
-    .and_then(|result| result);
-    match recorded {
-        Ok(record) => axum::Json(json!({
-            "result": { "id": record.id, "text": crate::handover::route::proposed_text(&record) }
-        }))
-        .into_response(),
-        Err(refusal) => hook_failed(StatusCode::BAD_REQUEST, refusal),
-    }
-}
-
 /// Every action an agent may take on `/hook/orchestration`, and the command
 /// each one runs. A whitelist, not a bridge: nothing the person alone decides
 /// is on it (see the `the_hook_reaches_no_person_only_command` test).
@@ -1914,9 +1840,7 @@ async fn orchestration_handler(
         session_key: request.session_key.as_deref(),
         launch_id: None,
     };
-    let caller = match hook_caller(&ctx.services.chats, &headers, claim)
-        .and_then(|caller| not_front_desk(&ctx, caller))
-    {
+    let caller = match hook_caller(&ctx.services.chats, &headers, claim) {
         Ok(caller) => caller,
         Err(refused) => return hook_refusal(refused),
     };
@@ -2257,9 +2181,7 @@ fn task_hook_caller(
         session_key: request.session_key.as_deref(),
         launch_id: None,
     };
-    hook_caller(&ctx.services.chats, headers, claim)
-        .and_then(|caller| not_front_desk(ctx, caller))
-        .map(|caller| caller.chat_key)
+    hook_caller(&ctx.services.chats, headers, claim).map(|caller| caller.chat_key)
 }
 
 /// Native vault operations only. Configuration is a browser setting, never an
@@ -2274,9 +2196,7 @@ async fn vault_handler(
         session_key: request.session_key.as_deref(),
         launch_id: None,
     };
-    let caller = match hook_caller(&ctx.services.chats, &headers, claim)
-        .and_then(|caller| not_front_desk(&ctx, caller))
-    {
+    let caller = match hook_caller(&ctx.services.chats, &headers, claim) {
         Ok(caller) => caller,
         Err(refused) => return hook_refusal(refused),
     };
@@ -2394,7 +2314,6 @@ async fn feedback_handler(
 
 /// Read-only conversation tools are available to ordinary chats, workers and
 /// room seats. They neither speak for a registered agent nor mutate a store.
-/// Front desks retain their route-only boundary, enforced here, not in MCP.
 async fn conversations_handler(
     AxumState(ctx): AxumState<Ctx>,
     headers: axum::http::HeaderMap,
@@ -2418,10 +2337,6 @@ async fn conversations_handler(
             crate::outcome::Refusal::new(crate::outcome::ReasonClass::Validation, error),
         );
     }
-    let caller = match not_front_desk(&ctx, caller) {
-        Ok(caller) => caller,
-        Err(refused) => return hook_refusal(refused),
-    };
     let workspaces = ctx.services.workspaces.clone();
     // Segment and record I/O never blocks a Tokio worker. The host pins the
     // profile and checks availability before reading any index or transcript.
@@ -2461,9 +2376,7 @@ async fn agents_handler(
         session_key: request.session_key.as_deref(),
         launch_id: None,
     };
-    let caller = match hook_caller(&ctx.services.chats, &headers, claim)
-        .and_then(|caller| not_front_desk(&ctx, caller))
-    {
+    let caller = match hook_caller(&ctx.services.chats, &headers, claim) {
         Ok(caller) => caller,
         Err(refused) => return hook_refusal(refused),
     };
@@ -2627,9 +2540,7 @@ async fn access_handler(
         session_key: request.session_key.as_deref(),
         launch_id: None,
     };
-    let caller = match hook_caller(&ctx.services.chats, &headers, claim)
-        .and_then(|caller| not_front_desk(&ctx, caller))
-    {
+    let caller = match hook_caller(&ctx.services.chats, &headers, claim) {
         Ok(caller) => caller,
         Err(refused) => return hook_refusal(refused),
     };
@@ -2774,7 +2685,7 @@ struct JobHook {
 ///
 /// What begins a job (`start`, `register`) and what reads a chat's jobs
 /// (`list`) take the launch's capability, and act for the chat it proves; a
-/// front desk is refused, and a worker may keep jobs of its own. A start is
+/// worker may keep jobs of its own. A start is
 /// answered with the job's id and a token of the host's, and `progress` and
 /// `end` are taken on that token alone: a job outlives the agent process
 /// that started it (a Stop, a model switch, a one-shot provider's turn),
@@ -2798,9 +2709,7 @@ async fn job_handler(
                 session_key: request.session_key.as_deref(),
                 launch_id: None,
             };
-            match hook_caller(&ctx.services.chats, &headers, claim)
-                .and_then(|caller| not_front_desk(&ctx, caller))
-            {
+            match hook_caller(&ctx.services.chats, &headers, claim) {
                 Ok(caller) => Some(caller.chat_key),
                 Err(refused) => return hook_refusal(refused),
             }

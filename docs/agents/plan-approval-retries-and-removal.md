@@ -16,7 +16,7 @@ is away. Only existing consent can use that revocation exception; an enable
 still needs its normal eligibility checks. Get, set and the
 `orchestration-auto-plan` event return `{ chatKey, enabled, enabledAt?,
 includeFull, includeFullAt? }`; the opt-in time is stored as optional
-`auto_plan_chats.full_enabled_at`. Workers, front desks, room seats and
+`auto_plan_chats.full_enabled_at`. Workers, room seats and
 unlisted chats cannot enable it. A clean full stop of the chat's own writer, including a host
 notification turn, captures its launch id, per-chat `stop_epoch`, turn sequence
 and refusal latch under the existing writer session lock, then releases every
@@ -318,8 +318,8 @@ tried (`LeavingMark::working`), and one that is taken answers "working". A
 removal made any other way (a bare check, then a write) reopens the window a
 task started in. What stops a removal is in `agent_work.rs`: a task in
 progress, a run one of the agent's own conversations coordinates that has
-not finished or been stopped, a turn in flight in one. An idle head or front
-desk is removed.
+not finished or been stopped, a turn in flight in one. An idle head is
+removed.
 
 - **A removal is done only when its record is.** `OrchestrationStore::leave`
   saves the ledger with the agent in `removed_agents` FIRST and writes the

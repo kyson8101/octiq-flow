@@ -74,7 +74,7 @@ export function PreferencesBlock({ saved, text, loading, busy, done, unread = fa
         <CharCounter text={text} max={PERSONAL_PREFERENCES_MAX} />
       </div>
       <p className="settings-note" id="preferences-hint">
-        Ends the system prompt of every chat OctiqFlow starts: any agent, any project, the front desk and task workers included. A chat that is already running picks up a change the next time it starts or resumes.
+        Ends the system prompt of every chat OctiqFlow starts: any agent, any project, task workers included. A chat that is already running picks up a change the next time it starts or resumes.
       </p>
       <textarea
         className="agent-policy-text"

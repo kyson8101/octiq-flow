@@ -1,32 +1,23 @@
 // An agent's face and name, travelling from the card that was confirmed to
 // the place that says the same agent next.
 //
-// A route's card is confirmed and the page goes to the chat it opened: the
-// face and the name land on that chat's composer, where the agent is named.
-// A handover's card is confirmed and the page stays: they shrink into the
-// line the card leaves behind. Either way the card is gone by then, so what
-// travels is a copy on the page's own layer (`document.body`), from where
-// the card was last seen to where the name now is, and the landing place is
-// unseen until it arrives.
+// A handover's card is confirmed and the page stays: the face and the name
+// shrink into the line the card leaves behind. The card is gone by then, so
+// what travels is a copy on the page's own layer (`document.body`), from
+// where the card was last seen to where the name now is, and the landing
+// place is unseen until it arrives.
 //
 // One movement, about 200ms, ease out, no overshoot. The face travels or
-// nothing does: with motion reduced, with nowhere on screen for it to land,
-// or with a chat that never opened, nothing is drawn and nothing is hidden.
-// The name goes with the face when all of it can be read where it lands:
-// its box seen whole, and its words not cut short inside it (`cutShort`).
-// When it cannot (a long name the composer ends in an ellipsis, a line the
-// page clips), the face goes alone and the name is simply where it now is. A copy is put on
-// the page only in the frame it starts to move, so none can be left behind,
-// and what it lands on is shown again as it was however the movement ends.
+// nothing does: with motion reduced, or with nowhere on screen for it to
+// land, nothing is drawn and nothing is hidden. The name goes with the face
+// when all of it can be read where it lands: its box seen whole, and its
+// words not cut short inside it (`cutShort`). When it cannot (a long name
+// that ends in an ellipsis, a line the page clips), the face goes alone and
+// the name is simply where it now is. A copy is put on the page only in the
+// frame it starts to move, so none can be left behind, and what it lands on
+// is shown again as it was however the movement ends.
 //
-// A travel belongs to the one confirmation that started it. A route's lands
-// only on the composer of the chat that confirmation opened
-// (`composerLanding`, by the chat and never by the agent's name: the same
-// agent has other chats, and another project may have an agent of the same
-// name), and it stands in one chat at a time, only while that chat is what
-// the page shows: the chat it was confirmed in until the page gets to the
-// one it opened, and that one from then on (`routeAfter`). Anything else on
-// screen calls it off.
+// A travel belongs to the one confirmation that started it.
 //
 // A card says it was confirmed (`rememberIdentity`) and keeps where it is up
 // to date while it lives (`refreshIdentity`); whoever draws the landing asks
@@ -42,7 +33,7 @@ export const TRAVEL_EASE = "cubic-bezier(0.33, 1, 0.68, 1)";
 /** Frames a landing may take to be drawn once the card has gone. */
 const GRACE_FRAMES = 2;
 /** How long a card may stay drawn before its confirmation is taken as going
- *  nowhere. Longer than the page keeps a route's card (`App`, `GOING_MS`). */
+ *  nowhere. */
 const WAIT_MS = 20_000;
 /** How long ago a card may have last been seen and still be travelled from.
  *  A card that left the page before that (the person went to another chat
@@ -90,39 +81,6 @@ export function travelPlan(input: {
     ? flight(name.from, name.to, name.toFont / name.fromFont)
     : null;
   return { face: flight(face.from, face.to), name: named };
-}
-
-/** A route's travel, as the page keeps it: the confirmation it belongs to,
- *  the chat it was confirmed in, the chat it opened (`null` until the host
- *  has said which), and whether the page has got to that chat. */
-export type RouteTravel = { id: string; from: string | null; to: string | null; arrived: boolean };
-
-/** What the page shows: which chat, whether that chat is what is on screen
- *  (a page, a list or a panel drawn in its place leaves the chat where it
- *  was and shows something else), and whether it was called unavailable. */
-export type PageNow = { chat: string | null; shown: boolean; unavailable: boolean };
-
-/** A route's travel once the page shows `page`: the travel as it now
- *  stands, or `null` when that calls it off.
- *
- *  It stands in one chat at a time, and only while that chat is what the
- *  page shows. Waiting to go, that is the chat it was confirmed in. The
- *  first time the page shows the chat it opened, it has arrived, and from
- *  then on that chat is the only one: going back to the chat it was
- *  confirmed in calls it off like going anywhere else. Any other chat (by
- *  hand, by a notification, by the address bar, the same agent's older
- *  chat), no chat, a chat called unavailable, or anything shown in the
- *  chat's place calls it off, and nothing brings it back. */
-export function routeAfter(route: RouteTravel, page: PageNow): RouteTravel | null {
-  if (!page.shown || page.unavailable || page.chat === null) return null;
-  if (route.arrived) return page.chat === route.to ? route : null;
-  if (route.to !== null && page.chat === route.to) return { ...route, arrived: true };
-  return page.chat === route.from ? route : null;
-}
-
-/** Whether a route's travel still stands with the page showing `page`. */
-export function routeStands(route: RouteTravel, page: PageNow): boolean {
-  return routeAfter(route, page) !== null;
 }
 
 /* ---- The page -------------------------------------------------------- */
@@ -182,8 +140,7 @@ function seenBox(element: Element | null): Box | null {
 }
 
 /** Whether a line shows less than its words: wider inside than it is drawn,
- *  so the end of it is cut off (an ellipsis, on the composer's naming of a
- *  long name). Its box is whole and on screen all the same, which is why
+ *  so the end of it is cut off (an ellipsis, on a long name). Its box is whole and on screen all the same, which is why
  *  the box alone cannot say it. */
 export function cutShort(line: { scrollWidth: number; clientWidth: number }): boolean {
   return line.scrollWidth > line.clientWidth;
@@ -334,13 +291,10 @@ function fly(id: string, seen: Seen, to: Landing): void {
 }
 
 /** Send a confirmed card's face and name to where they are drawn now.
- *  `find` answers the landing once it is on the page, and `null` until then:
- *  a line the card became is there at once; a chat the page goes to is there
- *  when the page gets to it, which for a route waits on the host. Asked each
- *  frame while the card is still drawn (the page keeps a route's card until
- *  it leaves the chat), and for two frames after it has gone; a landing that
- *  is not there by then is not travelled to. Nothing is on the page until
- *  the travel starts. */
+ *  `find` answers the landing once it is on the page, and `null` until then.
+ *  Asked each frame while the card is still drawn, and for two frames after
+ *  it has gone; a landing that is not there by then is not travelled to.
+ *  Nothing is on the page until the travel starts. */
 export function landIdentity(id: string, find: () => Landing | null): void {
   if (typeof document === "undefined" || !remembered.has(id)) return;
   if (calm()) {
@@ -369,20 +323,6 @@ export function landIdentity(id: string, find: () => Landing | null): void {
     window.requestAnimationFrame(step);
   };
   step();
-}
-
-/** The composer of chat `chat`, where it names the agent that chat is with:
- *  where a route's face and name land. By the chat (`data-chat`, which the
- *  composer writes from the chat it is the composer of) and never by the
- *  agent's name: the composer of any other chat is not a landing, whoever
- *  it names. The id is compared as text, never put into a selector. */
-export function composerLanding(chat: string | null): Landing | null {
-  if (!chat) return null;
-  for (const chip of document.querySelectorAll(".composer-identity")) {
-    if (chip.getAttribute("data-chat") !== chat) continue;
-    return { face: chip.querySelector(".agent-avatar"), name: chip.querySelector(".composer-identity-name") };
-  }
-  return null;
 }
 
 /** The line a confirmed handover leaves: where its face and name land. */

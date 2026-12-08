@@ -119,7 +119,6 @@ fn clear_all_providers_preserves_settings_and_blocks_stale_save_start_and_init()
                 mcp_config: None,
                 persistent_authorizations: None,
                 orchestration_worker: false,
-                front_desk: false,
                 codex_user_mcp: &[],
                 codex_worker_playwright: None,
                 codex_worker_desktop: false,

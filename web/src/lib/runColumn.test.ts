@@ -9,7 +9,7 @@ const run = (id: string, chat: string, createdAt: number): OrchestrationRun => (
 
 describe("the chats known to coordinate a run", () => {
   it("are the ledger's coordinators, newest run first, once each", () => {
-    const runs = [run("a", "chat:lead", 1), run("b", "chat:head", 3), run("c", "chat:lead", 2), run("d", "front-desk", 9)];
+    const runs = [run("a", "chat:lead", 1), run("b", "chat:head", 3), run("c", "chat:lead", 2), run("d", "not-a-chat", 9)];
     expect(runChatIds({ runs })).toEqual(["head", "lead"]);
   });
 

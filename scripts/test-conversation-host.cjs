@@ -50,7 +50,7 @@ function prepare() {
   console.log(JSON.stringify({generated:true,chats:chats.length,rows:n*rows}));
 }
 function mcp(script,profile) {
-  const env={...process.env,OCTIQ_ROOT:profile,OCTIQ_CHAT_KEY:`chat:${process.env.OCTIQ_CONVERSATION_CURRENT || "corpus-current"}`,OCTIQ_SESSION_KEY:`chat:${process.env.OCTIQ_CONVERSATION_CURRENT || "corpus-current"}`,OCTIQ_FRONT_DESK:"",OCTIQ_ORCHESTRATION_ATTEMPT:"",OCTIQ_LAUNCH_ID:""};
+  const env={...process.env,OCTIQ_ROOT:profile,OCTIQ_CHAT_KEY:`chat:${process.env.OCTIQ_CONVERSATION_CURRENT || "corpus-current"}`,OCTIQ_SESSION_KEY:`chat:${process.env.OCTIQ_CONVERSATION_CURRENT || "corpus-current"}`,OCTIQ_ORCHESTRATION_ATTEMPT:"",OCTIQ_LAUNCH_ID:""};
   const child=spawn(process.execPath,[script],{env,stdio:["pipe","pipe","pipe"]});
   const pending=new Map(); let id=0; let stderr="";
   child.stderr.on("data",b=>stderr+=b);

@@ -14,7 +14,7 @@ import {
   validModelFlag,
 } from "./agentProviders";
 import { groupByUpstream, choicesFromCatalog, type ModelCatalog } from "./modelCatalog";
-import { frontDeskDefaults, leadSettings, teamModelLabel, teamModels, type TeamAgent } from "./agentsMode";
+import { leadSettings,teamModelLabel, teamModels, type TeamAgent } from "./agentsMode";
 vi.mock("./bridge", () => ({ bridge: { invoke: async () => [] } }));
 
 import { permissionAgent } from "../components/PermissionAsk";
@@ -159,10 +159,6 @@ describe("a registered Pi agent", () => {
     expect(lead.choice.flag).toBe("anthropic/claude-sonnet-4-6");
     expect(lead.access).toBe("edits");
     expect(leadSettings(agent({ model: "gpt-5.6-luna" }))!.choice.id).toBe("pi:luna");
-  });
-
-  it("has a front-desk default the host takes", () => {
-    expect(validModelFlag(frontDeskDefaults("pi").model, "pi")).toBe(true);
   });
 
   it("is named on a permission card", () => {

@@ -4,7 +4,6 @@ vi.mock("../lib/bridge", () => ({ bridge: { invoke: async () => [] } }));
 import { AttachmentChip, type Attachment } from "./Composer";
 import { Drafts } from "../lib/drafts";
 import { attachmentPrompt, PASTED_TEXT_HEADING } from "../lib/attachmentPrompt";
-import { frontDeskText } from "../lib/frontDesk";
 import { reclaimedMessage } from "../lib/messageQueue";
 import type { Message } from "../lib/chat";
 
@@ -40,12 +39,9 @@ describe("pasted text attachment", () => {
     expect(attachmentPrompt("", [pasted])).toBe(`${PASTED_TEXT_HEADING}\n- ${pasted.path}`);
     expect(attachmentPrompt(" hello ", [])).toBe(" hello ");
   });
-  it("keeps every front desk path and marks pasted content as required", () => {
-    expect(frontDeskText("Read this", [pasted, file, image])).toBe(`Read this\n\n${PASTED_TEXT_HEADING}\n- ${pasted.path}\n\nAttachments:\n- ${file.path}\n- ${image.path} (image)`);
-  });
-  it.each([false, true])("reclaims generated references and restores in-memory undo metadata (front desk %s)", (desk) => {
+  it("reclaims generated references and restores in-memory undo metadata", () => {
     const attachments = [pasted, file, image].map(({ path, name, isImage }) => ({ path, name, isImage }));
-    const message: Message = { id: "user", role: "user", streaming: false, attachments, blocks: [{ kind: "text", text: attachmentPrompt("Read this", [pasted, file, image], desk) }] };
+    const message: Message = { id: "user", role: "user", streaming: false, attachments, blocks: [{ kind: "text", text: attachmentPrompt("Read this", [pasted, file, image]) }] };
     const reclaimed = reclaimedMessage(message, new Map([[pasted.path, pasted.pasted!]]));
     expect(reclaimed.text).toBe("Read this");
     expect(reclaimed.attachments[0].pasted?.text).toBe(pasted.pasted!.text);

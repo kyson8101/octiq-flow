@@ -1089,9 +1089,9 @@ function reduceEvent(state: ChatState, raw: unknown, now: number, source: "live"
     };
   }
 
-  // A chat the front desk opened, whose start a restart cut off and which
-  // could then not be started: the host says so here, with the request it
-  // was opened for, so nothing the person asked for is lost.
+  // A chat whose start a restart cut off and which was then not started: the
+  // host says so here, with the request it was opened for, so nothing the
+  // person asked for is lost.
   if (type === "octiq_start_failed") {
     return {
       ...state,

@@ -296,20 +296,6 @@ fn only_a_registered_agents_own_listed_chat_can_switch() {
     .unwrap();
     assert!(refused(&format!("chat:{plain}")).contains("registered agent"));
     let _ = crate::chat_index::remove(&plain);
-    // A front desk only routes.
-    let desk = crate::team::create_front_desk(&w.path, Default::default()).unwrap();
-    let desk_chat = format!("rs-desk-{}", uuid::Uuid::new_v4().simple());
-    let desk_key = format!("chat:{desk_chat}");
-    crate::team::front_desk_brief(&w.path, &desk_key, &desk.id, "route me", &[]).unwrap();
-    crate::chat_index::upsert(
-        serde_json::from_value(
-            json!({ "id": desk_chat, "projectId": "workspace", "updatedAt": 1 }),
-        )
-        .unwrap(),
-    )
-    .unwrap();
-    assert!(refused(&desk_key).contains("front desk"));
-    let _ = crate::chat_index::remove(&desk_chat);
     // A chat that is not in the chat list.
     let ghost = format!("chat:ghost-{}", uuid::Uuid::new_v4().simple());
     let agent = w.agent("claude", "claude-opus-5-5");

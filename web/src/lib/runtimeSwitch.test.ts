@@ -174,13 +174,12 @@ describe("the one timer", () => {
 });
 
 describe("who is offered it", () => {
-  const ok = { identity: true, removed: false, workerChat: false, frontDesk: false, saved: true, started: true };
+  const ok = { identity: true, removed: false, workerChat: false, saved: true, started: true };
   it("offers a sent conversation with a registered agent", () => expect(runtimeSwitchable(ok)).toBe(true));
   it.each([
     ["no agent", { identity: false }],
     ["a removed agent", { removed: true }],
     ["a worker's chat", { workerChat: true }],
-    ["a front desk", { frontDesk: true }],
     ["a conversation not saved", { saved: false }],
     ["a conversation not sent yet", { started: false }],
   ])("does not offer %s", (_name, change) => expect(runtimeSwitchable({ ...ok, ...change })).toBe(false));

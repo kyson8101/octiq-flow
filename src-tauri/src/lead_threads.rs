@@ -23,12 +23,9 @@ pub fn require_disposable(id: &str) -> Result<(), String> {
 }
 
 fn lead(path: &Path, id: &str) -> Result<TeamAgent, String> {
-    let desk = crate::team::front_desk(path)?;
     crate::team::list(path, None, true)?
         .into_iter()
-        .find(|a| {
-            a.id == id && a.reports_to.is_none() && desk.as_ref().is_none_or(|d| d.id != a.id)
-        })
+        .find(|a| a.id == id && a.reports_to.is_none())
         .ok_or_else(|| "That agent is not a lead who reports directly to the person.".into())
 }
 
@@ -79,12 +76,11 @@ pub struct Thread {
 }
 pub fn list(path: &Path, projects: &[Workspace]) -> Result<Vec<Thread>, String> {
     crate::profile::available()?;
-    let desk = crate::team::front_desk(path)?;
     let roster = crate::team::list(path, None, true)?;
     let rows = crate::chat_index::list_checked()?;
     roster
         .into_iter()
-        .filter(|a| a.reports_to.is_none() && desk.as_ref().is_none_or(|d| d.id != a.id))
+        .filter(|a| a.reports_to.is_none())
         .map(|a| {
             let (project, cwd) = location(path, &a, projects)?;
             let exists = rows
@@ -269,11 +265,11 @@ pub(crate) fn routing_target(
     if crate::scheduling::load()?.orientation != crate::scheduling::Orientation::Agents {
         return Ok(None);
     }
-    let desk = crate::team::front_desk(path)?;
     let roster = crate::team::list(path, None, true)?;
-    let Some(agent) = roster.into_iter().find(|a| {
-        a.id == id && a.reports_to.is_none() && desk.as_ref().is_none_or(|d| d.id != a.id)
-    }) else {
+    let Some(agent) = roster
+        .into_iter()
+        .find(|a| a.id == id && a.reports_to.is_none())
+    else {
         return Ok(None);
     };
     location(path, &agent, projects).map(Some)
@@ -321,8 +317,6 @@ mod tests {
         let a = agent(&path, "lead-a", None, Some("p"));
         agent(&path, "report", Some(&a.id), Some("p"));
         agent(&path, "global", None, None);
-        agent(&path, "desk", None, None);
-        crate::team::set_front_desk(&path, Some("desk")).unwrap();
         let projects = vec![project(&home)];
         mode();
         let before = list(&path, &projects).unwrap();
@@ -346,9 +340,6 @@ mod tests {
         assert_eq!(crate::chat_index::list().len(), 1);
         assert!(list(&path, &projects).unwrap()[0].exists);
         assert!(open(&path, &projects, "report")
-            .unwrap_err()
-            .contains("not a lead"));
-        assert!(open(&path, &projects, "desk")
             .unwrap_err()
             .contains("not a lead"));
         let brief = crate::team::refresh_turn_brief(

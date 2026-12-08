@@ -15,7 +15,9 @@ export function readTaskBrief(text: string): { task: string; lead: string } | un
   return { task: text.slice(0, at), lead };
 }
 
-/** The host's exact route receipt, separated for display only. */
+/** Legacy: a chat an earlier build's front desk opened ends its first message
+ *  with this receipt. Those chats are still listed, so it is still drawn as a
+ *  handoff and not as the person's words. Nothing writes it any more. */
 export function readDeskRoute(text: string): { text: string; desk: string } | undefined {
   const match = /\n\n\(Opened by (.+), the person's front desk, once the person confirmed it\.\)$/.exec(text);
   return match ? { text: text.slice(0, match.index).trimEnd(), desk: match[1] } : undefined;

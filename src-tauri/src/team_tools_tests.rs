@@ -1240,24 +1240,6 @@ async fn a_removal_is_refused_when_the_chart_is_no_longer_what_its_card_said() {
         Some(lead.id.clone())
     );
 
-    // Made the front desk during the wait.
-    let card = refused(
-        &team,
-        "Dev",
-        || {
-            crate::team::set_front_desk(&team, Some(&dev.id)).unwrap();
-        },
-        "Remove the agent Dev.",
-        "it is now the front desk",
-    )
-    .await;
-    assert!(!card.contains("It is the front desk"), "{card}");
-    assert_eq!(
-        crate::team::front_desk(&team).unwrap().map(|a| a.id),
-        Some(dev.id.clone())
-    );
-    assert_eq!(stored(&team).len(), 2);
-
     // Its manager removed during the wait: the card names a manager its
     // reports can no longer be sent to.
     let (_dir, team) = temp_team();
@@ -1368,8 +1350,6 @@ fn a_removal_card_names_the_seat_that_empties_before_its_reports() {
             ..lead.clone()
         });
     }
-    // The front desk has no reports, so that sentence is checked on a
-    // roster of its own below; here it is the head with 300 of them.
     let shown = roster.removal(&lead.id).unwrap();
     assert_eq!(shown.reports.len(), 300);
     let text = describe_delete(&roster, &lead, &shown, None);
@@ -1378,14 +1358,6 @@ fn a_removal_card_names_the_seat_that_empties_before_its_reports() {
     assert!(head < 2_000, "{head}");
     assert!(head < text.find("Its 300 direct reports (").unwrap());
     assert!(text.ends_with("\n\nIts memory note in the vault is kept."));
-
-    let desk = crate::team::create_front_desk(&team, Default::default()).unwrap();
-    let roster = self::roster(&team);
-    let text = describe_delete(&roster, &desk, &roster.removal(&desk.id).unwrap(), None);
-    assert!(
-            text.ends_with("\n\nIt is the front desk: incoming requests will have no front desk until another is chosen.\n\nIts memory note in the vault is kept."),
-            "{text}"
-        );
 }
 
 /// The whole `tool_input` of the card an asker was shown.
@@ -1953,28 +1925,6 @@ async fn a_removal_card_carries_who_goes_and_what_it_does_to_the_chart_as_rows()
             change.contains("\n\nIt is the head: the cross-project conversation will have no head until another is chosen.\n\nIts direct report (Cto) will report to the person."),
             "{change}"
         );
-
-    // The front desk, which has no reports.
-    let desk = crate::team::create_front_desk(&team, Default::default()).unwrap();
-    let (shown, deny) = asker("deny", "you denied it");
-    propose_delete(&roster(&team), &team, "chat:lead", remove(&desk.id), deny)
-        .await
-        .unwrap_err();
-    let input = input_of(&shown);
-    let rows = input["changeFacts"]["rows"].as_array().unwrap();
-    assert_eq!(
-        rows[8..],
-        [
-            json!({
-                "label": "Front desk",
-                "value": "Incoming requests will have no front desk until another is chosen.",
-            }),
-            json!({ "label": "Memory note", "value": "Kept in the vault." }),
-        ]
-    );
-    assert!(input["change"].as_str().unwrap().contains(
-            "\n\nIt is the front desk: incoming requests will have no front desk until another is chosen."
-        ));
 }
 
 /// A roster of `lead`, `count` agents that report to it, and nothing

@@ -398,7 +398,6 @@ describe("the permission card, folded and opened", () => {
           rows: [
             { label: "Role", value: "Leads Octiq.\nReviews every merge." },
             { label: "Head", value: "The cross-project conversation will have no head until another is chosen." },
-            { label: "Front desk", value: "Incoming requests will have no front desk until another is chosen." },
             { label: "Direct reports", value: `${reports} will report to ${to}.`, ...(summary === undefined ? {} : { summary }) },
             { label: "Memory note", value: "Kept in the vault." },
           ],
@@ -408,9 +407,8 @@ describe("the permission card, folded and opened", () => {
 
     it("draws the host's line for the reports whole, with the size of what it stands for", () => {
       const html = draw(moved("Potato Juice", "300 direct reports will report to Potato Juice"));
-      // The seats that empty, whole, though each is longer than a short fact.
+      // The seat that empties, whole, though it is longer than a short fact.
       expect(html).toContain("<dt>Head</dt><dd>The cross-project conversation will have no head until another is chosen.</dd>");
-      expect(html).toContain("<dt>Front desk</dt><dd>Incoming requests will have no front desk until another is chosen.</dd>");
       expect(html).toContain(
         '<dt>Direct reports</dt><dd class="is-folded"><span class="ask-change-summary">300 direct reports will report to Potato Juice</span>'
         + '<span class="ask-change-size">3,627 characters</span></dd>',
@@ -431,7 +429,6 @@ describe("the permission card, folded and opened", () => {
         expect(html, to).not.toContain("Report 300");
         expect(html, to).not.toContain("xxxx");
         expect(html, to).toContain("<dt>Head</dt>");
-        expect(html, to).toContain("<dt>Front desk</dt>");
       }
     });
 

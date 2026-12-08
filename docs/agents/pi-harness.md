@@ -30,16 +30,15 @@ through the API.
   the extension's own (its `sourceInfo.path` is the extension file, resolved).
   `pi_gate` treats a `mcp__octiq__*` call without it as an impostor (`Kind::Impostor`):
   refused at Read, asked at every guarded level, never allowed on its own
-  `readOnlyHint`, and a front desk's `route_chat` needs it too. Absent means no.
+  `readOnlyHint`. Absent means no.
   A host tool shadowed by a configured server is said in a startup notice
   (`MCP servers need attention`). A host server that cannot start is said the
   same way and leaves the tools unregistered.
-- **Isolation**: a front desk or any worker runs `-ne --no-mcp` (the
+- **Isolation**: any worker runs `-ne --no-mcp` (the
   person's own extensions and Pi's whole MCP support off; the host's server is
-  reached by the extension alone, so no `mcp.json` server connects); a front
-  desk also loses skills, prompt templates and context files and has the one
-  tool `mcp__octiq__route_chat`. An ordinary chat keeps the person's own
-  servers; OctiqFlow's tools win their names there (harness scene 9b).
+  reached by the extension alone, so no `mcp.json` server connects). An
+  ordinary chat keeps the person's own servers; OctiqFlow's tools win their
+  names there (harness scene 9b).
 - **What Pi itself writes under `~/.pi`**, which OctiqFlow does not control:
   production launches pass no `--session-dir`, so Pi saves each conversation as
   `~/.pi/agent/sessions/--<folder>--/<time>_<id>.jsonl` (what the moved-chat
@@ -56,7 +55,7 @@ through the API.
   launch, a failover or a worker and runs as Edits). Read keeps only read tools;
   Full is unguarded. The host decides by the level the chat was started at
   (`access_now`); `access_change_relaunches` makes any change end the process
-  between turns and resume it. Front desks allow only `route_chat`.
+  between turns and resume it.
 - **A refused Pi call keeps standing plan approval from firing.** The gate
   runs in the hook handler, so each call takes `ChatManager::pi_call_begin`
   before it decides (the session lock for an instant, no await, never the

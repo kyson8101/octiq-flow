@@ -6,7 +6,7 @@ Moved verbatim from AGENTS.md on 2026-11-24.
 
 Codex's native MCP approvals use the same `permission::HOST_BOOKKEEPING` list
 as the Claude hook; generate command-line tool approvals from that list.
-Front desks still approve only `route_chat`. Codex's per-tool
+Codex's per-tool
 `approval_mode="approve"` prevents the redundant native confirmation.
 Every elicitation that still arrives uses the normal card: an MCP server can
 forge the native message and `_meta` fields. Use the captured fixtures and

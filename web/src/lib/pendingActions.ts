@@ -250,9 +250,7 @@ export function heldCards(input: PendingActionInput): PendingAction[] {
   }
   for (const handover of input.handovers ?? []) {
     const source = chatId(handover.sourceChatKey);
-    // A route waits in a front-desk chat, which no list shows: walking away
-    // from it leaves nothing to badge.
-    if (!source || !waitsOnPerson(handover) || handover.kind === "route") continue;
+    if (!source || !waitsOnPerson(handover)) continue;
     add({ key: `handover:${handover.id}`, kind: "handover", rowId: rowOf(source), openChatId: source, surface: "chat", chatId: source });
   }
   return [...found.values()];

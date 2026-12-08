@@ -209,11 +209,11 @@ export function msToReset(home: Pick<HomeRuntime, "limited" | "resetsAt"> | unde
 
 /** Whether a chat can change its runtime from inside: a registered agent's
  *  conversation that has been sent. Not a worker's chat (its runtime comes
- *  with its task), not a front desk, not a removed agent's, not a
- *  conversation nobody has sent a message in yet (it starts on the
- *  registration's settings, and the host has no chat to switch). */
-export function runtimeSwitchable(chat: { identity: boolean; removed: boolean; workerChat: boolean; frontDesk: boolean; saved: boolean; started: boolean }): boolean {
-  return chat.identity && !chat.removed && !chat.workerChat && !chat.frontDesk && chat.saved && chat.started;
+ *  with its task), not a removed agent's, not a conversation nobody has sent
+ *  a message in yet (it starts on the registration's settings, and the host
+ *  has no chat to switch). */
+export function runtimeSwitchable(chat: { identity: boolean; removed: boolean; workerChat: boolean; saved: boolean; started: boolean }): boolean {
+  return chat.identity && !chat.removed && !chat.workerChat && chat.saved && chat.started;
 }
 
 /** The host's word that a chat belongs to a registered agent, from

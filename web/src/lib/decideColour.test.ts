@@ -192,20 +192,16 @@ const NOT_A_DECISION = /--(warn|accent|composer-accent|composer-ink)\b/;
 
 const named = (selector: string) => RULES.filter((rule) => rule.selector === selector);
 
-/** The parts of a handover or route name card (`HandoverCards.tsx`), by the
- *  class each is drawn with. A part added to the card is added here, or the
- *  scan below does not see it. */
+/** The parts of a handover name card (`HandoverCards.tsx`), by the class
+ *  each is drawn with. A part added to the card is added here, or the scan
+ *  below does not see it. Nothing on the card takes the accent: the ring
+ *  round the face while a confirmed chat opens is the grey of the card's
+ *  text, and the scan covers it like every other part. */
 const NAME_CARD_PARTS = [
-  "card", "id", "face", "who", "name", "fact", "settings", "sr", "place", "tip", "files", "unpassed",
+  "card", "id", "face", "who", "name", "fact", "settings", "sr", "place", "tip",
   "over", "error", "actions", "hint", "quiet", "go",
 ];
 const NAME_CARD = new RegExp(`\\.handover-(${NAME_CARD_PARTS.join("|")})(?![\\w-])`);
-/** The one rule of the card that takes a colour the scan forbids, on
- *  purpose: a file that was not passed on is a problem, so it is amber.
- *  Nothing on the card takes the accent: the ring round the face while a
- *  confirmed chat opens is the grey of the card's text, and the scan covers
- *  it like every other part. */
-const NAME_CARD_APART = new Set([".handover-unpassed li"]);
 
 /** The border, the dot and the primary answer of each card that asks. */
 const DECISION_RULES = [
@@ -228,7 +224,7 @@ const DECISION_RULES = [
   ".qa-submit",
   ".qa-row input:checked + .qa-mark",
   ".qa-waiting .status-row-label",
-  // Handover and route, as name cards (a route card is a handover card).
+  // Handover, as a name card.
   // `is-waiting` is the card that waits on the person: undecided, or a
   // start that failed. It has no dot any more: the face is not a signal.
   ".handover-card.is-waiting",
@@ -266,12 +262,12 @@ describe("the cards that wait on a decision", () => {
     expect(named('.qa-note[data-tone="warn"]')[0].body).toMatch(/color:\s*var\(--warn\)/);
   });
 
-  it("has no rule of the permission, handover, route or pending-plan card on amber or on the accent, focus rings apart", () => {
-    // (The handover and route card are named whole by `NAME_CARD`, the card
-    // that waits, `.handover-card.is-waiting`, among them.)
-    const card = /\.ask-card(?![\w-]*safety)|\.permission-card|\.access-card|\.route-card|\.chat-plan\[data-pending\]|\.plan-review-(dot|approve|quiet|change)|\.plan-command-approval-options/;
+  it("has no rule of the permission, handover or pending-plan card on amber or on the accent, focus rings apart", () => {
+    // (The handover card is named whole by `NAME_CARD`, the card that waits,
+    // `.handover-card.is-waiting`, among them.)
+    const card = /\.ask-card(?![\w-]*safety)|\.permission-card|\.access-card|\.chat-plan\[data-pending\]|\.plan-review-(dot|approve|quiet|change)|\.plan-command-approval-options/;
     const mine = RULES.filter((rule) => (card.test(rule.selector) || NAME_CARD.test(rule.selector))
-      && !rule.selector.includes(".safety-card") && !NAME_CARD_APART.has(rule.selector));
+      && !rule.selector.includes(".safety-card"));
     expect(mine.length).toBeGreaterThan(60);
     for (const rule of mine) {
       // An outline is the keyboard's focus ring, the same on every control.
@@ -280,7 +276,7 @@ describe("the cards that wait on a decision", () => {
     }
   });
 
-  it("names every part of the name card in that scan, and sets one rule apart by name", () => {
+  it("names every part of the name card in that scan, and sets no rule of it apart", () => {
     // The scan above goes by class name, so a part of the card it does not
     // name is a part it does not check. Each part has a rule, and is caught.
     const sheet = RULES.filter((rule) => rule.file === "HandoverCards.css");
@@ -291,13 +287,12 @@ describe("the cards that wait on a decision", () => {
     }
     // The envelope is the shared disclosure, dressed for this card.
     expect(sheet.filter((rule) => rule.selector.startsWith(".handover-card .card-fold-")).length).toBeGreaterThan(6);
-    // Every other rule of the sheet that reaches for amber or the accent is
-    // that one, or belongs to a settled line and not to a card.
+    // Every rule of the sheet that reaches for amber or the accent belongs
+    // to a settled line and not to a card.
     const coloured = sheet
       .filter((rule) => NOT_A_DECISION.test(rule.body.split(";").filter((line) => !/^\s*outline/.test(line)).join(";")))
       .map((rule) => rule.selector);
-    expect(coloured.filter((selector) => NAME_CARD.test(selector)).sort()).toEqual([...NAME_CARD_APART].sort());
-    for (const selector of coloured.filter((item) => !NAME_CARD.test(item))) expect(selector).toMatch(/^\.handover-(line|outcome|asks)/);
+    for (const selector of coloured) expect(selector).toMatch(/^\.handover-(line|outcome|asks)/);
     // The ring round the face while a confirmed chat opens. Opening a chat is
     // not a turn in flight (the page may only be finding it), so it is not
     // the accent, which is gold under Claude and in 中国风; and nothing waits
@@ -309,7 +304,6 @@ describe("the cards that wait on a decision", () => {
     expect(ring).toHaveLength(2);
     for (const rule of ring) {
       expect(NAME_CARD.test(rule.selector)).toBe(true);
-      expect(NAME_CARD_APART.has(rule.selector)).toBe(false);
       expect(rule.body).not.toMatch(NOT_A_DECISION);
       expect(rule.body).not.toMatch(/--decide\b/);
     }
@@ -318,12 +312,8 @@ describe("the cards that wait on a decision", () => {
     // The class the accent's "working" rings are drawn with is not on this
     // card at all, in any sheet.
     expect(RULES.filter((rule) => /\.handover-[\w-]*\.is-working/.test(rule.selector))).toEqual([]);
-    // A file that was not passed on is a problem, not a question: amber.
-    const unpassed = named(".handover-unpassed li");
-    expect(unpassed).toHaveLength(1);
-    expect(unpassed[0].body).toMatch(/(^|;)\s*color:\s*var\(--warn\)/m);
-    // No other mode draws either part in a colour of its own.
-    for (const rule of RULES.filter((item) => item.file !== "HandoverCards.css" && /\.handover-(face|unpassed)/.test(item.selector))) {
+    // No other mode draws the face in a colour of its own.
+    for (const rule of RULES.filter((item) => item.file !== "HandoverCards.css" && /\.handover-face/.test(item.selector))) {
       expect(rule.body, `${rule.file}: ${rule.selector}`).not.toMatch(NOT_A_DECISION);
     }
   });

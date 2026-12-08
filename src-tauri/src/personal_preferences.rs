@@ -1,7 +1,7 @@
 //! The person's own preferences: words they write once in Settings and that
 //! every agent chat this server launches carries in its system prompt —
-//! ordinary chats, agents-mode chats, the front desk and orchestration
-//! workers alike, whichever provider runs them.
+//! ordinary chats, agents-mode chats and orchestration workers alike,
+//! whichever provider runs them.
 //!
 //! A system prompt is fixed when the agent process starts, so a change
 //! reaches a chat the next time its process starts: a new chat, or a running

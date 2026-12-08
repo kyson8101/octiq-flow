@@ -10,7 +10,7 @@ pages more than once; it is not unique physical memory or a production forecast.
 Ordinary chats keep the person's configured MCP servers. Claude and Codex
 orchestration workers, at every access level, get **OctiqFlow's MCP plus the
 person's own `playwright`, plus the servers their registered agent names**
-(`workerServers`, below; front desks keep OctiqFlow's MCP only). OctiqFlow's tools include the native Memory Vault/docspace and
+(`workerServers`, below). OctiqFlow's tools include the native Memory Vault/docspace and
 orchestration operations, so workers do not need another copy of those servers.
 
 - Claude workers use `--strict-mcp-config` with the generated OctiqFlow config.
@@ -26,7 +26,7 @@ orchestration operations, so workers do not need another copy of those servers.
   browser, not a failed launch. Claude in Chrome only exists with `--chrome`,
   which no OctiqFlow launch passes.
 - Codex workers list inherited servers in the actual launch cwd/environment
-  and disable each with the same transport-aware overrides front desks use,
+  and disable each with transport-aware overrides,
   with `--disable apps --disable plugins` (every plugin, and the connector
   server, stay off). A failure to read/validate the list refuses startup
   rather than inheriting it. The same policy covers app-server and the exec
@@ -142,8 +142,8 @@ orchestration operations, so workers do not need another copy of those servers.
   on every model call (39 servers, ~600 tools) across 145 workers a week. A
   worker is now isolated as above at every access level, plus the named
   servers. The agent is the one THIS chat's attempt was reserved for
-  (`worker_agent_id`, then the roster); any doubt, a front desk or a lite
-  launch adds nothing.
+  (`worker_agent_id`, then the roster); any doubt or a lite launch adds
+  nothing.
   - Claude: the named definitions ride the same 0600 `worker-mcp-<hash>.json`
     as the browser, from the same `.claude.json` scopes. Unlike the browser,
     `http` and `sse` definitions are taken (copied whole: `headers`, `oauth`).
@@ -168,7 +168,7 @@ orchestration operations, so workers do not need another copy of those servers.
     bucket.
 
 No approval rule, `HOST_BOOKKEEPING` entry, capability, writable root or Windows
-launch quoting rule changes. Front desks still expose only `route_chat`.
+launch quoting rule changes.
 
 ## Settled worker lifetime
 

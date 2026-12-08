@@ -43,7 +43,7 @@ function missing(source: string): string[] {
   const memo = runsAtMemo(source);
   // The registration is not the chat's level: the memo names nothing of the
   // roster, the agent or its registered settings.
-  if (/\b(?:roster|lead|leads|chatLead|leadSettings|recipients|registered|frontDesk)\b/.test(memo)) out.push("no registration in the text");
+  if (/\b(?:roster|lead|leads|chatLead|leadSettings|recipients|registered)\b/.test(memo)) out.push("no registration in the text");
   // No event carries a level (develop's review of the mirror: an unordered
   // frame put back a level the person had just changed).
   if (/chat-access-changed/.test(source)) out.push("no level event");

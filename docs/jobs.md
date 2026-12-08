@@ -84,7 +84,7 @@ Every agent launch is given (`chat_jobs::agent_env`):
   Codex hides every variable whose name contains `KEY` from the commands it
   runs, `OCTIQ_CHAT_KEY` and `OCTIQ_SESSION_KEY` among them.
 - `OCTIQ_JOB_SPOOL` and `OCTIQ_JOB_SPOOL_CAPABILITY`: the launch's spool
-  folder and its secret (The spool folder). Not given to a front desk.
+  folder and its secret (The spool folder).
 
 `src-tauri/src/bin/octiq-job.rs` builds the same wrapper as a binary of its
 own, for anyone who wants it on their `PATH`.
@@ -291,8 +291,8 @@ type Job = {
 `POST /hook/job` `{ sessionKey, chatKey?, action, args }`:
 
 - `start` (`octiq-job`), `register` and `list` take the launch's capability
-  (`x-octiq-chat-capability`) and act for the chat it proves. A front desk is
-  refused; a worker may keep jobs of its own. `start` answers `{ id, token,
+  (`x-octiq-chat-capability`) and act for the chat it proves. A worker may
+  keep jobs of its own. `start` answers `{ id, token,
   job }`.
 - `progress` and `end` take the job's `id` and `token` alone. A job outlives
   the agent process that started it (a Stop, a model switch, a one-shot

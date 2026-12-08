@@ -166,7 +166,7 @@ test("a later upload refusal rolls back earlier snapshots without asking", async
 function call(port, args) {
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [path.join(__dirname, "octiq-ask.cjs")], {
-      env: { ...process.env, OCTIQ_HOOK_PORT: String(port), OCTIQ_CHAT_KEY: "chat:media", OCTIQ_SESSION_KEY: "", OCTIQ_CHAT_CAPABILITY: "cap-1", OCTIQ_LAUNCH_ID: "", OCTIQ_ORCHESTRATION_ATTEMPT: "", OCTIQ_FRONT_DESK: "" },
+      env: { ...process.env, OCTIQ_HOOK_PORT: String(port), OCTIQ_CHAT_KEY: "chat:media", OCTIQ_SESSION_KEY: "", OCTIQ_CHAT_CAPABILITY: "cap-1", OCTIQ_LAUNCH_ID: "", OCTIQ_ORCHESTRATION_ATTEMPT: "" },
       stdio: ["pipe", "pipe", "pipe"],
     });
     let out = "";

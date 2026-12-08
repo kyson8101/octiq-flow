@@ -288,14 +288,7 @@ fn the_chats_that_can_never_be_completed_are_refused_by_what_they_are() {
     let store = OrchestrationStore::default();
     let run = run(&store);
     let chats = ChatManager::default();
-    let dir = crate::test_dir::TestDir::new("complete-refusal");
-    let team = dir.0.join("team.json");
-    std::fs::write(
-            &team,
-            r#"{"agents":[],"front_desk_chats":[{"chatKey":"chat:desk","agentId":"a1","sessionIds":[],"createdAt":1}]}"#,
-        )
-        .unwrap();
-    let refusal = |key: &str| completion_refusal_in(&store, &chats, &team, key).unwrap();
+    let refusal = |key: &str| completion_refusal_in(&store, &chats, key).unwrap();
 
     // A worker, in a task or long settled, under a key of either kind.
     let running = running_worker(&store, &run).worker_chat_key;
@@ -303,7 +296,6 @@ fn the_chats_that_can_never_be_completed_are_refused_by_what_they_are() {
     for key in [running.as_str(), settled.as_str(), "chat:orch-never-seen"] {
         assert!(refusal(key).unwrap().contains("worker"), "{key}");
     }
-    assert!(refusal("chat:desk").unwrap().contains("front desk"));
     // A second voice: its process names another chat.
     chats.test_seat("chat:room#second", "chat:room");
     assert_eq!(
@@ -325,25 +317,20 @@ fn the_chats_that_can_never_be_completed_are_refused_by_what_they_are() {
 }
 
 #[test]
-fn auto_plan_settings_are_person_only_and_refuse_worker_desk_seat_and_unlisted_chats() {
+fn auto_plan_settings_are_person_only_and_refuse_worker_seat_and_unlisted_chats() {
     let svc = Services::load();
-    let dir = crate::test_dir::TestDir::new("auto-plan-eligibility");
-    let team = dir.0.join("team.json");
-    std::fs::write(&team, r#"{"agents":[],"front_desk_chats":[{"chatKey":"chat:desk","agentId":"a1","sessionIds":[],"createdAt":1}]}"#).unwrap();
     svc.chats.test_seat("chat:room#second", "chat:room");
     for (chat, reason) in [
         ("chat:orch-worker", "worker"),
-        ("chat:desk", "front desk"),
         ("chat:room#second", "room seat"),
         ("chat:not-listed-auto-plan", "active chat index"),
     ] {
-        let error =
-            require_auto_plan_chat(&svc.orchestrations, &svc.chats, &team, chat).unwrap_err();
+        let error = require_auto_plan_chat(&svc.orchestrations, &svc.chats, chat).unwrap_err();
         assert!(error.contains(reason), "{error}");
         assert!(!svc.orchestrations.auto_plan_get(chat).unwrap().enabled);
     }
     let chat = ListedChat::new();
-    assert!(require_auto_plan_chat(&svc.orchestrations, &svc.chats, &team, &chat.key).is_ok());
+    assert!(require_auto_plan_chat(&svc.orchestrations, &svc.chats, &chat.key).is_ok());
     let call = |enabled| {
         dispatch(
             &svc,
@@ -672,11 +659,9 @@ fn what_the_page_reads_is_an_error_while_the_profile_folder_is_gone() {
         ("team_policy", json!({})),
         ("team_head", json!({})),
         ("team_home", json!({})),
-        ("team_front_desk", json!({})),
         ("team_leads", json!({})),
         ("agent_team_list", json!({})),
         ("handover_list", json!({})),
-        ("front_desk_unfinished", json!({})),
         (
             "feedback_list",
             json!({ "query": "", "offset": 0, "limit": 30 }),
@@ -724,7 +709,7 @@ fn what_the_page_reads_is_an_error_while_the_profile_folder_is_gone() {
         comes_back(&home);
         // What does not depend on the clock answers exactly as before.
         let again = answers("with the profile back");
-        for at in [0, 1, 2, 3, 9, 15, 16] {
+        for at in [0, 1, 2, 3, 8, 13, 14] {
             assert_eq!(again[at], at_first[at], "{}", reads[at].0);
         }
     }

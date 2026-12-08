@@ -79,7 +79,7 @@ row, title 60 characters, note 120. Icons are a fixed set of 24 names
   now (`scripts/mcp/instructions.test.cjs`). Codex's app-server reads it
   in its developer instructions (a message on stdin), Antigravity in the
   plugin's rules file. `codex exec` takes its instructions as an argument
-  and Pi reads them from its system prompt file (see **Pi is a full harness**). A front desk is not told.
+  and Pi reads them from its system prompt file (see **Pi is a full harness**).
 
 ### A playing video or recording follows the person to another chat
 

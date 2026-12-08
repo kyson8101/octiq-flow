@@ -63,27 +63,7 @@ export type HandoverOutcome = {
   at: number;
 };
 
-/** A file a route carries, copied where the new chat may open it. */
-export type RouteFile = { name: string; path: string; image?: boolean };
-
-/** What a front-desk route adds (`handover/route.rs`). */
-export type RouteDetail = {
-  /** The new chat's first message, exactly as the agent will read it. */
-  message: string;
-  attachments?: RouteFile[];
-  /** Files the front desk named that the new chat could not be given. */
-  unreadable?: { path: string; problem: string }[];
-  /** A route to the head: its conversation spans every project. */
-  crossProject?: boolean;
-  /** A discussion: how the card words the chat it opens, and nothing else.
-   *  The chat runs on its agent's registered settings like any other. */
-  discuss?: boolean;
-};
-
 export type Handover = {
-  /** Absent for a handover; `route` for a chat the front desk opens. */
-  kind?: "handover" | "route";
-  route?: RouteDetail;
   id: string;
   sourceChatKey: string;
   sourceTitle: string;
@@ -126,11 +106,6 @@ function behindBack(next: Handover, current: Handover): boolean {
 /** Upsert one record into a list, keeping creation order. A late event for an
  *  earlier state of the same record never wins over a later one. */
 export function mergeHandover(list: readonly Handover[], next: Handover): Handover[] {
-  // A route cancelled or given up on leaves nothing: the host deleted it and
-  // says so once, with this last state.
-  if (isRoute(next) && (next.status === "declined" || next.status === "abandoned")) {
-    return list.some((item) => item.id === next.id) ? list.filter((item) => item.id !== next.id) : list as Handover[];
-  }
   const at = list.findIndex((item) => item.id === next.id);
   if (at < 0) return [...list, next].sort((a, b) => a.createdAt - b.createdAt);
   const current = list[at];
@@ -141,14 +116,7 @@ export function mergeHandover(list: readonly Handover[], next: Handover): Handov
   return copy;
 }
 
-/** Whether a record is a chat the front desk opens rather than a handover. */
-export function isRoute(handover: Pick<Handover, "kind">): boolean {
-  return handover.kind === "route";
-}
-
-/** What a chat shows: the handovers it asked for, and the one it came from.
- *  A chat the front desk opened shows none: the front-desk chat is hidden,
- *  and the brief is the chat's own first message. */
+/** What a chat shows: the handovers it asked for, and the one it came from. */
 export function handoversFor(list: readonly Handover[], chatKey: string | null | undefined): {
   outgoing: Handover[];
   incoming: Handover | null;
@@ -156,7 +124,7 @@ export function handoversFor(list: readonly Handover[], chatKey: string | null |
   if (!chatKey) return { outgoing: [], incoming: null };
   return {
     outgoing: list.filter((item) => item.sourceChatKey === chatKey),
-    incoming: list.find((item) => item.targetChatKey === chatKey && !isRoute(item)) ?? null,
+    incoming: list.find((item) => item.targetChatKey === chatKey) ?? null,
   };
 }
 
@@ -186,22 +154,9 @@ export function handoverPlaces(here: ReturnType<typeof handoversFor>): {
 } {
   return {
     tail: here.outgoing.filter(needsPerson),
-    // A route that opened its chat is done with: the person is in that chat.
-    settled: here.outgoing.filter((item) => !needsPerson(item) && !isRoute(item)),
+    settled: here.outgoing.filter((item) => !needsPerson(item)),
     incoming: here.incoming,
   };
-}
-
-/** The cards at the end of a chat, as the page that confirmed a route draws
- *  them. A route's card leaves the moment the route is confirmed, and the
- *  page that confirmed it goes to the chat it opened, but only once that
- *  chat is found: a moment in which the card would be gone and the chat not
- *  yet there. So that page keeps the card, saying the chat is opening, until
- *  it has left this chat. `going` is the handover it confirmed, or `null`;
- *  nothing but a confirmed route is ever kept, and the order is the list's. */
-export function handoverTail(outgoing: readonly Handover[], going: string | null): Handover[] {
-  return outgoing.filter((item) => needsPerson(item)
-    || (item.id === going && isRoute(item) && item.status === "confirmed"));
 }
 
 /** Every handover of a chat at the one place it is drawn, each exactly once.
@@ -313,41 +268,6 @@ export function placeLine(handover: Handover): string {
   return `${project} · ${leaf(ws.path)}`;
 }
 
-/** A route's card headline in the front-desk chat. */
-export function routeHeadline(handover: Handover): string {
-  // Confirmed, with this page on its way to the chat: it is opening still.
-  if (handover.status === "starting" || handover.status === "confirmed") {
-    return handover.error ? `${handover.to.name}'s chat did not start` : `Opening a chat with ${handover.to.name}…`;
-  }
-  return handover.route?.discuss ? `Discuss with ${handover.to.name}?` : `Open a chat with ${handover.to.name}?`;
-}
-
-/** Where a routed chat works: the project, and what is worth knowing about
- *  the place, most important first. */
-export function routePlace(handover: Handover): { project: string; notes: string[] } {
-  const notes: string[] = [];
-  if (handover.route?.crossProject) notes.push("plans across every project");
-  else if (handover.workspace.mode === "worktree") notes.push("new worktree");
-  if (handover.route?.discuss) notes.push(DISCUSSION_NOTE);
-  return { project: handover.destination.projectName, notes };
-}
-
-const DISCUSSION_NOTE = "discussion";
-
-/** A routed chat as the sentence its name card says under the agent's name:
- *  what kind of chat it is, the project, then what is worth knowing about
- *  the place. "Discussion · starfall", "New chat · starfall · new
- *  worktree". The same facts as `routePlace`, with the discussion said first
- *  and once. */
-export function routeFact(handover: Handover): { lead: string; project: string; notes: string[] } {
-  const { project, notes } = routePlace(handover);
-  return {
-    lead: handover.route?.discuss ? "Discussion" : "New chat",
-    project,
-    notes: notes.filter((note) => note !== DISCUSSION_NOTE),
-  };
-}
-
 /** Part of a fact on a name card: words, or a branch or folder to the letter. */
 export type FactRun = { text: string; mono?: boolean };
 
@@ -370,12 +290,6 @@ export function handoverWhere(handover: Handover): FactRun[] {
     return ws.branch ? [{ text: "New worktree from " }, { text: ws.branch, mono: true }] : [{ text: "New worktree" }];
   }
   return [{ text: "Works in " }, { text: leaf(ws.path), mono: true }];
-}
-
-/** Where a routed chat works, in a few words. */
-export function routePlaceLine(handover: Handover): string {
-  const { project, notes } = routePlace(handover);
-  return [project, ...notes].join(" · ");
 }
 
 /** A path with the person's home folder written as `~`, for a label. */

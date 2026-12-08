@@ -523,7 +523,7 @@ fn a_level_that_moves_under_the_pass_is_left_as_it_is() {
 }
 
 #[test]
-fn a_workers_chat_and_a_front_desks_are_left() {
+fn a_workers_chat_is_left() {
     let world = World::new();
     let agent = world.register("Vesper", Access::Auto, None);
 
@@ -534,14 +534,6 @@ fn a_workers_chat_and_a_front_desks_are_left() {
     let record = world.write_record(Some(&key), &agent, |_| {});
     let worker = Chat { id, key, record };
     left_alone(&world, &worker, Left::Worker);
-
-    let desk = world.discussion(&agent);
-    let mut roster: Value = serde_json::from_slice(&fs::read(&world.team).unwrap()).unwrap();
-    roster["front_desk_chats"] = json!([
-        { "chatKey": desk.key, "agentId": agent.id, "createdAt": 1 }
-    ]);
-    fs::write(&world.team, serde_json::to_vec_pretty(&roster).unwrap()).unwrap();
-    left_alone(&world, &desk, Left::FrontDesk);
 }
 
 /// Every record that is not a confirmed discussion at read with a chat to

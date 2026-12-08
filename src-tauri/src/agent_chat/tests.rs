@@ -89,32 +89,17 @@ fn index_change_carries_only_the_canonical_visible_entry_and_tombstone() {
 const CONVERSATION_URL: &str =
     "https://optiqflow.app/#/p/workspace/c/1a735592-37d3-40ed-a0d4-c49665cbacaf";
 
-/// Whether a launch is a front desk is decided in ONE place: `start_session`
-/// asks `team::is_front_desk_chat` by the chat's own key, and that answer
-/// alone sets the access, the tools, the provider's front-desk flags and
-/// `OCTIQ_FRONT_DESK`. First start, resume, restart recovery, a queued Codex
-/// turn, a notification, a scheduled resume and a handover's origin all
-/// come through it, so each carries the marker, and an ordinary chat is
-/// handed an empty one whatever the server inherited. This pins that
-/// shape: a second spawn site, a second command builder, or a process
-/// whose key is not its chat's would each be a launch path that skips it.
+/// What a launch may do is decided in ONE place, `start_session`, by the
+/// chat's own key. First start, resume, restart recovery, a queued Codex
+/// turn, a notification, a scheduled resume and a handover's origin all come
+/// through it. This pins that shape: a second spawn site, a second command
+/// builder, or a process whose key is not its chat's would each be a launch
+/// path that skips those decisions.
 #[test]
-fn every_agent_launch_decides_front_desk_by_the_chat_key_in_one_place() {
+fn every_agent_launch_goes_through_one_place_under_its_chats_key() {
     let source = production_source();
     let production = source.as_str();
     assert_eq!(production.matches("provider.build_command(").count(), 1);
-    assert_eq!(
-        production
-            .matches(".env(\"OCTIQ_FRONT_DESK\", if front_desk { \"1\" } else { \"\" })")
-            .count(),
-        1
-    );
-    assert_eq!(
-        production
-            .matches("crate::team::is_front_desk_chat(&crate::team::default_path(), &key)")
-            .count(),
-        1
-    );
     // The agent itself is started once, in `start_session`.
     assert_eq!(
         production

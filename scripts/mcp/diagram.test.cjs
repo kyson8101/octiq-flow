@@ -1,8 +1,7 @@
 "use strict";
 // The card diagram, as the MCP server's instructions tell it to a chat agent:
 // the format the page reads (web/src/lib/cardDiagram.ts), its limits, the icon
-// names, and when to draw one. A front desk writes no reply of that kind and
-// is told nothing about it.
+// names, and when to draw one.
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
@@ -15,7 +14,7 @@ function instructions(env = {}, flags = []) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "octiq-diagram-mcp-"));
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [path.join(__dirname, "octiq-ask.cjs"), ...flags], {
-      env: { ...process.env, OCTIQ_ROOT: root, OCTIQ_ORCHESTRATION_ATTEMPT: "", OCTIQ_FRONT_DESK: "", ...env },
+      env: { ...process.env, OCTIQ_ROOT: root, OCTIQ_ORCHESTRATION_ATTEMPT: "", ...env },
       stdio: ["pipe", "pipe", "pipe"],
     });
     let out = "";
@@ -57,10 +56,6 @@ test("the paragraph is inside what Claude Code keeps of a server's instructions"
 
 test("an agent with no ask_user is told the same", async () => {
   assert.match(await instructions({}, ["--disable-ask-user"]), /info string octiq-diagram/);
-});
-
-test("a front desk is told nothing about diagrams", async () => {
-  assert.doesNotMatch(await instructions({ OCTIQ_FRONT_DESK: "1" }), /octiq-diagram/);
 });
 
 test("the paragraph is one line the host's own prompt can be compared with", () => {

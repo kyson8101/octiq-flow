@@ -40,7 +40,7 @@ Detail lives in `docs/agents/`, moved verbatim from this file. **An agent MUST r
 | Questions UI | `docs/agents/questions-ui.md` | `ask_user`, `question_store`, `question_media.rs`, `InlineQuestions`, `lib/questionBlock` |
 | Reply media, diagrams, now-playing | `docs/agents/reply-media-and-diagrams.md` | `octiq-media` / `octiq-diagram` blocks, `lib/nowPlaying`, `ReviewVideo` |
 | Decision cards | `docs/agents/decision-cards.md` | permission, plan and access cards, `lib/cardFold`, `CardFold`, `lib/pressGuard` |
-| Route and handover cards | `docs/agents/route-and-handover-cards.md` | `HandoverCards`, `handover.rs`, `lib/identityTravel` |
+| Handover cards | `docs/agents/handover-cards.md` | `HandoverCards`, `handover.rs`, `lib/identityTravel` |
 | Page chrome, status rows above the composer | `docs/agents/page-chrome-and-status-rows.md` | `App.tsx` `barActions`, `ActionBar`, `UsageRow`, `ChatStatus`, `ChatNotices` |
 | Composer runtime chip and composer fit | `docs/agents/composer-and-runtime-chip.md` | `AgentIdentityChip`, `RuntimeSheet`, `lib/chatSettings`, `lib/composerFit` |
 | Chat waiting state and turn clock | `docs/agents/chat-wait-and-turn-clock.md` | `lib/chatWait`, `lib/turnClock`, `lib/restoredPark`, `lib/pendingActions` |

@@ -85,8 +85,8 @@ export function reclaimedMessage(message: Message, pasted?: ReadonlyMap<string, 
   let text = message.blocks.flatMap((b) => b.kind === "text" ? [b.text] : []).join("\n").trim();
   // Strip only generated trailing sections whose every path is on the bubble.
   // This also works after reload, when the in-memory paste metadata is gone.
-  const paths = new Set((message.attachments ?? []).flatMap((a) => [`- ${a.path}`, `- ${a.path} (image)`]));
-  const headings = ["Files to look at:", "Attachments:", PASTED_TEXT_HEADING];
+  const paths = new Set((message.attachments ?? []).map((a) => `- ${a.path}`));
+  const headings = ["Files to look at:", PASTED_TEXT_HEADING];
   for (let i = 0; i < 2; i++) {
     const start = text.lastIndexOf("\n\n");
     const tail = start < 0 ? text : text.slice(start + 2);

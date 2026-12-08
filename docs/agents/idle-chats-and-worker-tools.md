@@ -49,8 +49,8 @@ never affects the launch (nor does the other scope's entry step in).
 (`workspaces::resolved_env`, a leading `~` is the home folder). No definition,
 an unreadable config or a definition the host cannot take adds nothing and never
 refuses the launch; an unreadable Codex server list still does. Native/exec
-Codex, resume and relaunch all use that policy; front desks keep full
-isolation. Calls take the normal permission cards (no allow rule is added).
+Codex, resume and relaunch all use that policy. Calls take the normal
+permission cards (no allow rule is added).
 Claude in Chrome needs `--chrome`, which no launch passes. The Codex browser and
 computer-use route (`cua_repl`, `node_repl`, the plugins that carry them) is NOT
 given to workers below full access by default; one registered Codex agent can
@@ -64,7 +64,7 @@ at most 12 names, 1–64 chars of `[A-Za-z0-9_.-]` or space, de-duplicated,
 `octiq`/`octiq_playwright` refused, Claude and Codex only, cleared on moving
 provider. Every worker is isolated as above (Pi `-ne --no-mcp`) plus these. The
 agent is resolved by this chat's own reservation
-(`agent_chat::worker_registration`); any doubt, a front desk or a lite launch
+(`agent_chat::worker_registration`); any doubt or a lite launch
 adds none. Claude copies each named stdio/http/sse definition into the 0600
 `worker-mcp-<hash>.json`. Codex leaves a named listed server on, with plugins
 still off, and the first-turn gate watches it. An unknown name gets one
@@ -86,7 +86,7 @@ list (`batches::compatible`) and refuses a claim whose approval no longer
 matches its process (`keeps_to_batch`). A Pi or Antigravity launch adds none and
 says the task's names in `worker-servers-skipped`. The coordinator reads what it
 may name with `worker_servers_available` (chat-only; refused to a worker by
-`require_user_chat`, to a front desk and to a room seat): names and transport
+`require_user_chat`, and to a room seat): names and transport
 only (Claude's user-scope `mcpServers`, Codex's enabled `codex mcp list`).
 
 **A registered Codex agent can keep the person's browser and computer use**
@@ -115,7 +115,7 @@ and `codex app-server`'s `mcpServerStatus/list`, `thread/start`,
   live turn ("Cannot verify browser access without the current turn" outside
   one), so the end-to-end proof is the 2026-10-13 worker run, not a probe.
 - An opted-in worker's launch (`codex_worker_desktop`, set in `start_session`
-  only for a Codex orchestration worker, never a front desk, when the worker's
+  only for a Codex orchestration worker, when the worker's
   agent has it on AND `codex mcp list` names `cua_repl` or `node_repl`) drops
   `--disable plugins`, keeps `--disable apps`, and leaves exactly those two
   servers alone; every other inherited server (plugin ones included) is still

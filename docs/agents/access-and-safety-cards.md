@@ -10,7 +10,7 @@ for, and why. **The call changes nothing.** The card's Upgrade sends the page's
 own `chat_set_access` — the access picker's command, which no hook reaches —
 and only after it worked does the page answer `access_request_answer`; the
 host then reads the chat's level back from its start context and tells the
-agent that, not the page's word. Workers, front desks and room seats are
+agent that, not the page's word. Workers and room seats are
 refused: a worker's level comes with its task.
 
 When a raise takes hold is the provider's (`access_request::Takes`): Claude

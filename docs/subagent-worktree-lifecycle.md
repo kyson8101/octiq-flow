@@ -291,7 +291,7 @@ the `workspace_cleanup_request` hook action. By default the capability's own cha
 must be the `coordinatorChatKey` of every concerned run; no `runId` means all runs
 that chat coordinates, including finished runs with retained task worktrees.
 Workers are refused by durable identity (`require_user_chat` / `is_worker_chat`,
-including after settlement), as are front desks and room seats. Keeping the
+including after settlement), as are room seats. Keeping the
 `HookCaller` through the room-seat check is mandatory.
 
 `runIds` (1–50 distinct ids, never with `runId`, never implicit) lets any of the

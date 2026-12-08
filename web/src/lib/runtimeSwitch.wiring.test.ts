@@ -10,8 +10,8 @@
 //   `chat-provider-switch` event and a `switched` answer, both through
 //   `applyHostRuntime`. Never optimistically, never from a press.
 // - A request is sent through `lib/inFlight`, keyed by chat.
-// - Not offered for a worker's chat, a front desk, a removed agent's chat or
-//   a conversation not sent yet: no row and a read-only chip.
+// - Not offered for a worker's chat, a removed agent's chat or a
+//   conversation not sent yet: no row and a read-only chip.
 import { describe, expect, it } from "vitest";
 import app from "../App.tsx?raw";
 import hook from "./useRuntimeSwitch.ts?raw";
@@ -55,7 +55,7 @@ function missing(sources: { app: string; hook: string; sheet: string; rows: stri
   if (!/picksThroughSwitch\(\{\s*registered: runtimeSwitch\.registeredOf\(conversationId\),/.test(a)) out.push("registered comes from the host's fact");
   if (/onChoice=\{changeModel\}|onEffort=\{changeEffort\}|if \(model\) changeModel\(model\)/.test(a) || !/onChoice=\{pickModel\}/.test(a) || !/onEffort=\{pickEffort\}/.test(a)) out.push("no picker reaches changeModel directly");
   const switchChatDecl = a.slice(a.indexOf("const switchChat ="), a.indexOf("const liveRuntime"));
-  if (/agentsMode|composerIdentity|roster|frontDeskChats/.test(switchChatDecl)) out.push("registered is not read from agents mode or a roster cache");
+  if (/agentsMode|composerIdentity|roster/.test(switchChatDecl)) out.push("registered is not read from agents mode or a roster cache");
   if (!/readRegistered\(queue\?\.registered\)/.test(h)) out.push("the hook reads the host's registered fact");
   // When the chat turns out to be registered the page takes the host's runtime.
   if (!/fact\.kind === "registered" && runtime && \(held\.current\[chatId\]\?\.rev \?\? 0\) === rev\) hostRuntime\.current\?\.\(chatId, runtime\)/.test(h) || !/useRuntimeSwitch\(conn, conversationId, applyHostRuntime, takeHostRuntime\)/.test(a)) out.push("registered brings the host's runtime");
@@ -71,7 +71,7 @@ function missing(sources: { app: string; hook: string; sheet: string; rows: stri
   if (/setChoice|setEffort|changeModel/.test(sources.sheet)) out.push("the sheet never sets the page's choice");
   if (/setChoice|setEffort/.test(sources.rows)) out.push("the row never sets the page's choice");
   // Who is offered it.
-  if (!/runtimeSwitchable\(\{[\s\S]{0,400}removed: !!composerIdentity\.removed,\s*workerChat,\s*frontDesk: frontDeskChats\.has\(conversationId\),\s*saved: !!openRecord,\s*started: chat\.messages\.length > 0,/.test(a)) out.push("who is offered it");
+  if (!/runtimeSwitchable\(\{[\s\S]{0,400}removed: !!composerIdentity\.removed,\s*workerChat,\s*saved: !!openRecord,\s*started: chat\.messages\.length > 0,/.test(a)) out.push("who is offered it");
   if (!/\{runtimeChat && \(\s*<RuntimeRows/.test(a)) out.push("the row only for a chat that is offered it");
   if (!/runtime=\{runtimeChat \? \{/.test(a)) out.push("the chip's pickers only for a chat that is offered it");
   if (!/runtime=\{runtime && session \?/.test(sources.composer)) out.push("the composer hands the chip its pickers");
@@ -166,7 +166,7 @@ describe("changing a chat's runtime goes through the host", () => {
   });
 
   it("fails when a worker's chat is offered it", () => {
-    const mutated = app.replace("    workerChat,\n    frontDesk: frontDeskChats.has(conversationId),", "    workerChat: false,\n    frontDesk: frontDeskChats.has(conversationId),");
+    const mutated = app.replace("    workerChat,\n    saved: !!openRecord,", "    workerChat: false,\n    saved: !!openRecord,");
     expect(mutated).not.toBe(app);
     expect(missing({ ...ALL, app: mutated })).toContain("who is offered it");
   });

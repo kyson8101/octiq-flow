@@ -1575,9 +1575,8 @@ export function Composer({
 /** Agents mode: the agent this conversation is with, in the place the model,
  *  access and effort pickers take in an ordinary chat. Read-only on purpose:
  *  the agent's registration (Settings, Agents) owns those settings.
- *  `chat` is the saved chat this composer is the composer of: a confirmed
- *  route's face and name land on the chip of the chat it opened and on no
- *  other (`lib/identityTravel.composerLanding`), whoever the chip names. */
+ *  `chat` is the saved chat this composer is the composer of: the sheet
+ *  closes when it changes. */
 export function AgentIdentityChip({ identity, chat, runsAt, receipt = [], initiallyOpen = false, runtime }: {
   identity: AgentIdentity;
   chat?: string;
@@ -1627,9 +1626,8 @@ export function AgentIdentityChip({ identity, chat, runsAt, receipt = [], initia
   ].filter(Boolean).join("\n");
   const installed = runtime?.installed;
   return (
-    <div className="composer-identity" title={open ? undefined : tip} data-removed={identity.removed || undefined} data-chat={chat || undefined}>
-      {/* What a confirmed route's name lands on (`identityTravel`): it stays
-          the name alone, and it is the last thing here to be cut short. */}
+    <div className="composer-identity" title={open ? undefined : tip} data-removed={identity.removed || undefined}>
+      {/* The name alone, and the last thing here to be cut short. */}
       <span className="composer-identity-name">{identity.name}</span>
       {/* The first part gives way before the access does, and both before
           the name. The button's target is the whole chip (the sheet's

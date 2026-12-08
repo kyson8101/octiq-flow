@@ -163,7 +163,6 @@ pub struct Roster {
     pub teams: Vec<AgentTeam>,
     pub projects: Vec<Workspace>,
     pub head: Option<String>,
-    pub front_desk: Option<String>,
     pub policy: AgentPolicy,
 }
 
@@ -174,7 +173,6 @@ impl Roster {
             teams: crate::team::teams(team)?,
             projects,
             head: crate::team::head(team)?.map(|agent| agent.id),
-            front_desk: crate::team::front_desk(team)?.map(|agent| agent.id),
             policy: crate::team::policy(team)?,
         })
     }
@@ -182,12 +180,7 @@ impl Roster {
     /// What removing `id` would do to this roster: what its card states, and
     /// what the person's Allow is held to.
     pub fn removal(&self, id: &str) -> Option<Removal> {
-        crate::team::removal(
-            &self.agents,
-            self.head.as_deref(),
-            self.front_desk.as_deref(),
-            id,
-        )
+        crate::team::removal(&self.agents, self.head.as_deref(), id)
     }
 
     /// What `request` would do to this roster's teams: what its card states,
@@ -345,7 +338,6 @@ pub fn listing(roster: &Roster, args: ListArgs) -> Result<Value, String> {
             "id": p.id, "name": p.name,
         })).collect::<Vec<_>>(),
         "head": roster.head,
-        "frontDesk": roster.front_desk,
         "agentPolicy": roster.policy.text,
     }))
 }
@@ -792,7 +784,6 @@ pub fn facts(roster: &Roster, change: &Draft, after: &TeamAgent) -> ChangeFacts 
 /// What a removal card says of a seat that empties, after "It is the head: "
 /// in the text and as the row's own sentence.
 const NO_HEAD: &str = "the cross-project conversation will have no head until another is chosen.";
-const NO_FRONT_DESK: &str = "incoming requests will have no front desk until another is chosen.";
 
 /// A sentence that starts another's clause, with its capital.
 fn sentence(clause: &str) -> String {
@@ -815,8 +806,8 @@ fn reports_of<'a>(roster: &'a Roster, shown: &Removal) -> Vec<&'a str> {
 
 /// The removal in words, for the card: who goes, with the fields that tell
 /// one agent from another, and what the removal does to the rest of the
-/// chart — the head or front desk seat that empties, the reports that move
-/// up. The seats come first: the list of reports has no bound, and the page
+/// chart — the head seat that empties, the reports that move up. The seat
+/// comes first: the list of reports has no bound, and the page
 /// shows only the start of a long card. `unfinished` is what the ledger says
 /// of the tasks still naming it (`AgentWork::unfinished_note`), which the
 /// removal leaves as they are. The memory note is not touched, and the card
@@ -840,9 +831,6 @@ pub fn describe_delete(
     }
     if shown.head {
         text.push_str(&format!("\n\nIt is the head: {NO_HEAD}"));
-    }
-    if shown.front_desk {
-        text.push_str(&format!("\n\nIt is the front desk: {NO_FRONT_DESK}"));
     }
     let reports = reports_of(roster, shown);
     if !reports.is_empty() {
@@ -883,8 +871,8 @@ fn reports_summary(count: usize, to: &str) -> String {
 
 /// `describe_delete` as rows, in the same order: a plain row for each field
 /// but the name, which the lead carries, then what the removal does to the
-/// chart as plain rows of their own — `Head` and `Front desk` when that seat
-/// empties, `Direct report(s)` naming who moves up and to whom — then
+/// chart as plain rows of their own — `Head` when that seat empties,
+/// `Direct report(s)` naming who moves up and to whom — then
 /// `Unfinished tasks` when any still name it, and `Memory note` last. The
 /// reports row names every one of them, so it also carries
 /// `reports_summary`; the unfinished row is two sentences, and carries the
@@ -902,9 +890,6 @@ pub fn delete_facts(
         .collect();
     if shown.head {
         rows.push(plain("Head", sentence(NO_HEAD)));
-    }
-    if shown.front_desk {
-        rows.push(plain("Front desk", sentence(NO_FRONT_DESK)));
     }
     let reports = reports_of(roster, shown);
     if !reports.is_empty() {

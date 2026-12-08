@@ -4,9 +4,9 @@
 // what it hides, and under reduced motion that is nothing at all.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
-  composerLanding, cutShort, flight, forgetIdentity, fresh, FRESH_MS, identityRemembered, inside, landIdentity, leaveIdentity,
-  lineLanding, onScreen, refreshIdentity, rememberIdentity, routeAfter, routeStands, TRAVEL_EASE, TRAVEL_MS, travelPlan,
-  type Box, type Landing, type PageNow, type RouteTravel,
+  cutShort, flight, forgetIdentity, fresh, FRESH_MS, identityRemembered, inside, landIdentity, leaveIdentity,
+  lineLanding, onScreen, refreshIdentity, rememberIdentity, TRAVEL_EASE, TRAVEL_MS, travelPlan,
+  type Box, type Landing,
 } from "./identityTravel";
 
 const VIEW = { w: 1440, h: 900 };
@@ -134,21 +134,17 @@ const card = () => fake(box(300, 400, 520, 200), "", {
   '[data-travel="name"]': fake(box(372, 417, 80, 22), "Vesper"),
 });
 
-/** The composer's naming of an agent, in the composer of chat `chat` (none:
- *  a conversation not saved yet). */
-const chip = (name: string, chat?: string) => {
+/** A place that names an agent: a small face and a label. */
+const chip = (name: string) => {
   const label = fake(box(88, 842, 44, 16), name);
   const face = fake(box(60, 839, 22, 22));
-  const element = fake(box(60, 836, 80, 28), "", { ".composer-identity-name": label, ".agent-avatar": face });
-  if (chat !== undefined) element.attributes["data-chat"] = chat;
-  return { chip: element, label, face };
+  return { label, face };
 };
 
 describe("the travel, on the page", () => {
   let reduced = false;
   let appended: Fake[] = [];
   let frames: (() => void)[] = [];
-  let chips: Fake[] = [];
   let clock = 0;
 
   /** Run the frames asked for so far, and those they ask for, `n` deep. */
@@ -164,7 +160,6 @@ describe("the travel, on the page", () => {
     reduced = false;
     appended = [];
     frames = [];
-    chips = [];
     clock = 0;
     vi.useFakeTimers();
     vi.stubGlobal("performance", { now: () => clock });
@@ -175,7 +170,6 @@ describe("the travel, on the page", () => {
     vi.stubGlobal("document", {
       body: { appendChild: (node: Fake) => { appended.push(node); } },
       createElement: () => fake(box(0, 0, 0, 0)),
-      querySelectorAll: (selector: string) => (selector === ".composer-identity" ? chips : []),
     });
     vi.stubGlobal("window", {
       innerWidth: VIEW.w, innerHeight: VIEW.h,
@@ -384,256 +378,12 @@ describe("the travel, on the page", () => {
     expect(identityRemembered("h1")).toBe(false);
   });
 
-  it("lands only on the composer of the chat that was opened, whoever it names, and on the line a handover leaves", () => {
-    const desk = chip("Front desk", "desk");
-    chips = [desk.chip];
-    // Still the chat the card was asked in: not a landing.
-    expect(composerLanding("new")).toBeNull();
-    // The same agent's older chat, and another project's agent of the same
-    // name: the composer names Vesper, and is not the chat that was opened.
-    const older = chip("Vesper", "older");
-    chips = [older.chip];
-    expect(composerLanding("new")).toBeNull();
-    // A composer that says no chat (a new conversation not yet saved).
-    chips = [chip("Vesper").chip];
-    expect(composerLanding("new")).toBeNull();
-    // No chat was named: nothing is a landing, a chat-less composer least of all.
-    expect(composerLanding(null)).toBeNull();
-    expect(composerLanding("")).toBeNull();
-    // The chat it opened.
-    const opened = chip("Vesper", "new");
-    chips = [desk.chip, older.chip, opened.chip];
-    expect(composerLanding("new")).toEqual({ face: opened.face, name: opened.label });
-    // By the chat alone: a chat id is text, and is never put into a selector.
-    const odd = chip("Vesper", 'a"] , .composer-identity[data-chat="older');
-    chips = [older.chip, odd.chip];
-    expect(composerLanding('a"] , .composer-identity[data-chat="older')).toEqual({ face: odd.face, name: odd.label });
+  it("lands on the line a handover leaves", () => {
     expect(lineLanding(null)).toBeNull();
     const face = fake(box(0, 0, 16, 16));
     const name = fake(box(20, 0, 40, 16), "Mango");
     expect(lineLanding(as(fake(box(0, 0, 300, 26), "", { ".handover-line-face": face, '[data-travel="name"]': name }))))
       .toEqual({ face, name });
-  });
-
-  /* ---- A travel belongs to the confirmation that started it ------------ */
-
-  it("does not start in the chat it was confirmed in, with the same name already on its composer", () => {
-    // A route to the agent this very chat is with: the composer here names
-    // Vesper, and the card is still drawn. Not a landing: it is not the chat
-    // the route opened.
-    const here = chip("Vesper", "source");
-    chips = [here.chip];
-    const from = card();
-    rememberIdentity("r1", as(from));
-    landIdentity("r1", () => composerLanding("new"));
-    runFrames(6);
-    expect(appended).toEqual([]);
-    expect(here.face.style).toEqual({});
-    expect(here.label.style).toEqual({});
-    // Still waiting for its own chat, which then opens: that one is landed on.
-    expect(identityRemembered("r1")).toBe(true);
-    leaveIdentity("r1", as(from));
-    from.isConnected = false;
-    const opened = chip("Vesper", "new");
-    chips = [opened.chip];
-    runFrames(1);
-    expect(appended).toHaveLength(2);
-    expect(opened.face.style.visibility).toBe("hidden");
-    expect(here.face.style).toEqual({});
-  });
-
-  it("does not fly to the same agent's other chat when the person goes there instead", () => {
-    const from = card();
-    rememberIdentity("r1", as(from));
-    landIdentity("r1", () => composerLanding("new"));
-    runFrames(2);
-    // The host has not answered yet, and the person picks Vesper's older
-    // chat from the list: the card leaves, and a composer naming Vesper is
-    // drawn in the same frame.
-    leaveIdentity("r1", as(from));
-    from.isConnected = false;
-    const older = chip("Vesper", "older");
-    chips = [older.chip];
-    runFrames(10);
-    vi.advanceTimersByTime(5000);
-    expect(appended).toEqual([]);
-    expect(older.face.style).toEqual({});
-    expect(older.label.style).toEqual({});
-    expect(older.face.animations).toEqual([]);
-    expect(identityRemembered("r1")).toBe(false);
-    expect(frames).toEqual([]);
-    // The chat it opened turning up afterwards is not travelled to either:
-    // the card was not seen where its boxes say for a long time.
-    chips = [chip("Vesper", "new").chip];
-    runFrames(3);
-    expect(appended).toEqual([]);
-  });
-
-  /* ---- It stands in one chat at a time, and only while that is shown ---- */
-
-  /** The three stages of a route's travel: the host has not said which chat
-   *  it opened; it has, and the page is not there yet; the page got there. */
-  const STAGES = {
-    asked: { id: "r1", from: "desk", to: null, arrived: false },
-    going: { id: "r1", from: "desk", to: "new", arrived: false },
-    arrived: { id: "r1", from: "desk", to: "new", arrived: true },
-  } satisfies Record<string, RouteTravel>;
-  const showing = (chat: string | null, shown = true, unavailable = false): PageNow => ({ chat, shown, unavailable });
-
-  // Stage × the chat that is open × whether the chat is what the page shows.
-  // `then`: the stage it is in afterwards, or `null` for called off.
-  it.each([
-    // Waiting to go: only the chat it was confirmed in, and only on screen.
-    { stage: "asked", chat: "desk", shown: true, then: "asked" },
-    { stage: "asked", chat: "desk", shown: false, then: null },
-    // The chat it opens is not known yet, so no chat is it.
-    { stage: "asked", chat: "new", shown: true, then: null },
-    { stage: "asked", chat: "new", shown: false, then: null },
-    { stage: "asked", chat: "older", shown: true, then: null },
-    { stage: "asked", chat: "older", shown: false, then: null },
-    { stage: "asked", chat: null, shown: true, then: null },
-    { stage: "asked", chat: null, shown: false, then: null },
-    // The host said which chat: still waiting in the one it was confirmed
-    // in, and arrived the first time the page shows the one it opened.
-    { stage: "going", chat: "desk", shown: true, then: "going" },
-    { stage: "going", chat: "desk", shown: false, then: null },
-    { stage: "going", chat: "new", shown: true, then: "arrived" },
-    // Open, with something drawn in its place: not arrived, and called off.
-    { stage: "going", chat: "new", shown: false, then: null },
-    { stage: "going", chat: "older", shown: true, then: null },
-    { stage: "going", chat: "older", shown: false, then: null },
-    { stage: "going", chat: null, shown: true, then: null },
-    { stage: "going", chat: null, shown: false, then: null },
-    // Arrived: only the chat it opened. Back in the chat it was confirmed
-    // in is called off like any other.
-    { stage: "arrived", chat: "new", shown: true, then: "arrived" },
-    { stage: "arrived", chat: "new", shown: false, then: null },
-    { stage: "arrived", chat: "desk", shown: true, then: null },
-    { stage: "arrived", chat: "desk", shown: false, then: null },
-    { stage: "arrived", chat: "older", shown: true, then: null },
-    { stage: "arrived", chat: "older", shown: false, then: null },
-    { stage: "arrived", chat: null, shown: true, then: null },
-    { stage: "arrived", chat: null, shown: false, then: null },
-  ] as const)("$stage, with chat $chat open and shown $shown: $then", ({ stage, chat, shown, then }) => {
-    const route = STAGES[stage];
-    expect(routeAfter(route, showing(chat, shown))).toEqual(then ? STAGES[then] : null);
-    expect(routeStands(route, showing(chat, shown))).toBe(then !== null);
-    // A chat called unavailable calls it off at every stage, whatever is open.
-    expect(routeAfter(route, showing(chat, shown, true))).toBeNull();
-    expect(routeStands(route, showing(chat, shown, true))).toBe(false);
-  });
-
-  it("covers every stage, every chat and both answers in that table, and never changes what it was given", () => {
-    for (const route of Object.values(STAGES)) {
-      const before = JSON.stringify(route);
-      for (const chat of ["desk", "new", "older", null]) for (const shown of [true, false]) routeAfter(route, showing(chat, shown));
-      expect(JSON.stringify(route)).toBe(before);
-    }
-    // A travel confirmed with no chat on screen stands nowhere.
-    expect(routeAfter({ id: "r1", from: null, to: null, arrived: false }, showing(null))).toBeNull();
-    // Nothing brings one back: called off is `null`, and `null` is not a stage.
-    expect(routeAfter(STAGES.arrived, showing("desk"))).toBeNull();
-  });
-
-  /** The page, as `App` keeps a route's travel: one travel, asked of
-   *  `routeAfter` each time what the page shows changes, and called off
-   *  (`forgetIdentity`) when that says so. */
-  const pageWith = (route: RouteTravel) => {
-    let travel: RouteTravel | null = route;
-    return {
-      shows(page: PageNow) {
-        if (!travel) return;
-        const next = routeAfter(travel, page);
-        if (!next) forgetIdentity(travel.id);
-        travel = next;
-      },
-      get travel() { return travel; },
-    };
-  };
-
-  it("is called off when the page goes back to the chat it was confirmed in after arriving", () => {
-    // The front desk's composer and the new chat's are one element the page
-    // reuses: after the return it names the front desk again.
-    const composer = chip("Vesper", "new");
-    chips = [composer.chip];
-    const from = card();
-    rememberIdentity("r1", as(from));
-    const page = pageWith({ id: "r1", from: "desk", to: "new", arrived: false });
-    landIdentity("r1", () => composerLanding("new"));
-    page.shows(showing("new"));
-    expect(page.travel?.arrived).toBe(true);
-    expect(appended).toHaveLength(2);
-    expect(composer.face.style.visibility).toBe("hidden");
-    expect(composer.label.style.visibility).toBe("hidden");
-    // 30ms on, the person is back in the front desk's chat.
-    clock += 30;
-    vi.advanceTimersByTime(30);
-    composer.chip.attributes["data-chat"] = "desk";
-    page.shows(showing("desk"));
-    expect(page.travel).toBeNull();
-    // At once: no copy left on the page, and the composer's face and name
-    // are drawn again.
-    for (const copy of appended) expect(copy.removed).toBe(true);
-    expect(composer.face.style.visibility).toBeUndefined();
-    expect(composer.label.style.visibility).toBeUndefined();
-    // Nothing that ends later hides them again, and going to the new chat
-    // once more starts nothing.
-    for (const copy of appended) copy.animations[0].run.oncancel!();
-    vi.advanceTimersByTime(TRAVEL_MS * 3);
-    composer.chip.attributes["data-chat"] = "new";
-    page.shows(showing("new"));
-    runFrames(5);
-    expect(appended).toHaveLength(2);
-    expect(composer.face.style.visibility).toBeUndefined();
-    expect(identityRemembered("r1")).toBe(false);
-  });
-
-  it("is called off in flight when Settings is opened over the chat it arrived in", () => {
-    const composer = chip("Vesper", "new");
-    chips = [composer.chip];
-    rememberIdentity("r1", as(card()));
-    const page = pageWith({ id: "r1", from: "desk", to: "new", arrived: false });
-    landIdentity("r1", () => composerLanding("new"));
-    page.shows(showing("new"));
-    expect(appended).toHaveLength(2);
-    // The same chat is open: only what the page shows has changed.
-    clock += 50;
-    vi.advanceTimersByTime(50);
-    page.shows(showing("new", false));
-    expect(page.travel).toBeNull();
-    for (const copy of appended) expect(copy.removed).toBe(true);
-    expect(composer.face.style.visibility).toBeUndefined();
-    expect(composer.label.style.visibility).toBeUndefined();
-    // Settings is closed again: the chat is back, and nothing flies.
-    page.shows(showing("new"));
-    runFrames(5);
-    vi.advanceTimersByTime(TRAVEL_MS * 3);
-    expect(appended).toHaveLength(2);
-    expect(composer.face.style.visibility).toBeUndefined();
-  });
-
-  it("does not fly when a page was opened while it waited, and the chat it opened then comes on screen", () => {
-    const from = card();
-    rememberIdentity("r1", as(from));
-    const page = pageWith({ id: "r1", from: "desk", to: null, arrived: false });
-    landIdentity("r1", () => composerLanding("new"));
-    runFrames(2);
-    // Settings, over the chat the card is in, before the host has answered.
-    page.shows(showing("desk", false));
-    expect(page.travel).toBeNull();
-    expect(identityRemembered("r1")).toBe(false);
-    // The host answers and the page goes to the chat it opened.
-    leaveIdentity("r1", as(from));
-    from.isConnected = false;
-    const opened = chip("Vesper", "new");
-    chips = [opened.chip];
-    page.shows(showing("new"));
-    runFrames(5);
-    vi.advanceTimersByTime(5000);
-    expect(appended).toEqual([]);
-    expect(opened.face.style).toEqual({});
-    expect(opened.label.style).toEqual({});
-    expect(frames).toEqual([]);
   });
 
   /* ---- A name the landing cuts short does not travel -------------------- */
@@ -649,7 +399,7 @@ describe("the travel, on the page", () => {
 
   it("sends the face alone to a composer that ends the name in an ellipsis", () => {
     rememberIdentity("r1", as(card()));
-    const to = chip("Independent review long name example", "new");
+    const to = chip("Independent review long name example");
     // Whole as a box, and on screen: only its words are cut.
     to.label.rect = box(88, 842, 167, 16);
     to.label.scrollWidth = 228;
@@ -668,7 +418,7 @@ describe("the travel, on the page", () => {
 
   it("sends the name too when the composer shows all of it", () => {
     rememberIdentity("r1", as(card()));
-    const to = chip("Vesper", "new");
+    const to = chip("Vesper");
     to.label.scrollWidth = 44;
     to.label.clientWidth = 44;
     landIdentity("r1", () => landing(to));
@@ -680,7 +430,7 @@ describe("the travel, on the page", () => {
   it("is called off in flight: the copies go and the landing is shown again", () => {
     const from = card();
     rememberIdentity("r1", as(from));
-    const to = chip("Vesper", "new");
+    const to = chip("Vesper");
     landIdentity("r1", () => landing(to));
     expect(appended).toHaveLength(2);
     expect(to.face.style.visibility).toBe("hidden");
@@ -711,7 +461,7 @@ describe("the travel, on the page", () => {
   const ends = (copy: Fake, how: "onfinish" | "oncancel") => copy.animations[0].run[how]!();
 
   it("takes over a landing another travel is still flying to, and ends the first at once", () => {
-    const to = chip("Vesper", "new");
+    const to = chip("Vesper");
     const { first, second } = twice(to);
     expect(first).toHaveLength(2);
     expect(second).toHaveLength(2);
@@ -729,7 +479,7 @@ describe("the travel, on the page", () => {
     ["only the first ever ends", ["first"]],
     ["neither ends, and the clock clears up", []],
   ] as const)("shows a landing two travels flew to again, as it was: %s", (_, order) => {
-    const to = chip("Vesper", "new");
+    const to = chip("Vesper");
     const flown = twice(to);
     for (const which of order) for (const copy of flown[which]) ends(copy, "onfinish");
     vi.advanceTimersByTime(850);
@@ -744,7 +494,7 @@ describe("the travel, on the page", () => {
   it("shows it again when either is cancelled or called off, and when it left the page meanwhile", () => {
     for (const end of ["cancel-first", "cancel-second", "forget-second", "forget-first", "unmounted"] as const) {
       appended = [];
-      const to = chip("Vesper", "new");
+      const to = chip("Vesper");
       const { first, second } = twice(to);
       if (end === "cancel-first") for (const copy of first) ends(copy, "oncancel");
       if (end === "cancel-second") for (const copy of second) ends(copy, "oncancel");
@@ -759,7 +509,7 @@ describe("the travel, on the page", () => {
   });
 
   it("puts back the visibility the landing had before any of them, not an empty one", () => {
-    const to = chip("Vesper", "new");
+    const to = chip("Vesper");
     to.face.style.visibility = "inherit";
     to.label.style.visibility = "visible";
     const { second } = twice(to);
@@ -777,8 +527,8 @@ describe("the travel, on the page", () => {
   });
 
   it("keeps two travels to different landings apart", () => {
-    const a = chip("Vesper", "new");
-    const b = chip("Mango", "other");
+    const a = chip("Vesper");
+    const b = chip("Mango");
     rememberIdentity("r1", as(card()));
     landIdentity("r1", () => landing(a));
     rememberIdentity("r2", as(card()));

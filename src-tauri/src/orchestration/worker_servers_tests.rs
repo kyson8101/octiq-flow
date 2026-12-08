@@ -522,8 +522,8 @@ fn a_launch_reads_its_reservations_servers_and_unions_them_with_its_agents() {
     assert!(store.worker_task_servers(&key).is_empty());
 
     // The launch's own decision: the agent's list, then the task's, once
-    // each; another provider gets none and says so; a front desk, a lite
-    // launch or a chat that is no worker asks for none.
+    // each; another provider gets none and says so; a lite launch or a chat
+    // that is no worker asks for none.
     let agent: crate::team::TeamAgent = serde_json::from_value(serde_json::json!({
         "id": "agent_a", "name": "A", "role": "", "agent": "claude", "model": "opus",
         "access": "auto", "workerServers": ["higgsfield", "sentry"],

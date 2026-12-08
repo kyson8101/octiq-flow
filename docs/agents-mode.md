@@ -67,7 +67,7 @@ does not move it. (Pi runs Auto as Edits, which is narrower and allowed.)
 `model` and `effort` may be `null` (the provider's default).
 
 Refused in words, before anything changes: a worker chat (`chat:orch-` or an
-attempt on record, by durable identity, never `active_task`), a front desk, a
+attempt on record, by durable identity, never `active_task`), a
 chat with no registered agent or whose agent was removed or is being removed
 (lead threads `chat:lead-*` are covered: they have a lead record), a chat that
 is not listed, a chat whose wrap-up (Complete) is in flight, an invalid or
@@ -288,7 +288,7 @@ that queue answer with `QUEUED_FOR_SLOT`. See the scheduling subsection in
 
 Settings → Orientation defaults to **Tasks**, keeping today's conversations
 and task workspaces. **Agents** gives the person one ongoing thread per lead:
-a registered agent with no `reportsTo`, excluding the front desk. The Agents
+a registered agent with no `reportsTo`. The Agents
 sidebar shows those leads; their older task conversations are history.
 
 The host reserves `lead-<agentId>` (`chat:lead-<agentId>` as a chat key).
@@ -296,7 +296,7 @@ The host reserves `lead-<agentId>` (`chat:lead-<agentId>` as a chat key).
 Client saves preserve it and cannot create a reserved chat or attach this
 field to another chat. Opening is lazy and idempotent, including concurrent
 opens. No process starts until the person sends a message or a confirmed
-route/handover delivers its brief.
+handover delivers its brief.
 
 Socket commands (no MCP tools or hook routes):
 
@@ -321,10 +321,10 @@ and asks for the folder to be restored.
 
 Complete and Trash refuse an ongoing thread; `/clear` still clears history.
 The normal idle reaper ends its process and the next message resumes its
-native session id. A confirmed route or handover targeting a lead in Agents
+native session id. A confirmed handover targeting a lead in Agents
 orientation delivers to that same thread, resuming its session or queuing a
-message in its running process. The front desk routes there too. Tasks
-orientation keeps the existing new-chat flow. Worker chats are unchanged.
+message in its running process. Tasks orientation keeps the existing new-chat
+flow. Worker chats are unchanged.
 The thread can create and coordinate ordinary runs and receives their usual
 notifications. There is no proactive outreach.
 
@@ -353,6 +353,10 @@ and transcript; it neither creates a replacement thread nor promises unlimited
 lossless context. `/clear` remains the deliberate way to start its history over.
 
 ## Who a new conversation is with
+
+The new conversation screen is the agent picker itself: everyone you may talk
+to is listed at once, one is already selected so Send has a target, and one
+tap changes it. Nothing stands in between.
 
 A new conversation can only be with an agent who **reports directly to you**:
 one with no manager in the org chart, or one whose manager is no longer
@@ -388,130 +392,59 @@ project has nowhere to work, so it is left out as well.
   later. Delegation inside a run is unchanged: an assignee must still be a
   direct report of whoever assigns it.
 
-## The front desk
+## Writing beside a worker
 
-**Settings → Agents → Front desk** designates one global agent that every new
-conversation opens on, in every project and in General. **Create front desk**
-registers one in a step, with the router role, on the provider's smallest
-model at its lowest effort (Claude Haiku, low; Codex Luna, low). The same row
-changes what it runs on, and the next new chat uses it. With no front desk
-designated, the page is the plain picker above.
+A chat the person drives is not refused for writing beside an orchestration
+worker (`chat_workspace_access`): the person often runs several chats in one
+direction, so the chat is let through and a line in it names the task writing
+there, once per task (`octiq_writer_beside`). Only an orchestration worker's
+own chat is still refused, so a Mission keeps one writer at a time, and the
+Git panel keeps the strict check (`require_workspace_access`). A worker's
+managed worktree is shared only by a chat working inside it, the same rule
+dispatch keeps (`shares_checkout`).
 
-- The person says what they want. The front desk's brief
-  (`team::front_desk_brief`) lists only the agents who **report to the
-  person**, with their role, their project scope and the names of the team
-  under each, plus every project. That is the rule a conversation the person
-  starts already keeps: anyone lower down is reached through the manager at
-  the top of their chain, so a request for one of them goes to that manager,
-  who hands it on. It routes to one agent, asks when two fit and nothing
-  tells them apart, and says so when none fits.
-- To route, it calls `route_chat` (`/hook/route`). That records a **route**,
-  a handover of kind `route` (`handover/route.rs`), and draws a card in its
-  chat with the agent, the project and the brief. Nothing is created until the
-  person confirms on that card. Confirm then starts an ordinary chat with
-  that agent, on its registered provider, model, effort and access, exactly
-  where a conversation the person started would run: a project agent in a new
-  worktree of its project, the head as its cross-project conversation at
-  home, any other global agent in the named project or at home. The brief,
-  as the card showed it, is the first message, followed by the agent's usual
-  lead brief, and the page goes into that chat. Attachments are copied to a
-  folder of the route's own, which the new chat may read. A file that could
-  not be given is named on the card. A newer proposal replaces a pending one.
-  Cancel leaves no record and no file.
-- **A discussion is worded as one, and nothing else.** When the person wants
-  to talk something through rather than have it done, the front desk passes
-  `purpose: "discuss"`. The route keeps that on its record (`route.discuss`),
-  the card asks to discuss, and the first message ends with a line saying the
-  person wants to talk it through first (`route::DISCUSSION_NOTE`). It opens
-  in the same place and on the agent's registered provider, model, effort and
-  access, like any route: `purpose` never changes a chat's settings, at the
-  proposal or at confirm, where they are read from the registry again. A
-  discussion recorded by an earlier build at read-only access confirms on the
-  agent's registered settings too, with today's line in its first message.
-- **The host never narrows a chat because of what it is for.** Nothing in
-  the host, its MCP server or the text they give an agent opens a registered
-  agent's own conversation below that agent's registered level, or tells the
-  agent or the person that a discussion is read-only. Once it is open a chat
-  keeps its own level: it changes only when the person changes it (the access
-  picker, or an agent's `request_access` card), and no host rule raises or
-  lowers it at a start (see **The level of a routed chat** below). What this
-  does not touch: a worker's level comes with its task, and the front desk's
-  own launch is read-only, which is the desk and not a chat it opens (see
-  **It only routes** below).
-- **Writing beside a worker.** A chat the person drives is not refused for
-  writing beside an orchestration worker (`chat_workspace_access`): the
-  person often runs several chats in one direction, so the chat is let
-  through and a line in it names the task writing there, once per task
-  (`octiq_writer_beside`). Only an orchestration worker's own chat is still
-  refused, so a Mission keeps one writer at a time, and the Git panel keeps
-  the strict check (`require_workspace_access`). A worker's managed worktree
-  is shared only by a chat working inside it, the same rule dispatch keeps
-  (`shares_checkout`). A route whose start is refused all the same (a
-  workspace being cleaned up, the agent's CLI failing) offers Try again and
-  Give up, the second only while the host has made sure no chat started
-  (`abandonable`). There is no read-only way out of a refusal: the command
-  `handover_discuss` was removed, and a page that still sends it gets the
-  ordinary answer for a command the backend does not have.
-- The host checks scope at the proposal and again at confirm, and refuses a
-  route to the front desk itself, to an agent who does not report to the
-  person (naming the manager at the top of its chain,
-  `route::not_a_direct_report`), or from any chat that is not a front-desk
-  chat. An agent moved under a manager after the card was drawn is refused at
-  confirm.
-- **A front-desk chat is hidden** from the sidebar, Recent, project pages,
-  search and the resume list, by its identity on the host
-  (`team::FrontDeskChat`). It is never saved to the chat index, so the next
-  start removes its transcript, and a pending route goes with it
-  (`handover::recover`). A route already confirmed is finished at that start.
-  If it cannot be, the failure and the brief are written into the chat it was
-  meant to open.
-- **The way back is on the new-chat screen.** A front-desk chat left before
-  it routed anywhere (a tap on New conversation or another chat) is offered
-  under the front desk's welcome as **Continue with <front desk>**, newest
-  first, at most three, each named by the start of what the person first said
-  (`FrontDeskChat.opening`). The host lists them (`front_desk_unfinished`,
-  `handover::route::unfinished`): the transcript is still on disk and no route
-  from it is confirmed. A pending card or a failed start still counts as
-  unfinished. Only the designated front desk's own chats are offered. After
-  the next start removes the transcript, nothing is offered for it.
-- **It only routes.** Every launch runs read-only and lite. On Claude it has
-  no built-in tools, only `mcp__octiq__route_chat`, and its own system prompt,
-  in permission mode `dontAsk` (never `plan`, which asks about a tool the
-  allow rules name; never Full). A live access change on it is ignored.
-  Its MCP offers nothing else. Every other agent hook refuses it by identity
-  (`web::not_front_desk`). Codex has no single tool switch, so a Codex front
-  desk is launched with every feature that brings a tool turned off (shell,
-  web search, apps, plugins, sub-agents, goals, images, browser and computer
-  use, hooks, memories), each of the person's own MCP servers turned off by
-  name (read from `codex mcp list --json` in the chat's folder; a list it
-  cannot read stops the launch), only `OCTIQ_FRONT_DESK` added to what its MCP
-  may see, `route_chat` approved (read-only is approval policy `never`, which
-  fails an unapproved call), and the front desk's own host prompt. What
-  Codex 0.158 still offers beside `route_chat` has no switch: its question
-  card, `view_image` and the MCP resource readers.
-- The head and any agent who manages others cannot be the front desk, and
-  nobody can report to it. Designating an agent changes none of its earlier
-  chats.
+## The level of a chat
 
-### The level of a routed chat
+**The host never narrows a chat because of what it is for.** Nothing in the
+host, its MCP server or the text they give an agent opens a registered agent's
+own conversation below that agent's registered level, or tells the agent or
+the person that a discussion is read-only.
 
-Three things, and nothing else, say what level a routed chat runs at:
-
-1. **It opens on the agent's registered settings.** A route's settings are
-   the registry's at the proposal and are read from it again at confirm
-   (`handover::prepare`, `settings_of`). `purpose: "discuss"` is wording
-   only: the card and the first message.
-2. **The product never narrows a chat.** No route, retry, card or command of
-   the host's puts a chat at read. The "Discuss only (read-only)" answer on
-   a route card, the "Discuss read-only" retry on a message and the command
-   behind them (`handover_discuss`) are gone.
+1. **A chat opens on the agent's registered settings.** A handover reads them
+   from the registry at the proposal and again at confirm
+   (`handover::prepare`, `settings_of`).
+2. **The product never narrows it.** No retry, card or command of the host's
+   puts a chat at read.
 3. **After it opens, a chat keeps its own level.** The level is the chat's:
    the person's picker and an approved `request_access` card move it, the
    page saves it with the chat's index entry, and the next start asks for
    what was saved. No host rule raises it at a start. An agent registered at
    Auto whose chat the person put at Plan starts at Plan.
 
-#### The one-time lift (`handover/lift.rs`)
+A worker's level is different: it comes with its task.
+
+## Records the removed front desk left
+
+Earlier builds had a front desk: an agent that every new conversation opened
+on, which proposed a target agent as a handover of kind `route`. It is gone,
+and what it left on disk is only read.
+
+- **`team.json`** may still name the desk and its chats. It loads, and those
+  fields drop at the next ordinary save. The agent that was the desk stays on
+  the roster as an ordinary agent.
+- **`route` records** still load (`handover/route.rs`). None is sent to a page
+  or can be confirmed. At start (`handover::recover`) a pending one is removed
+  with the files copied for it. One confirmed whose chat never started is not
+  started: that chat says so, with the request. One whose chat did start is
+  marked confirmed.
+- **Desk chats** were never saved to the chat index, so the next start removes
+  their transcripts. A provider's own session file of one is left out of the
+  resume list by the opening line the desk was sent (`agent_history.rs`,
+  `opened_a_front_desk`).
+- **A chat a desk opened** is an ordinary chat. Its first message still draws
+  as a handoff (`lib/taskBrief.ts`, `readDeskRoute`).
+
+### The one-time lift (`handover/lift.rs`)
 
 Up to 0.3.9 a route the front desk called a discussion was confirmed at read
 access, whatever its agent was registered at. Those chats were opened at read
@@ -521,10 +454,10 @@ start of a server that has this change, and by nothing else.
 
 | | |
 | --- | --- |
-| **Which records** | A handover record of kind `route`, status `confirmed`, `route.discuss: true`, `settings.access: read`, with a `targetChatKey`, and not marked `liftSettled`: a record an earlier build left that this pass has not looked at yet. A chat with no such record is never lifted: an ordinary chat, a PR Study or Review chat, a chat the old "Discuss read-only" retry narrowed, the front desk, a worker's chat, and every chat this build opens. |
+| **Which records** | A handover record of kind `route`, status `confirmed`, `route.discuss: true`, `settings.access: read`, with a `targetChatKey`, and not marked `liftSettled`: a record an earlier build left that this pass has not looked at yet. A chat with no such record is never lifted: an ordinary chat, a PR Study or Review chat, a chat the old "Discuss read-only" retry narrowed, a worker's chat, and every chat this build opens. |
 | **What that record proves** | That the chat was opened at read by a discussion route, and no more. With the mark absent it was left by an earlier build, and that build opened every discussion at read whatever the agent was registered at. The record cannot say whether the agent was itself registered at read then, and it does not say who put the chat at read since: only that it was opened there. The two limits below follow from that. |
-| **This build's records are born marked** | Every record this build makes is stored with `liftSettled: true` (both constructors: `handover::request`, `route::request`), and `handover::prepare` sets it together with the settings it reads from the roster, so a card an earlier build left that this build confirms, and a confirmed route this build finishes starting after a restart (`finish_route`), are marked in the write that records them. The mark and those settings are on disk before this build starts the chat (`handover::launch`), and a start whose record cannot be saved is refused with nothing started. Such a chat was opened by this build at its agent's own level: a discussion opened at read because the agent is registered at read is never raised when that registration is raised later. A record that does not say is an earlier build's (the field is new and reads `false`). |
-| **Lifted only when all hold** | The record's agent (`to.agentId`) is on the roster and registered above read. The chat is that agent's own conversation: its lead record names the same agent, and it is not a front desk's or a worker's chat. The agent's scope, as it is now, covers the project the lead record names. The chat index lists the chat, out of the trash, at exactly `read` (any other level was changed since, by a card's Upgrade or the picker, and is never touched). No process runs under the chat's key. |
+| **This build's records are born marked** | Every handover this build makes is stored with `liftSettled: true` (`handover::request`), and `handover::prepare` sets it together with the settings it reads from the roster, so a card an earlier build left that this build confirms is marked in the write that records it. The mark and those settings are on disk before this build starts the chat (`handover::launch`), and a start whose record cannot be saved is refused with nothing started. Such a chat was opened by this build at its agent's own level and is never raised when that registration is raised later. A record that does not say is an earlier build's (the field is new and reads `false`). |
+| **Lifted only when all hold** | The record's agent (`to.agentId`) is on the roster and registered above read. The chat is that agent's own conversation: its lead record names the same agent, and it is not a worker's chat. The agent's scope, as it is now, covers the project the lead record names. The chat index lists the chat, out of the trash, at exactly `read` (any other level was changed since, by a card's Upgrade or the picker, and is never touched). No process runs under the chat's key. |
 | **Otherwise** | The chat is left exactly as it is, and its record is marked all the same. |
 | **What is written, in order** | (1) The ledger's saved start settings for the chat, when it holds some and they are at exactly read (the index and the ledger must agree, or a run's notification is refused after a restart); settings at any other level are left. (2) The chat index entry's `access`, to the agent's registered access, and nothing else of the entry. (3) Last, the record's `liftSettled: true`. Each through its owner's own function: `OrchestrationStore::lift_resume_context`, `chat_index::lift_read`, the handover store. |
 | **The mark** | `liftSettled` is the one mark and means "the one-time pass has nothing to look at here": it has looked, lifted or left, or this build made the record or started its chat. A marked record is never looked at, so a registration that changes later lifts nothing. It is stored only, is not sent to the page (`Public`), and is absent until set. The pass does not write the record's `settings`: they stay what it was confirmed with. |
@@ -546,14 +479,11 @@ looks at it.
 Two things follow from where it runs:
 
 - **A route a restart cut off.** `handover::recover` runs after the lift, on
-  its own thread. A discussion confirmed by the earlier build whose chat had
-  not started is started then on the registered settings (`finish_route`,
-  through `prepare`), so its record is marked and is never the lift's. One
+  its own thread. A discussion whose chat had not started is not started. One
   whose chat HAD started at read, with the record not yet saying confirmed,
-  is only set to confirmed by `recover` (or by Try again on its card), which
-  reads nothing from the roster and leaves `liftSettled` as it is: an
-  earlier build's record still does not say and is lifted at the start after
-  this one, and a record this build made keeps the mark it was born with.
+  is only set to confirmed, which reads nothing from the roster and leaves
+  `liftSettled` as it is: an earlier build's record still does not say and is
+  lifted at the start after this one.
 - **A page that stayed open across the restart** may save the chat's old
   level back with its index entry (the page's save is as it always was).
   That chat is then where it was before this change, and its record is
@@ -564,7 +494,7 @@ Two things follow from where it runs:
   level the index holds: the lifted one, unless that page had already saved
   its old level back.
 
-#### Tried and withdrawn
+### Tried and withdrawn
 
 Three rules were built for "a registered agent's chat never starts below its
 registered access", and each failed review:
@@ -582,7 +512,7 @@ registered access", and each failed review:
 They share one cause: the host cannot tell a stale saved level from a level
 the person picked. So there is no standing rule, only the lift above.
 
-#### Still open
+### Still open
 
 - `agent_chat::continue_origin` after a restart starts a chat from the
   settings saved with the old question or handover (`origin.start`): it
@@ -609,7 +539,7 @@ the person picked. So there is no standing rule, only the lift above.
 - A send refused because another task writes in the checkout reads
   "Delivery unconfirmed" on the page, though the refusal was definite.
 - Three tests fail on Windows only, as they do at 0.3.9:
-  `every_agent_launch_decides_front_desk_by_the_chat_key_in_one_place`
+  `every_agent_launch_goes_through_one_place_under_its_chats_key`
   (it looks for a line-feed marker in a source file checked out with CRLF),
   and two Antigravity assertions that compare a path written with `/`.
 
@@ -786,7 +716,7 @@ which chats were handed a task and to whom (`leads`), and the configured head
 ### Agent policy and persistent prompts
 
 The **role** (2000 characters) says who an agent is and what it covers: it is
-what other agents and the front desk read when they choose whom to ask. Two
+what other agents read when they choose whom to ask. Two
 more texts carry the rules an agent works BY, and only the agent itself reads
 them:
 
@@ -798,12 +728,12 @@ them:
 
 `team::standing_brief` puts them, in that order and each only when non-empty,
 ahead of the agent's role in every brief it is launched with: a conversation
-the person starts (`lead_brief`), a handover and a front-desk route (the same
-brief), the front desk's own brief, an orchestration worker
+the person starts (`lead_brief`), a handover (the same
+brief), an orchestration worker
 (`team::assignee_brief`, after the task's dispatch and before its memory) and
 a peer-help answer (`peer::helper_prompt`). Wherever an agent is LISTED to
-another (a lead's roster, the front desk's roster, a peer roster,
-`orchestration_destinations`, a route card) only its role is shown. An edit
+another (a lead's roster, a peer roster,
+`orchestration_destinations`) only its role is shown. An edit
 reaches new chats and new attempts; a chat already running keeps the brief it
 started with.
 
@@ -825,12 +755,12 @@ a peer-help team, through seven MCP tools (`team_tools.rs`,
   field it does not name, and `""` clears one that may be empty.
 - `agent_delete` only **proposes** removing one agent, by id or name. The
   card names the agent with its role, project and manager, says when it is
-  the head or the front desk, lists the direct reports that will move up to
+  the head, lists the direct reports that will move up to
   its manager, and says that its memory note is kept. It is removed with
   `team::delete_unchanged`, which holds the person's Allow to everything the
   card said about the chart (`team::Removal`): the agent's version, its
-  manager, the set of its direct reports, and whether it is the head or the
-  front desk. If any of them changed while the card waited, nothing is
+  manager, the set of its direct reports, and whether it is the head. If any
+  of them changed while the card waited, nothing is
   removed and the agent is told to propose it again. A report that moves up
   becomes a new version of itself, so a card still waiting on that report is
   refused too.
@@ -850,15 +780,14 @@ a peer-help team, through seven MCP tools (`team_tools.rs`,
   a task: a coordinator is not the assignee of anything in its own run. Both
   are asked of the conversations the agent speaks in as itself
   (`team::OwnChat`: the ones it leads, the head's cross-project one among
-  them, and its front-desk chat). One of them coordinating a run that has
+  them). One of them coordinating a run that has
   neither finished nor been stopped refuses the removal: `Lead is
   coordinating "Ship the feature" (run_…), which has not finished. Nothing
   was removed. Stop that run from its chat or wait for it to finish, then
   remove Lead.` So does a turn in flight in one of them: `Lead is in the
   middle of a turn in a conversation it leads (chat:…). Nothing was removed.
-  Stop that turn or wait for it to end, then remove Lead.` A front desk's
-  says `its front-desk conversation`. A head or front desk that is merely
-  idle is not held: the card already says the seat empties.
+  Stop that turn or wait for it to end, then remove Lead.` A head that is
+  merely idle is not held: the card already says the seat empties.
 - **The check and the removal are one step, and a start cannot land between
   them.** The tool is refused before any card. A card can wait while a task
   starts, so everything above is asked again when the person answers, and the
@@ -964,8 +893,7 @@ host refuses by the chat's worker identity, before any card is put up. An
 additional agent in a room (a seat: its capability proves the chat, not the
 chat's registered agent) may list them too, and is refused every change the
 same way: register, update, delete, the policy and both team tools
-(`web.rs` `roster_seat_refusal`). A front desk may do neither. Every save,
-from a chat or from
+(`web.rs` `roster_seat_refusal`). Every save, from a chat or from
 Settings, sends `team-changed`, and every open page reads the roster again.
 
 ### The card's change as rows (`changeFacts`)
@@ -1033,7 +961,7 @@ A summary is one line whatever it is made from. A character that ends a line
 is a space in it: a line feed, a carriage return or any other control
 character, and Unicode's own line and paragraph separators (U+2028, U+2029),
 which are not control characters and which the page refuses a summary for
-(`askDetail.rowSummary`). `Head`, `Front desk` and `Memory note` are short
+(`askDetail.rowSummary`). `Head` and `Memory note` are short
 sentences and carry none. A row that moves never carries one: a changed
 team's `Members` is a move, and who joins and who leaves are the `Added` and
 `Removed` rows beside it.
@@ -1049,7 +977,7 @@ Which rows each card carries (`team_tools.rs`: `facts`, `delete_facts`,
 | --- | --- |
 | `agent_register` | A plain row for each of `Name`, `Role`, `Provider`, `Model`, `Effort`, `Access`, `Available in`, `Reports to`, `Team`, then `Persistent prompt` when one is proposed. |
 | `agent_update` | A move for each of those fields that changes, and no row for one that stays. `Persistent prompt` comes last when the change touches it: plain when it is set where there was none, a move when it is replaced or cleared. |
-| `agent_delete` | A plain row for each field but `Name`, which the lead carries. Then what the removal does to the chart, each a plain row holding a sentence: `Head` or `Front desk` when that seat empties, `Direct report` or `Direct reports` naming who moves up and to whom (with a summary), `Unfinished tasks` when tasks nobody is working on still name it (with a summary), and `Memory note` last. |
+| `agent_delete` | A plain row for each field but `Name`, which the lead carries. Then what the removal does to the chart, each a plain row holding a sentence: `Head` when that seat empties, `Direct report` or `Direct reports` naming who moves up and to whom (with a summary), `Unfinished tasks` when tasks nobody is working on still name it (with a summary), and `Memory note` last. |
 | `agent_policy_update` | One `Policy` row: plain when a policy is set where there was none, a move when it is replaced or cleared. |
 | `team_create` | Plain rows `Available in` (always `every project`) and `Members` (the names, with how many as its summary, or `none`), then `Other teams` when a member is on another team (with a summary), then `Membership`. |
 | `team_update` | `Name` as a move when the team is renamed. When its members change: plain rows `Added` and `Removed`, each only when there are any, then `Members` as a move from every member before to every member after (`none` for an empty team). `Other teams` when an agent it adds is on another team (with a summary), then `Membership`. |
@@ -1132,8 +1060,7 @@ What they can and cannot do:
   `agent_list` shows it, and every open page is sent `team-changed`.
 - **Who may call.** The same chats as `agent_register`: an orchestration
   worker is refused by its worker identity, also after its attempt has
-  settled, before any card is put up, and its MCP does not offer the tools. A
-  front desk is refused at the hook.
+  settled, before any card is put up, and its MCP does not offer the tools.
 
 A teammate helps in two ways, with two tools: a **question**
 (`orchestration_peer_ask`) and one bounded piece of **work**
@@ -1147,8 +1074,8 @@ and never by an argument:
 - a **registered lead's own agents-mode chat** (the chat `team.json` records a
   lead for).
 
-A chat with no registered agent, a front desk, and an additional agent in a
-room (a seat: its capability proves the chat, not the chat's agent) are
+A chat with no registered agent, and an additional agent in a
+room (a seat: its capability proves the chat, not the chat's agent), are
 refused both tools. A lead is told who its peers are in its first brief and
 again on every later turn (`team::lead_peer_brief`), a worker in its task
 brief (`team::peer_brief`).
@@ -1531,7 +1458,7 @@ or with the plan card's tick box. Both use the browser-only commands
 `{ chatKey, enabled, enabledAt?, includeFull, includeFullAt? }`. No agent hook
 or MCP tool exposes them.
 The setting is kept in the profile's orchestration ledger until switched off;
-it is not a one-turn choice. Workers, front desks, room seats and chats outside
+it is not a one-turn choice. Workers, room seats and chats outside
 the active chat index cannot enable it. An enable whose record cannot be saved
 is refused; disable acts immediately and retries an owed save. Full access is
 excluded by default. The person can explicitly include Full for this chat;

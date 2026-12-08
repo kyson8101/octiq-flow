@@ -8,7 +8,7 @@ const { spawn } = require("node:child_process");
 function call(env, method, params, flags = []) {
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [path.join(__dirname, "octiq-ask.cjs"), ...flags], {
-      env: { ...process.env, OCTIQ_SESSION_KEY: "", OCTIQ_CHAT_CAPABILITY: "", OCTIQ_ORCHESTRATION_ATTEMPT: "", OCTIQ_FRONT_DESK: "", ...env },
+      env: { ...process.env, OCTIQ_SESSION_KEY: "", OCTIQ_CHAT_CAPABILITY: "", OCTIQ_ORCHESTRATION_ATTEMPT: "", ...env },
       stdio: ["pipe", "pipe", "pipe"],
     });
     const timer = setTimeout(() => { child.kill(); reject(new Error("MCP timed out")); }, 5000);
@@ -25,7 +25,7 @@ function call(env, method, params, flags = []) {
 
 const offered = result => result.tools.some(tool => tool.name === "request_access");
 
-test("request_access is offered to a chat's own agent on both providers, and to no worker, desk or stranger", async () => {
+test("request_access is offered to a chat's own agent on both providers, and to no worker or stranger", async () => {
   for (const flags of [[], ["--disable-ask-user"]]) {
     const listed = await call({ OCTIQ_CHAT_KEY: "chat:lead" }, "tools/list", {}, flags);
     const tool = listed.tools.find(candidate => candidate.name === "request_access");
@@ -38,7 +38,6 @@ test("request_access is offered to a chat's own agent on both providers, and to 
     assert.match(tool.description, /calling this changes nothing by itself/);
   }
   assert.equal(offered(await call({ OCTIQ_CHAT_KEY: "chat:orch-w", OCTIQ_ORCHESTRATION_ATTEMPT: "attempt_1" }, "tools/list", {})), false);
-  assert.equal(offered(await call({ OCTIQ_CHAT_KEY: "chat:desk", OCTIQ_FRONT_DESK: "1" }, "tools/list", {})), false);
   assert.equal(offered(await call({ OCTIQ_CHAT_KEY: "" }, "tools/list", {})), false);
 });
 

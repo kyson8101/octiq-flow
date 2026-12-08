@@ -237,9 +237,7 @@ Moved verbatim from AGENTS.md on 2026-11-24.
 - **A mutation check of a script section switches off the one thing the
   section claims to prove, and sees that section fail.** A mock that sends
   two signals for one fact proves neither: with the first switched off the
-  section goes on passing on the second. Section G of
-  `scripts/test-front-desk-discussion.mjs` claims the page listens for no
-  level event, and it fails when a listener for one is put back.
+  section goes on passing on the second.
 
 - **Features the desktop UI owned were deleted, not kept.** Removing the window
   orphaned several backends, and rather than leave them rotting they went too:

@@ -8,7 +8,7 @@ import { bridge } from "./bridge";
 import type { LeadRecord } from "./agentsDashboard";
 import { recall, remember } from "./remember";
 import {
-  MODELS, claudeModelName, effortFor, effortSteps, accessFor, modelChoiceForFlag, sameModelFlag,
+  MODELS, claudeModelName, effortFor, accessFor, modelChoiceForFlag, sameModelFlag,
   type AccessLevel, type Effort, type ModelChoice, type Provider,
 } from "./agentProviders";
 
@@ -210,63 +210,13 @@ export async function saveHead(id: string | null): Promise<TeamAgent | null> {
   return await bridge.invoke<TeamAgent | null>("team_head_set", { id });
 }
 
-/** The front desk every new conversation opens on, or null when none is
- *  designated (the plain "Talk to" picker then stays). */
-export async function loadFrontDesk(): Promise<TeamAgent | null> {
-  return await bridge.invoke<TeamAgent | null>("team_front_desk", {});
-}
-
-/** A front-desk chat the person left before it routed them anywhere
- *  (`handover::route::unfinished`). */
-export type UnfinishedDeskChat = {
-  chatKey: string;
-  agentId: string;
-  createdAt: number;
-  /** The start of what the person first said, on one line. */
-  opening?: string;
-};
-
-/** The front-desk chats there is still a way back to, newest first. An older
- *  server has no such command: then there are none. */
-export async function loadUnfinishedDeskChats(): Promise<UnfinishedDeskChat[]> {
-  try {
-    return (await bridge.invoke<UnfinishedDeskChat[]>("front_desk_unfinished", {})) ?? [];
-  } catch {
-    return [];
-  }
-}
-
-export async function saveFrontDesk(id: string | null): Promise<TeamAgent | null> {
-  return await bridge.invoke<TeamAgent | null>("team_front_desk_set", { id });
-}
-
-/** Register a front desk with the router role and designate it, in one step. */
-export async function createFrontDesk(draft: { name?: string; agent: Provider; model: string; effort: Effort }): Promise<TeamAgent> {
-  return await bridge.invoke<TeamAgent>("team_front_desk_create", { draft });
-}
-
-/** What a front desk runs on unless the person picks otherwise: the
- *  provider's smallest model at its lowest effort. Routing reads a roster and
- *  writes a paragraph; it needs speed, not depth. */
-export function frontDeskDefaults(provider: Provider): { model: string; effort: Effort } {
-  const smallest: Record<Provider, string> = {
-    claude: "haiku",
-    codex: "gpt-5.6-luna",
-    pi: "openai-codex/gpt-5.6-luna",
-    antigravity: "gemini-3.8-flash-low",
-  };
-  const efforts = effortSteps(provider);
-  return { model: smallest[provider], effort: efforts[0]?.id ?? "low" };
-}
-
-/** Why an agent cannot be the front desk, as the host says it too
- *  (`team::front_desk_refusal`): its chats would be hidden and stripped of
- *  every tool but routing. `null` when it can. */
-export function frontDeskRefusal(agent: TeamAgent, roster: readonly TeamAgent[], headId: string | null | undefined): string | null {
-  if (agent.projectId) return `${agent.name} belongs to one project; the front desk routes from every project.`;
-  if (agent.id === headId) return `${agent.name} is the lead you talk to across projects.`;
-  if (roster.some((other) => other.reportsTo === agent.id)) return `${agent.name} manages other agents.`;
-  return null;
+/** The project every listed agent shares, when they all share one: the list
+ *  then says it once instead of on every row. `null` when any is global or
+ *  they differ. */
+export function sharedProject(agents: readonly Pick<TeamAgent, "projectId">[]): string | null {
+  if (agents.length < 2) return null;
+  const first = agents[0].projectId;
+  return first && agents.every((agent) => agent.projectId === first) ? first : null;
 }
 
 /** The coordination home: the workspace the head's conversations live in.

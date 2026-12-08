@@ -1357,10 +1357,6 @@ pub struct ChatManager {
     /// Each running agent's hook credential — see `LaunchCapability`. Keyed
     /// by process key.
     capabilities: Mutex<HashMap<String, LaunchCapability>>,
-    /// Processes launched as front-desk chats (`team::front_desk_chat`), so
-    /// the session id each one names is kept out of the resume list.
-    /// Each with the provider it runs on, which is half of a session's name.
-    front_desks: Mutex<HashMap<String, ChatAgent>>,
     /// "<chat>\n<task>" for each orchestration writer a chat has been told it
     /// writes beside (`admit_beside_writers`), so it is said once, not per send.
     writer_notices: Mutex<std::collections::HashSet<String>>,
@@ -1986,19 +1982,6 @@ impl ChatManager {
                 Ok(()) => crate::bus::emit("chat-index-changed", &json!({"id":id,"gone":false})),
                 Err(error) => eprintln!("lead thread: could not save provider session: {error}"),
             }
-        }
-        let desk = self
-            .front_desks
-            .lock()
-            .ok()
-            .and_then(|desks| desks.get(session_key).copied());
-        if let Some(provider) = desk {
-            crate::team::note_front_desk_session(
-                &crate::team::default_path(),
-                session_key,
-                provider,
-                session_id,
-            );
         }
         if let Some(mut start) = self.start_context(session_key) {
             start.session_id = Some(session_id.into());
@@ -4208,8 +4191,8 @@ pub(crate) fn worker_server_union(agent: &[String], tasks: &[String]) -> Vec<Str
 /// list (`registration`, resolved by the chat's own reservation) and the
 /// list the person approved for the task(s) this chat was reserved for
 /// (`OrchestrationStore::worker_task_servers`, never a task's current
-/// value). `isolated_worker` is a worker launch that is neither a front desk
-/// nor a lite launch; anything else asks for none. Only Claude and Codex
+/// value). `isolated_worker` is a worker launch that is not a lite launch;
+/// anything else asks for none. Only Claude and Codex
 /// take them: another provider gets none, and a task's list it was given is
 /// said in the note.
 pub(crate) fn worker_launch_servers(
@@ -4309,7 +4292,7 @@ pub(crate) fn codex_user_mcp_servers(
     if !status.success() {
         return Err(format!("{WHY}: `codex mcp list` exited with {status}."));
     }
-    crate::agent_provider::codex_front_desk_mcp_servers(&out).map_err(|e| format!("{WHY}: {e}"))
+    crate::agent_provider::codex_mcp_servers(&out).map_err(|e| format!("{WHY}: {e}"))
 }
 
 /// A chat's own agent was just put in the session table (`start_session`).
@@ -4426,37 +4409,21 @@ fn start_session_with_recovery(
     if let Some(leaving) = manager.leaving_refusal(&session_key) {
         return Err(leaving);
     }
-    // A front-desk chat only routes (`handover::route`): it is launched
-    // read-only with no tool but `route_chat`, whatever its registration
-    // says, on every start, resume and relaunch alike.
-    let front_desk =
-        session_key == key && crate::team::is_front_desk_chat(&crate::team::default_path(), &key);
     let orchestration_worker = worker_launch_role(&manager, &key, env.as_ref())?;
-    let access = if front_desk {
-        Some(Access::Read)
-    } else {
-        access
-    };
-    if front_desk {
-        if let Ok(mut desks) = manager.front_desks.lock() {
-            desks.insert(session_key.clone(), agent);
-        }
-    }
-    // Codex has no `--strict-mcp-config`: a worker/front desk turns off each
-    // inherited MCP server by name, so it has to know them. Asked
-    // before the session table is locked; a list it cannot read stops the
-    // launch rather than silently inherit every server. Ordinary chats keep
-    // their configuration. Every start/resume/relaunch goes through this door.
-    let codex_user_mcp = if (front_desk || orchestration_worker) && agent == ChatAgent::Codex {
+    // Codex has no `--strict-mcp-config`: a worker turns off each inherited
+    // MCP server by name, so it has to know them. Asked before the session
+    // table is locked; a list it cannot read stops the launch rather than
+    // silently inherit every server. Ordinary chats keep their
+    // configuration. Every start/resume/relaunch goes through this door.
+    let codex_user_mcp = if orchestration_worker && agent == ChatAgent::Codex {
         codex_user_mcp_servers(&cwd, env.as_ref())?
     } else {
         Vec::new()
     };
     // The registered agent a Claude or Codex worker runs as, by this chat's
     // own reservation (`worker_registration`): what it names widens the
-    // worker. Every doubt, and a front desk, is `None`.
+    // worker. Every doubt is `None`.
     let registration = (orchestration_worker
-        && !front_desk
         && matches!(agent, ChatAgent::Claude | ChatAgent::Codex))
     .then(|| worker_registration(&manager.orchestrations, &key))
     .flatten();
@@ -4473,7 +4440,7 @@ fn start_session_with_recovery(
         &key,
         agent,
         registration.as_ref(),
-        orchestration_worker && !front_desk && !lite.unwrap_or(false),
+        orchestration_worker && !lite.unwrap_or(false),
     );
     if let Some(note) = skipped {
         crate::diagnostics::record(agent, &key, "worker-servers-skipped", &note);
@@ -4484,7 +4451,7 @@ fn start_session_with_recovery(
     // names, as a second config file; Codex the browser as one whole `-c`
     // entry and the named servers of its own config left on. Never an error:
     // no definition, no browser.
-    let (claude_worker_mcp, codex_worker_playwright) = if orchestration_worker && !front_desk {
+    let (claude_worker_mcp, codex_worker_playwright) = if orchestration_worker {
         match agent {
             ChatAgent::Claude => {
                 let (file, skipped) =
@@ -4542,10 +4509,9 @@ fn start_session_with_recovery(
     // The opt-in route (`team::TeamAgent::desktop_tools`): a Codex worker of
     // an agent the person registered with it keeps their browser and
     // computer-use servers and the plugins that carry them. Every doubt means
-    // "no": an unreadable ledger or roster, a missing agent, a front desk, or
-    // a Codex with neither server leaves the launch exactly as every worker's.
+    // "no": an unreadable ledger or roster, a missing agent, or a Codex with
+    // neither server leaves the launch exactly as every worker's.
     let codex_worker_desktop = orchestration_worker
-        && !front_desk
         && agent == ChatAgent::Codex
         && wants_desktop_tools(registration.as_ref())
         && !crate::agent_provider::codex_desktop_servers(&codex_user_mcp).is_empty();
@@ -4571,7 +4537,7 @@ fn start_session_with_recovery(
     // the history and the agent's brief, whoever starts it (a message, a
     // wake, a queued turn). Built before the session table is locked: it
     // reads the whole record.
-    let (prompt, visible_prompt, handoff_taken) = if session_key == key && !front_desk {
+    let (prompt, visible_prompt, handoff_taken) = if session_key == key {
         runtime_switch::with_switch_context(
             &manager,
             &key,
@@ -4671,7 +4637,6 @@ fn start_session_with_recovery(
 
     let mut native_recovery = (agent == ChatAgent::Claude
         && !orchestration_worker
-        && !front_desk
         && session_key == key
         && resume.is_some()
         && prompt.is_some()
@@ -4718,7 +4683,6 @@ fn start_session_with_recovery(
     let provider = provider_for(agent);
     let transport = provider.capabilities().input;
     let sandbox_roots = if agent == ChatAgent::Codex
-        && !front_desk
         && transport == crate::agent_provider::InputTransport::CommandLine
     {
         crate::git_ops::prepare_codex_branch_parents(std::path::Path::new(&cwd), access);
@@ -4784,11 +4748,10 @@ fn start_session_with_recovery(
         sandbox_roots: &sandbox_roots,
         effort: effort.as_deref(),
         images: &images,
-        lite: lite.unwrap_or(false) || front_desk,
+        lite: lite.unwrap_or(false),
         mcp_config: mcp.as_deref(),
         persistent_authorizations: authorizations.as_deref(),
         orchestration_worker,
-        front_desk,
         codex_user_mcp: &codex_user_mcp,
         codex_worker_playwright: codex_worker_playwright.as_ref(),
         codex_worker_desktop,
@@ -4844,22 +4807,14 @@ fn start_session_with_recovery(
         .and_then(|requested| provider.effort(requested))
         .map(str::to_string);
     let codex_instructions = transport.is_app_server().then(|| {
-        let instructions = if front_desk {
-            crate::agent_provider::codex_front_desk_instructions(
-                selected_model.as_deref(),
-                selected_effort.as_deref(),
-                access,
-            )
-        } else {
-            crate::agent_provider::codex_developer_instructions(
-                selected_model.as_deref(),
-                selected_effort.as_deref(),
-                access,
-                authorizations.as_deref(),
-                true,
-                orchestration_worker,
-            )
-        };
+        let instructions = crate::agent_provider::codex_developer_instructions(
+            selected_model.as_deref(),
+            selected_effort.as_deref(),
+            access,
+            authorizations.as_deref(),
+            true,
+            orchestration_worker,
+        );
         crate::agent_provider::with_preferences(&instructions, preferences.as_deref())
     });
 
@@ -4903,10 +4858,8 @@ fn start_session_with_recovery(
             .or_else(|| std::env::var("PATH").ok()),
     );
     // Where `octiq-job` reports when a sandbox refuses the hook
-    // (`job_spool.rs`). A front desk keeps no jobs.
-    if !front_desk {
-        job_env.extend(manager.spools.open(&key, &session_key, &launch_id));
-    }
+    // (`job_spool.rs`).
+    job_env.extend(manager.spools.open(&key, &session_key, &launch_id));
     if let Some(fence) = &recovery_fence {
         fence.check()?;
     }
@@ -4938,9 +4891,6 @@ fn start_session_with_recovery(
         .env("OCTIQ_CHAT_AGENT", agent.id())
         .env("OCTIQ_SESSION_KEY", &session_key)
         .env("OCTIQ_LAUNCH_ID", &launch_id)
-        // The MCP then offers a front desk `route_chat` and nothing else.
-        // The hooks refuse the rest by the chat's identity regardless.
-        .env("OCTIQ_FRONT_DESK", if front_desk { "1" } else { "" })
         // Which chat this is, as every hook will believe it — see
         // `LaunchCapability`. `OCTIQ_CHAT_KEY` only names it. It is the
         // agent's only credential: the MCP is told where the hooks are and
@@ -5111,7 +5061,7 @@ fn start_session_with_recovery(
         // The process holds the history now; the debt is paid.
         runtime_switch::handoff_taken(&manager, &key);
     }
-    if session_key == key && !front_desk {
+    if session_key == key {
         // The runtime this launch ran on, said on the record once, so the
         // chat is never again read from its transcript.
         runtime_switch::note_launch(
@@ -8178,7 +8128,6 @@ pub(crate) mod stand_in;
 mod auto_compact;
 
 mod attachments;
-pub(crate) use attachments::attachments_dir;
 pub use attachments::save_attachment;
 
 mod index;

@@ -2682,124 +2682,6 @@ async fn a_hook_failure_says_it_is_octiqflows_and_what_kind() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_front_desk_chat_may_only_route_and_only_a_front_desk_may() {
-    let store = Arc::new(crate::orchestration::OrchestrationStore::default());
-    let chats = Arc::new(crate::agent_chat::ChatManager::default());
-    let wiring = crate::handover::Wiring::scratch();
-    let desk = crate::team::create_front_desk(&wiring.team, Default::default()).unwrap();
-    crate::team::brief(&wiring.team, "chat:desk", "p1", &desk.id, "Hi", false, &[]).unwrap();
-    let desk_cap = chats.test_launch("chat:desk");
-    let plain = chats.test_launch("chat:plain");
-    let cfg = WebConfig {
-        token: "hook-token".into(),
-        ..WebConfig::default()
-    };
-    let (_ctx, base) = test_server_handing_over(cfg, chats.clone(), store, wiring).await;
-    // Every agent hook but a question to the person refuses it outright,
-    // whatever its MCP offered.
-    for (route, body) in [
-        (
-            "conversations",
-            json!({"chatKey":"chat:desk","action":"search","args":{"query":"test","project":"all"}}),
-        ),
-        (
-            "orchestration",
-            json!({ "chatKey": "chat:desk", "action": "run_create", "args": {} }),
-        ),
-        (
-            "orchestration",
-            json!({ "chatKey": "chat:desk", "action": "workspace_cleanup_request", "args": {} }),
-        ),
-        // A front desk has no team to ask or hand work to.
-        (
-            "orchestration",
-            json!({ "chatKey": "chat:desk", "action": "peer_ask", "args": {
-                    "teammateId": "anyone", "question": "Why?",
-                } }),
-        ),
-        (
-            "orchestration",
-            json!({ "chatKey": "chat:desk", "action": "peer_request", "args": {
-                    "peer": "anyone", "title": "t", "request": "r", "output": "o",
-                } }),
-        ),
-        (
-            "task",
-            json!({ "chatKey": "chat:desk", "action": "report", "args": {} }),
-        ),
-        (
-            "vault",
-            json!({ "chatKey": "chat:desk", "action": "write", "args": {} }),
-        ),
-        (
-            "feedback",
-            json!({ "chatKey": "chat:desk", "action": "submit", "args": {} }),
-        ),
-        (
-            "agents",
-            json!({ "chatKey": "chat:desk", "action": "register", "args": {} }),
-        ),
-        (
-            "access",
-            json!({ "chatKey": "chat:desk", "action": "request", "args": {
-                    "level": "auto", "reason": "x",
-                } }),
-        ),
-        (
-            "handover",
-            json!({ "chatKey": "chat:desk", "args": {
-                    "recipient": "self", "requestId": "r1", "brief": { "objective": "x" },
-                } }),
-        ),
-        (
-            "handover/outcome",
-            json!({ "chatKey": "chat:desk", "args": {
-                    "requestId": "o1", "status": "done", "summary": "x",
-                } }),
-        ),
-    ] {
-        let (status, answer) = post_hook(&base, route, None, Some(&desk_cap), body).await;
-        assert_eq!(status, 403, "/hook/{route}: {answer}");
-        assert!(
-            answer["error"]
-                .as_str()
-                .unwrap()
-                .contains("front-desk chat"),
-            "{answer}"
-        );
-    }
-    let route = |chat: &str| {
-        json!({ "chatKey": chat, "args": {
-                "agent": "Anyone", "brief": "help", "requestId": "r1",
-            } })
-    };
-    // /hook/route takes the front desk past its identity check: what
-    // stops this call is only that its turn is not running.
-    let (status, answer) =
-        post_hook(&base, "route", None, Some(&desk_cap), route("chat:desk")).await;
-    assert_eq!(status, 400, "{answer}");
-    assert!(
-        !answer["error"]
-            .as_str()
-            .unwrap()
-            .contains("Only the front desk"),
-        "{answer}"
-    );
-    // Any other chat is refused by identity.
-    let (status, answer) = post_hook(&base, "route", None, Some(&plain), route("chat:plain")).await;
-    assert_eq!(status, 400, "{answer}");
-    assert!(
-        answer["error"]
-            .as_str()
-            .unwrap()
-            .contains("Only the front desk routes"),
-        "{answer}"
-    );
-    chats.test_end("chat:desk");
-    chats.test_end("chat:plain");
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn handover_back_hooks_take_the_chat_from_the_capability_and_refuse_workers() {
     let store = Arc::new(crate::orchestration::OrchestrationStore::default());
     let chats = Arc::new(crate::agent_chat::ChatManager::default());
@@ -3206,11 +3088,8 @@ const PERSON_ONLY: &[&str] = &[
     "team_policy_set",
     // Every chat's system prompt carries these; only Settings writes them.
     "personal_preferences_set",
-    // What makes a chat a front desk (hidden, route-only) is the
-    // person's: the brief that records it and who the front desk is.
+    // Who a chat's lead is: the brief records it.
     "team_brief",
-    "team_front_desk_set",
-    "team_front_desk_create",
     // A handover is created by an agent but only the person decides it.
     "handover_confirm",
     "handover_decline",

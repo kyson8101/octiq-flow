@@ -111,22 +111,19 @@ describe("who is offered Complete", () => {
     completeAction({ kind, completing, connected });
 
   it("is the chat's own agent, by key and by what the page knows of it", () => {
-    expect(chatKindOf({ key: "chat:c1", worker: false, frontDesk: false })).toBe("main");
-    expect(chatKindOf({ key: "chat:orch-9", worker: true, frontDesk: false })).toBe("worker");
-    expect(chatKindOf({ key: "chat:c1", worker: false, frontDesk: true })).toBe("front-desk");
-    expect(chatKindOf({ key: "chat:c1#codex", worker: false, frontDesk: false })).toBe("seat");
-    expect(chatKindOf({ key: "chat:c1/seat-2", worker: false, frontDesk: false })).toBe("seat");
+    expect(chatKindOf({ key: "chat:c1", worker: false })).toBe("main");
+    expect(chatKindOf({ key: "chat:orch-9", worker: true })).toBe("worker");
+    expect(chatKindOf({ key: "chat:c1#codex", worker: false })).toBe("seat");
+    expect(chatKindOf({ key: "chat:c1/seat-2", worker: false })).toBe("seat");
   });
 
   it("offers an ordinary chat the action", () => {
     expect(offered("main")).toEqual({ shown: true, disabled: false, label: "Complete this chat" });
   });
 
-  it("does not draw it for a worker, a front desk or a room seat, and keeps the host's reason", () => {
+  it("does not draw it for a worker or a room seat, and keeps the host's reason", () => {
     expect(offered("worker")).toMatchObject({ shown: false, disabled: true });
     expect(offered("worker").label).toContain("Complete the main chat that coordinates it");
-    expect(offered("front-desk")).toMatchObject({ shown: false, disabled: true });
-    expect(offered("front-desk").label).toContain("only routes");
     expect(offered("seat")).toMatchObject({ shown: false, disabled: true });
     expect(offered("seat").label).toContain("own agent");
   });

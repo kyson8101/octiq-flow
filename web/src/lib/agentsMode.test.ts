@@ -5,7 +5,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { createElement } from "react";
 import { readDeskRoute, readTaskBrief } from "./taskBrief";
 import {
-  conversationRecipient, conversationRecipients, leadOnly, leadSettings, teamModelLabel, teamModels,
+  conversationRecipient, conversationRecipients, leadOnly, leadSettings, sharedProject, teamModelLabel, teamModels,
   type TeamAgent,
 } from "./agentsMode";
 import { titleFrom } from "./store";
@@ -119,5 +119,22 @@ describe("agents mode", () => {
     expect(two).toContain('role="radiogroup" aria-label="Talk to"');
     expect(two).toMatch(/aria-checked="false" tabindex="-1"[^>]*>.*Ada/);
     expect(two).toMatch(/aria-checked="true" tabindex="0"[^>]*>.*Vesper.*Website/);
+  });
+
+  it("says a shared project once instead of on every row", () => {
+    const lyra = { ...ada, id: "lyra", name: "Lyra", projectId: "site" };
+    const vesper = { ...ada, id: "vesper", name: "Vesper", projectId: "site" };
+    const mango = { ...ada, id: "mango", name: "Mango", projectId: "app" };
+    expect(sharedProject([vesper, lyra])).toBe("site");
+    expect(sharedProject([vesper, ada])).toBeNull();
+    expect(sharedProject([vesper, mango])).toBeNull();
+    expect(sharedProject([vesper])).toBeNull();
+    const html = renderToStaticMarkup(createElement(RecipientPicker, {
+      agents: [lyra, vesper], selectedId: null, projectName: () => "Website",
+      onPick: () => {}, onManage: () => {}, showManage: false,
+    }));
+    expect(html).toContain("All in Website");
+    expect(html).not.toContain("lead-chip-meta");
+    expect(html).not.toContain("Manage agents");
   });
 });

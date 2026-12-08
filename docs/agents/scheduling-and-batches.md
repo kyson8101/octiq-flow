@@ -131,7 +131,7 @@ off-lock proof) and once more right before removal; a gate or worker that begins
 after that last read, during Git's own removal, is not stopped. Only who proposes
 changes; the per-item guards still run, and the coordinator's own path is unchanged. Either way
 `require_user_chat` refuses workers by durable identity even after settlement;
-front desks and room seats (`HookCaller.session_key != chat_key`) are refused.
+room seats (`HookCaller.session_key != chat_key`) are refused.
 **The card says `removed` only of a folder it saw go**: the status is read from
 the disk before and after the door (`removed` / `already-gone` / `kept`), never
 from the door's `Ok`, since a swept record's Cleanup and a record-only Close

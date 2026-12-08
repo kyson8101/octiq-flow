@@ -25,8 +25,7 @@
 //! symlinks; a path outside asks, at every level but Full. OctiqFlow's own
 //! bookkeeping tools (`permission::HOST_BOOKKEEPING`) run at every level, as
 //! they do for Claude. A tool the server declared read-only (`readOnlyHint`)
-//! runs without asking at the guarded levels. A front desk may call
-//! `route_chat` and nothing else.
+//! runs without asking at the guarded levels.
 
 use std::path::{Path, PathBuf};
 
@@ -159,23 +158,8 @@ pub(crate) fn canonical_roots(folders: &[String]) -> Vec<PathBuf> {
 }
 
 /// The decision, from the level alone. `roots` are canonical.
-pub fn decide(
-    access: Access,
-    front_desk: bool,
-    roots: &[PathBuf],
-    cwd: &Path,
-    call: &Call,
-) -> Verdict {
+pub fn decide(access: Access, roots: &[PathBuf], cwd: &Path, call: &Call) -> Verdict {
     let tool = call.tool_name.as_str();
-    if front_desk {
-        return if tool == "mcp__octiq__route_chat" && call.host_server {
-            Verdict::Allow
-        } else {
-            Verdict::Deny(
-                "This is a front-desk chat: it only routes the person with route_chat, and every other tool is refused.".into(),
-            )
-        };
-    }
     let kind = kind_of(tool, call.host_server);
     if kind == Kind::Bookkeeping || access == Access::Full {
         return Verdict::Allow;
@@ -285,7 +269,6 @@ pub(crate) fn card(tool: &str, input: &Value) -> (String, Value) {
 /// Decide, and when the answer is a card, wait for the person.
 pub async fn gate(
     chats: &crate::agent_chat::ChatManager,
-    front_desk: bool,
     chat_key: &str,
     session_key: &str,
     call: Call,
@@ -300,7 +283,7 @@ pub async fn gate(
         .or_else(|| call.cwd.as_deref().map(PathBuf::from))
         .unwrap_or_default();
     let roots = canonical_roots(&folders);
-    let verdict = decide(access, front_desk, &roots, &cwd, &call);
+    let verdict = decide(access, &roots, &cwd, &call);
     // Where this call stands in the turn, taken before anything is awaited.
     let turn = chats.pi_call_begin(
         session_key,
@@ -447,7 +430,7 @@ mod tests {
     }
 
     fn decide_at(project: &Project, access: Access, call: &Call) -> Verdict {
-        decide(access, false, &project.roots, &project.cwd, call)
+        decide(access, &project.roots, &project.cwd, call)
     }
 
     fn within(project: &Project, name: &str) -> String {
@@ -588,17 +571,6 @@ mod tests {
             // Full is unguarded for every tool, as it always was.
             assert_eq!(decide_at(&p, Access::Full, &c), Verdict::Allow);
         }
-        // A front desk routes only through the host's own route_chat.
-        let fake_route = impostor("mcp__octiq__route_chat");
-        for access in Access::ALL_FOR_TESTS {
-            assert!(
-                matches!(
-                    decide(access, true, &p.roots, &p.cwd, &fake_route),
-                    Verdict::Deny(_)
-                ),
-                "{access:?}"
-            );
-        }
         // The extension that sent nothing (an older one) is not trusted either.
         let body: Call =
             serde_json::from_value(json!({ "toolName": "mcp__octiq__task_status" })).unwrap();
@@ -633,39 +605,13 @@ mod tests {
     }
 
     #[test]
-    fn a_front_desk_may_route_and_nothing_else_at_any_level() {
-        let p = project();
-        for access in Access::ALL_FOR_TESTS {
-            let route = call("mcp__octiq__route_chat", json!({}));
-            assert_eq!(
-                decide(access, true, &p.roots, &p.cwd, &route),
-                Verdict::Allow
-            );
-            for tool in [
-                "read",
-                "bash",
-                "mcp__octiq__task_status",
-                "mcp__octiq__ask_user",
-            ] {
-                assert!(
-                    matches!(
-                        decide(access, true, &p.roots, &p.cwd, &call(tool, json!({}))),
-                        Verdict::Deny(_)
-                    ),
-                    "{tool} at {access:?}"
-                );
-            }
-        }
-    }
-
-    #[test]
     fn no_roots_means_nothing_is_inside_and_a_missing_chat_is_read_only() {
         let cwd = PathBuf::from("/definitely/not/here");
         let c = call(
             "write",
             json!({ "path": "/definitely/not/here/x", "content": "x" }),
         );
-        assert_eq!(decide(Access::Edits, false, &[], &cwd, &c), Verdict::Ask);
+        assert_eq!(decide(Access::Edits, &[], &cwd, &c), Verdict::Ask);
         assert!(crate::agent_chat::access_now("chat:never-started").is_none());
     }
 

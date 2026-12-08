@@ -366,9 +366,6 @@ fn eligible(manager: &ChatManager, key: &str) -> Result<crate::team::TeamAgent, 
         );
     }
     let path = crate::team::default_path();
-    if crate::team::is_front_desk_chat(&path, key) {
-        return Err("A front desk only routes. Its runtime is set in Settings, Agents.".into());
-    }
     let agent = crate::team::defaults_for_chat(&path, key)?.ok_or(
         "Only a chat with a registered agent can change its runtime. This chat has none, or its agent was removed.",
     )?;

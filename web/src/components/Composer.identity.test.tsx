@@ -51,16 +51,6 @@ describe("the composer in agents mode", () => {
     expect(html).not.toContain("perm-auto");
   });
 
-  it("says which chat it is the composer of, where it names the agent", () => {
-    // A confirmed route's face and name land on the composer of the chat it
-    // opened (`lib/identityTravel.composerLanding`), found by this and never
-    // by the name: the same agent has other chats.
-    const html = composer(agentIdentity(ryan, "Ryan", opus), { session: "chat_new" });
-    expect(html).toMatch(/<div class="composer-identity" title="[^"]*" data-chat="chat_new">/);
-    // A conversation not saved yet is no chat, and says none.
-    expect(composer(agentIdentity(ryan, "Ryan", opus))).not.toContain("data-chat");
-  });
-
   it("keeps the composer text-only even when the agent has an avatar", () => {
     const withFace = { ...ryan, avatar: "data:image/png;base64,AA==" };
     const html = composer(agentIdentity(withFace, "Ryan", opus));
@@ -96,8 +86,7 @@ describe("the composer in agents mode", () => {
 
   it("says what this chat runs at beside the name, in two parts, as a disclosure and not a picker", () => {
     const html = composer(agentIdentity(ryan, "Ryan", opus), { session: "chat_1", runsAt: RUNS });
-    // After the name, which stays the name alone: it is what a confirmed
-    // route's name lands on (`identityTravel.composerLanding`, `cutShort`).
+    // After the name, which stays the name alone.
     expect(html).toMatch(/<span class="composer-identity-name">Ryan<\/span><button type="button" class="composer-identity-runs" aria-expanded="false" aria-controls="[^"]+" aria-label="What this chat runs at: opus · high · Auto">/);
     // The model and the effort, then the access with its separator: the
     // first part is what a narrow composer cuts, the access what it keeps.

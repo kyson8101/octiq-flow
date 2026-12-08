@@ -63,7 +63,7 @@ export function turnFold(messages: Message[], options: {
     if (block.kind !== "tool" || !foldable(block, options.keepOut)) return;
     if ((options.stopped || end?.status === "stopped") && index === lastTool && block.state === "error") return;
     // Decision calls remain individual even where their provider name is MCP.
-    if (/(?:^|__)(?:request_access|request_permission|handover|route_chat|orchestration_gate_create)$/.test(block.name.toLowerCase())) return;
+    if (/(?:^|__)(?:request_access|request_permission|handover|orchestration_gate_create)$/.test(block.name.toLowerCase())) return;
     hidden.add(index);
     const kind = toolLook(block.name, block.args).kind;
     const counter = commandTool(block.name, block.args) ? "commands" : kind === "read" ? "reads" : kind === "edit" ? "edits" : "tools";

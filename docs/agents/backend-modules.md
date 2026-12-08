@@ -42,7 +42,7 @@ Moved verbatim from AGENTS.md on 2026-11-24.
   files cannot lift the refusal.
 - **What OctiqFlow writes for Antigravity.** Its MCP server and host rules
   ride a plugin in a folder each launch adds with `--add-dir`:
-  `~/.octiqflow/mcp/antigravity/<chat-<level>|worker-<level>|front-desk>/.agents/plugins/octiqflow/`
+  `~/.octiqflow/mcp/antigravity/<chat-<level>|worker-<level>>/.agents/plugins/octiqflow/`
   (`mcp_config.json`, `rules/AGENTS.md`). The server inherits agy's
   environment, so it knows its chat. Antigravity names it `octiqflow_octiq`.
   One thing goes outside `~/.octiqflow`: the rule `mcp(octiqflow_octiq/*)` in

@@ -65,8 +65,7 @@
 }
 
 /* Inside the detail the one scroll is the detail's own. */
-.card-fold-in .ask-card-body.is-whole,
-.card-fold-in .route-message-text.is-whole { max-height: none; }
+.card-fold-in .ask-card-body.is-whole { max-height: none; }
 .card-fold-in .diff-body { max-height: none; }
 .card-fold-in > :first-child { margin-top: 4px; }
 
