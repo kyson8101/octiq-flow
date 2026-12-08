@@ -444,16 +444,40 @@ pub struct Store {
     /// it describes a live session, and a session does not outlive the
     /// server that started it.
     context: Mutex<BTreeMap<String, ContextHeld>>,
+    /// Whether the file is behind what is counted, and when it was last
+    /// written. Taken under `data`'s lock.
+    saved: Mutex<Saved>,
+}
+
+#[derive(Default)]
+struct Saved {
+    owes: bool,
+    at: Option<std::time::Instant>,
+}
+
+/// The longest a reading waits in memory before a reading after it writes
+/// the file. Every turn result and model response is a reading, and each
+/// used to clone the whole store and rewrite the file (1.9 MB) on the
+/// provider's reader thread. What is still owed after the last reading is
+/// written by `settle` (every two seconds, and as the server stops).
+const SAVE_EVERY: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// What `profile_status` and the log call this store's owed save.
+pub(crate) const OWED: &str = "token usage";
+
+impl Drop for Store {
+    fn drop(&mut self) {
+        let _ = self.settle();
+    }
 }
 
 impl Store {
     pub fn load(path: PathBuf) -> Self {
-        let mut store = Self {
-            path: Some(path.clone()),
-            ..Self::default()
-        };
-        match fs::read(&path) {
-            Ok(bytes) => match serde_json::from_slice::<Stored>(&bytes) {
+        let mut store = Self::default();
+        store.path = Some(path.clone());
+        let read = crate::profile::read(&path, |error| error.to_string());
+        match read {
+            Ok(Some(bytes)) => match serde_json::from_slice::<Stored>(&bytes) {
                 Ok(data) => store.data = Mutex::new(data),
                 // Never write over a file that could not be read: its totals
                 // would be lost. Counting pauses and the profile says why.
@@ -461,7 +485,7 @@ impl Store {
                     store.load_error = Some(format!("Token usage could not be read: {error}"))
                 }
             },
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Ok(None) => {}
             Err(error) => {
                 store.load_error = Some(format!("Token usage could not be read: {error}"))
             }
@@ -476,10 +500,41 @@ impl Store {
         if let Some(parent) = path.parent() {
             crate::profile::make_dir(parent)?;
         }
-        let bytes = serde_json::to_vec_pretty(data).map_err(|e| e.to_string())?;
+        let bytes = serde_json::to_vec(data).map_err(|e| e.to_string())?;
         let temp = path.with_extension(format!("json.{}.tmp", std::process::id()));
         fs::write(&temp, bytes).map_err(|e| e.to_string())?;
         fs::rename(&temp, path).map_err(|e| e.to_string())
+    }
+
+    /// Note that `data` (held locked by the caller) is ahead of the file,
+    /// and write it now if the last write was `SAVE_EVERY` ago or more.
+    fn owe(&self, data: &Stored) -> Result<(), String> {
+        let mut saved = self.saved.lock().map_err(|e| e.to_string())?;
+        saved.owes = true;
+        if saved.at.is_some_and(|at| at.elapsed() < SAVE_EVERY) {
+            return Ok(());
+        }
+        saved.at = Some(std::time::Instant::now());
+        self.persist(data)?;
+        saved.owes = false;
+        Ok(())
+    }
+
+    /// Write what is counted and not yet on disk. Every two seconds from the
+    /// owed-save sweep, and as the server stops (`shutdown`).
+    pub(crate) fn settle(&self) -> Result<(), String> {
+        if self.load_error.is_some() {
+            return Ok(());
+        }
+        let data = self.data.lock().map_err(|e| e.to_string())?;
+        let mut saved = self.saved.lock().map_err(|e| e.to_string())?;
+        if !saved.owes {
+            return Ok(());
+        }
+        saved.at = Some(std::time::Instant::now());
+        self.persist(&data)?;
+        saved.owes = false;
+        Ok(())
     }
 
     /// Add one reading to a chat. `attribute` is asked only for a chat seen
@@ -496,11 +551,11 @@ impl Store {
         if let Some(error) = &self.load_error {
             return Err(error.clone());
         }
+        // Changed in place: a reading that is not counted returns before
+        // anything is touched, and one that is counted is owed to the file
+        // (`owe`) rather than written before it is kept.
         let mut data = self.data.lock().map_err(|e| e.to_string())?;
-        let mut next = data.clone();
-        if next.since == 0 {
-            next.since = now;
-        }
+        let next = &mut *data;
         match next.chats.get_mut(chat_key) {
             Some(chat) => {
                 if reading.thread_total.is_some() && reading.thread_total == chat.thread_total {
@@ -531,8 +586,12 @@ impl Store {
                 );
             }
         }
-        self.persist(&next)?;
-        *data = next;
+        if next.since == 0 {
+            next.since = now;
+        }
+        // Counted whatever the save says: a failed write stays owed and is
+        // tried again by `settle`; the error is for the caller's log.
+        self.owe(&data)?;
         Ok(true)
     }
 
@@ -902,6 +961,8 @@ mod tests {
         for thread in threads {
             thread.join().unwrap();
         }
+        // What a stop writes (`shutdown::at_stop`).
+        store.settle().unwrap();
         let reloaded = Store::load(path);
         assert_eq!(reloaded.for_agent("a").unwrap().total, 8 * 5 * 5);
         // An unreadable file pauses counting instead of being overwritten.
@@ -914,6 +975,46 @@ mod tests {
             fs::read(root.join("agent-usage.json")).unwrap(),
             b"{not json"
         );
+    }
+
+    /// Every turn result and model response rewrote the whole file (1.9 MB
+    /// live) on the provider's reader thread. A reading soon after a write
+    /// waits in memory, and `settle` (the two-second sweep, the stop, a
+    /// dropped store) writes it: none is lost, and none is written twice.
+    #[test]
+    fn readings_close_together_are_written_once_and_none_is_lost() {
+        let root = crate::test_dir::TestDir::new("usage-owed");
+        let path = root.join("agent-usage.json");
+        let store = Store::load(path.clone());
+        let reading = Reading {
+            usage: TokenUsage {
+                input: 3,
+                output: 2,
+                ..TokenUsage::default()
+            },
+            thread_total: None,
+        };
+        let on_disk = || Store::load(path.clone()).for_agent("a").unwrap().total;
+        store
+            .record("chat:w", ChatAgent::Claude, &reading, 1, || Some(who("a")))
+            .unwrap();
+        assert_eq!(
+            on_disk(),
+            5,
+            "the first reading after a quiet spell is written"
+        );
+        store
+            .record("chat:w", ChatAgent::Claude, &reading, 2, || None)
+            .unwrap();
+        assert_eq!(on_disk(), 5, "the next one waits");
+        assert_eq!(store.for_agent("a").unwrap().total, 10, "but is counted");
+        store.settle().unwrap();
+        assert_eq!(on_disk(), 10);
+        store
+            .record("chat:w", ChatAgent::Claude, &reading, 3, || None)
+            .unwrap();
+        drop(store);
+        assert_eq!(on_disk(), 15, "a store that goes writes what it owes");
     }
 
     /// Each Antigravity model call reports its own usage, and those add up to
