@@ -711,103 +711,12 @@ impl OrchestrationStore {
         {
             return Ok(());
         }
-        let touched = self.mutate(|data| {
-            let Some(current) = data.attempts.get(&before.id) else { return Ok(Touched::Nothing); };
-            if !attempt_is_unsettled(data, current) { return Ok(Touched::Nothing); }
-            let mut ledger = false;
-            for observation in observations {
-                if let Observation::Error(error, false) = observation {
-                    return Ok(if fail(data, &before.id, error, now) { Touched::Ledger } else { Touched::Nothing });
-                }
-                let attempt = data.attempts.get_mut(&before.id).unwrap();
-                // A new turn: whatever it says replaces the words held from
-                // the last one, so they can no longer be confirmed.
-                if matches!(observation, Observation::Executing)
-                    && attempt.proposed_report.as_ref().is_some_and(|p| p.confirmed_at.is_none())
-                {
-                    attempt.proposed_report = None;
-                    ledger = true;
-                }
-                let e = &mut attempt.execution;
-                e.last_activity_at = Some(now);
-                match observation {
-                    Observation::Error(error, true) => {
-                        e.state = if error.kind == "capacity" { ExecutionState::CapacityBlocked } else { ExecutionState::Retrying };
-                        e.current_operation = Some("Provider is retrying the request".into());
-                        let episode = *e.provider_retry_started_at.get_or_insert(now);
-                        e.latest_error = Some(error.clone());
-                        let target = data.runs[&before.run_id].coordinator_chat_key.clone();
-                        inbox::enqueue(data, &before.run_id, key, &target, format!("provider-retry:{}:{episode}", before.id), &error.kind,
-                            format!("Provider retry for task {} (attempt {}): {}. Execution is waiting for the provider, not making progress. Read orchestration_snapshot.", before.task_id, before.id, error.message));
-                        ledger = true;
-                        continue;
-                    }
-                    Observation::ToolStart(id, name) => {
-                        e.last_progress_at = Some(now);
-                        e.last_progress = Some(format!("Started {name}"));
-                        e.pending_tool_started_at.insert(id.clone(), now);
-                        e.pending_tools.insert(id, name);
-                    }
-                    Observation::ToolEnd(id, summary) => {
-                        let name = e.pending_tools.remove(&id);
-                        let started = e.pending_tool_started_at.remove(&id);
-                        // Other paths clear `pending_tools`; keep the two in step.
-                        let pending = &e.pending_tools;
-                        e.pending_tool_started_at.retain(|id, _| pending.contains_key(id));
-                        if let (Some(name), Some(started)) = (name, started) {
-                            if !crate::safety_block::was_refused(&id) && !name.starts_with("mcp__octiq__") {
-                                e.last_allowed_tool_started_at = Some(e.last_allowed_tool_started_at.map_or(started, |at| at.max(started)));
-                            }
-                        }
-                        e.last_progress_at = Some(now);
-                        e.last_progress = Some(summary);
-                    }
-                    Observation::Progress(summary) => { e.last_progress_at = Some(now); e.last_progress = Some(summary); }
-                    Observation::Waiting(operation) => { e.provider_retry_started_at = None; e.state = ExecutionState::WaitingTool; e.current_operation = Some(operation); continue; }
-                    Observation::TurnEnded => {
-                        e.provider_retry_started_at = None;
-                        if attempt.status == AttemptStatus::Blocked { continue; }
-                        if crate::safety_block::awaits_decision(key) {
-                            e.state = ExecutionState::WaitingTool;
-                            e.current_operation = Some("Waiting for safety approval".into());
-                        } else {
-                            e.state = ExecutionState::AwaitingReport;
-                            e.current_operation = Some("Turn ended without a worker report".into());
-                        }
-                        continue;
-                    }
-                    Observation::TurnCut => {
-                        e.provider_retry_started_at = None;
-                        // The provider cancelled whatever the turn was
-                        // running; a call left here would name a tool nothing
-                        // is running through every turn after it.
-                        e.pending_tools.clear();
-                        let pending = &e.pending_tools;
-                        e.pending_tool_started_at.retain(|id, _| pending.contains_key(id));
-                        if attempt.status == AttemptStatus::Blocked { continue; }
-                        e.state = ExecutionState::AwaitingReport;
-                        e.current_operation = Some("Turn interrupted; waiting for its next message".into());
-                        continue;
-                    }
-                    Observation::Activity => continue,
-                    Observation::ModelActivity => {
-                        e.provider_retry_started_at = None;
-                        // Token streaming proves provider recovery, but does
-                        // not claim meaningful progress or clear a stall.
-                        if e.state == ExecutionState::Stalled { continue; }
-                    }
-                    Observation::Executing => {}
-                    Observation::Error(_, false) => unreachable!(),
-                }
-                e.provider_retry_started_at = None;
-                e.stalled_at = None;
-                if attempt.status != AttemptStatus::Blocked {
-                    e.state = if e.pending_tools.is_empty() { ExecutionState::Executing } else { ExecutionState::WaitingTool };
-                    e.current_operation = Some(if e.pending_tools.is_empty() { "Requesting model response".into() } else { e.pending_tools.values().cloned().collect::<Vec<_>>().join(", ") });
-                }
+        let touched = match self.observe_in_place(key, &before, observations, now)? {
+            Ok(touched) => touched,
+            Err(observations) => {
+                self.mutate(|data| apply_observations(data, key, &before, observations, now))?
             }
-            Ok(if ledger { Touched::Ledger } else { Touched::Execution(data.attempts[&before.id].execution.clone()) })
-        })?;
+        };
         match touched {
             Touched::Nothing => {}
             Touched::Ledger => announce(&before.run_id, "worker_execution"),
@@ -822,6 +731,251 @@ impl OrchestrationStore {
         Ok(())
     }
 
+    /// Apply what a worker's stream showed to the ledger in memory, with no
+    /// save, when it can change nothing but the attempt's `execution`: its
+    /// activity and progress stamps, its pending tools, its current
+    /// operation and the Executing / WaitingTool / AwaitingReport flips.
+    /// Every tool start and end of every worker was a clone of the whole
+    /// ledger and a save of it (7.6 MB, 55 times in 45 seconds with two
+    /// workers). `Err` hands the observations back for `mutate`: a provider
+    /// error (it fails the attempt or queues the coordinator a notice), a
+    /// new turn that clears a proposed report, and a run whose records are
+    /// in a cold file (only `mutate` notes those as changed, `cold.rs`).
+    ///
+    /// The change is made under the ledger's lock, whole, in the one
+    /// `Stored` every reader takes under that lock, so no reader sees part
+    /// of it; it adds and removes no attempt and moves no worker's chat key,
+    /// so `worker_chats` (`publish_data`) is already right. The scheduling
+    /// payload reads no execution, so `scheduling_changed` is not asked.
+    ///
+    /// It reaches the file with the next save of anything (each is the
+    /// whole ledger), or from the owed-save sweep once it has waited
+    /// `TELEMETRY_SAVE_EVERY`, or as the server stops (`settle_all`). A
+    /// crash loses at most that long of it, and loses nothing a decision
+    /// reads back: every attempt this path touches is unsettled, and a load
+    /// fails every unsettled attempt as disconnected
+    /// (`recover_interrupted_workers`), overwriting its state, operation,
+    /// error and retry time. What can be older on such an attempt is
+    /// history: its activity and progress stamps, `last_progress` (which a
+    /// new attempt's brief quotes as the last observed progress), and its
+    /// pending tools and `last_allowed_tool_started_at`, which are read only
+    /// while an attempt is live (`monitor_workers_with`, `Look`,
+    /// `outage_notice_useful`). `retry_count` and `next_retry_at` are not
+    /// set here at all.
+    fn observe_in_place(
+        &self,
+        key: &str,
+        before: &Attempt,
+        observations: Vec<Observation>,
+        now: i64,
+    ) -> Result<Result<Touched, Vec<Observation>>, String> {
+        let mut inner = self.inner.lock().map_err(|e| e.to_string())?;
+        if let Some(error) = &inner.load_error {
+            return Err(error.clone());
+        }
+        let in_place = inner
+            .data
+            .attempts
+            .get(&before.id)
+            .is_none_or(|attempt| execution_only(attempt, &observations))
+            && !self
+                .cold
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .holds(&before.run_id);
+        if !in_place {
+            return Ok(Err(observations));
+        }
+        let touched = apply_observations(&mut inner.data, key, before, observations, now)?;
+        match touched {
+            Touched::Nothing => {}
+            Touched::Execution(_) => {
+                inner
+                    .telemetry_since
+                    .get_or_insert_with(std::time::Instant::now);
+            }
+            // `execution_only` rules this out. Were it reached, the sweep
+            // would still write it within two seconds.
+            Touched::Ledger => inner.owed = true,
+        }
+        Ok(Ok(touched))
+    }
+}
+
+/// Whether `apply_observations` can change no more of the ledger than this
+/// attempt's `execution`: no provider error, and no new turn over a proposed
+/// report not yet confirmed, which it clears.
+fn execution_only(attempt: &Attempt, observations: &[Observation]) -> bool {
+    let clears_report = attempt
+        .proposed_report
+        .as_ref()
+        .is_some_and(|p| p.confirmed_at.is_none())
+        && observations
+            .iter()
+            .any(|o| matches!(o, Observation::Executing));
+    !clears_report
+        && !observations
+            .iter()
+            .any(|o| matches!(o, Observation::Error(..)))
+}
+
+/// What a worker's stream showed, applied to `data`: in place under the
+/// ledger's lock (`observe_in_place`) or to `mutate`'s copy.
+fn apply_observations(
+    data: &mut Stored,
+    key: &str,
+    before: &Attempt,
+    observations: Vec<Observation>,
+    now: i64,
+) -> Result<Touched, String> {
+    let Some(current) = data.attempts.get(&before.id) else {
+        return Ok(Touched::Nothing);
+    };
+    if !attempt_is_unsettled(data, current) {
+        return Ok(Touched::Nothing);
+    }
+    let mut ledger = false;
+    for observation in observations {
+        if let Observation::Error(error, false) = observation {
+            return Ok(if fail(data, &before.id, error, now) {
+                Touched::Ledger
+            } else {
+                Touched::Nothing
+            });
+        }
+        let attempt = data.attempts.get_mut(&before.id).unwrap();
+        // A new turn: whatever it says replaces the words held from
+        // the last one, so they can no longer be confirmed.
+        if matches!(observation, Observation::Executing)
+            && attempt
+                .proposed_report
+                .as_ref()
+                .is_some_and(|p| p.confirmed_at.is_none())
+        {
+            attempt.proposed_report = None;
+            ledger = true;
+        }
+        let e = &mut attempt.execution;
+        e.last_activity_at = Some(now);
+        match observation {
+            Observation::Error(error, true) => {
+                e.state = if error.kind == "capacity" {
+                    ExecutionState::CapacityBlocked
+                } else {
+                    ExecutionState::Retrying
+                };
+                e.current_operation = Some("Provider is retrying the request".into());
+                let episode = *e.provider_retry_started_at.get_or_insert(now);
+                e.latest_error = Some(error.clone());
+                let target = data.runs[&before.run_id].coordinator_chat_key.clone();
+                inbox::enqueue(data, &before.run_id, key, &target, format!("provider-retry:{}:{episode}", before.id), &error.kind,
+                            format!("Provider retry for task {} (attempt {}): {}. Execution is waiting for the provider, not making progress. Read orchestration_snapshot.", before.task_id, before.id, error.message));
+                ledger = true;
+                continue;
+            }
+            Observation::ToolStart(id, name) => {
+                e.last_progress_at = Some(now);
+                e.last_progress = Some(format!("Started {name}"));
+                e.pending_tool_started_at.insert(id.clone(), now);
+                e.pending_tools.insert(id, name);
+            }
+            Observation::ToolEnd(id, summary) => {
+                let name = e.pending_tools.remove(&id);
+                let started = e.pending_tool_started_at.remove(&id);
+                // Other paths clear `pending_tools`; keep the two in step.
+                let pending = &e.pending_tools;
+                e.pending_tool_started_at
+                    .retain(|id, _| pending.contains_key(id));
+                if let (Some(name), Some(started)) = (name, started) {
+                    if !crate::safety_block::was_refused(&id) && !name.starts_with("mcp__octiq__") {
+                        e.last_allowed_tool_started_at = Some(
+                            e.last_allowed_tool_started_at
+                                .map_or(started, |at| at.max(started)),
+                        );
+                    }
+                }
+                e.last_progress_at = Some(now);
+                e.last_progress = Some(summary);
+            }
+            Observation::Progress(summary) => {
+                e.last_progress_at = Some(now);
+                e.last_progress = Some(summary);
+            }
+            Observation::Waiting(operation) => {
+                e.provider_retry_started_at = None;
+                e.state = ExecutionState::WaitingTool;
+                e.current_operation = Some(operation);
+                continue;
+            }
+            Observation::TurnEnded => {
+                e.provider_retry_started_at = None;
+                if attempt.status == AttemptStatus::Blocked {
+                    continue;
+                }
+                if crate::safety_block::awaits_decision(key) {
+                    e.state = ExecutionState::WaitingTool;
+                    e.current_operation = Some("Waiting for safety approval".into());
+                } else {
+                    e.state = ExecutionState::AwaitingReport;
+                    e.current_operation = Some("Turn ended without a worker report".into());
+                }
+                continue;
+            }
+            Observation::TurnCut => {
+                e.provider_retry_started_at = None;
+                // The provider cancelled whatever the turn was
+                // running; a call left here would name a tool nothing
+                // is running through every turn after it.
+                e.pending_tools.clear();
+                let pending = &e.pending_tools;
+                e.pending_tool_started_at
+                    .retain(|id, _| pending.contains_key(id));
+                if attempt.status == AttemptStatus::Blocked {
+                    continue;
+                }
+                e.state = ExecutionState::AwaitingReport;
+                e.current_operation = Some("Turn interrupted; waiting for its next message".into());
+                continue;
+            }
+            Observation::Activity => continue,
+            Observation::ModelActivity => {
+                e.provider_retry_started_at = None;
+                // Token streaming proves provider recovery, but does
+                // not claim meaningful progress or clear a stall.
+                if e.state == ExecutionState::Stalled {
+                    continue;
+                }
+            }
+            Observation::Executing => {}
+            Observation::Error(_, false) => unreachable!(),
+        }
+        e.provider_retry_started_at = None;
+        e.stalled_at = None;
+        if attempt.status != AttemptStatus::Blocked {
+            e.state = if e.pending_tools.is_empty() {
+                ExecutionState::Executing
+            } else {
+                ExecutionState::WaitingTool
+            };
+            e.current_operation = Some(if e.pending_tools.is_empty() {
+                "Requesting model response".into()
+            } else {
+                e.pending_tools
+                    .values()
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            });
+        }
+    }
+    Ok(if ledger {
+        Touched::Ledger
+    } else {
+        Touched::Execution(data.attempts[&before.id].execution.clone())
+    })
+}
+
+impl OrchestrationStore {
     pub(crate) fn observe_worker_output(&self, key: &str, text: &str) -> Result<(), String> {
         // Unstructured stdout/stderr is only failure evidence for explicit
         // provider messages. Tool failures and quoted assistant prose are not.

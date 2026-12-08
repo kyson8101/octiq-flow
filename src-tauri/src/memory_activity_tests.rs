@@ -1271,9 +1271,30 @@ fn a_restart_gives_a_coordinator_its_line_only_while_it_still_is_one() {
     assert_eq!(lines(&worker).len(), 2);
 }
 
+// Every memory write parsed the whole ledger (8 MB live) before touching
+// it. The ledger a call wrote is the next call's, without a parse; one
+// changed behind the server's back is parsed again.
+#[test]
+fn the_ledger_a_call_wrote_is_not_parsed_again_by_the_next() {
+    let w = World::new(true);
+    let mango = w.agent("Mango Juice");
+    let chat = w.lead(&mango);
+    w.call(&chat, "append", entry("One.", "r1")).unwrap();
+    let parsed = PARSED.with(|p| p.get());
+    w.call(&chat, "append", entry("Two.", "r2")).unwrap();
+    assert_eq!(PARSED.with(|p| p.get()), parsed);
+    assert_eq!(lines(&chat).len(), 2);
+
+    // Written by something else.
+    std::fs::write(&w.ledger, br#"{"entries":{}}"#).unwrap();
+    let parsed = PARSED.with(|p| p.get());
+    assert!(load(&w.ledger).entries.is_empty());
+    assert_eq!(PARSED.with(|p| p.get()), parsed + 1);
+}
+
 // Fault injection: the process dies after each durable step in turn —
-// the intents stored, the worker's line written, its confirmation stored,
-// the coordinator's line written, the final ledger stored — and restarts.
+// the intents stored, the worker's line written, the coordinator's line
+// written, both confirmations stored in one save — and restarts.
 // Every time, each chat ends with exactly one line and nothing owed.
 #[test]
 fn a_crash_after_any_step_is_finished_by_the_restart_exactly_once() {
@@ -1285,7 +1306,7 @@ fn a_crash_after_any_step_is_finished_by_the_restart_exactly_once() {
         w.call(&worker, "append", entry("Counted.", "r1")).unwrap();
         faults::steps()
     };
-    assert_eq!(steps, 5, "intents, line, confirmation, line, confirmation");
+    assert_eq!(steps, 4, "intents, line, line, confirmations");
     for n in 1..=steps {
         let w = World::new(true);
         let mango = w.agent("Mango Juice");
@@ -1350,8 +1371,9 @@ fn a_ledger_the_disk_refuses_is_said_and_nothing_is_confirmed_on_it() {
         .unwrap();
     faults::saves(&[]);
     let said = saved["chatLine"].as_str().unwrap();
+    // Every destination's confirmation is in the call's one closing save.
     assert!(
-        said.contains("could not store that the line was shown"),
+        said.contains("could not store the memory line ledger"),
         "{said}"
     );
     let id = saved["receipt"]["id"].as_str().unwrap().to_owned();

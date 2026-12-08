@@ -123,7 +123,7 @@ pub struct Activity {
     pub earlier: Option<EarlierChange>,
 }
 
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 struct Entry {
     activity: Option<Activity>,
     /// Chat key → the status a line was confirmed on disk for. A record, not
@@ -136,7 +136,7 @@ struct Entry {
     pending: BTreeMap<String, Status>,
 }
 
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 struct Ledger {
     #[serde(default)]
     entries: BTreeMap<String, Entry>,
@@ -337,19 +337,46 @@ fn load(path: &Path) -> Ledger {
 /// an error: an empty ledger written back once the folder returned would
 /// replace every intent and snapshot the real one holds.
 fn load_to_write(path: &Path) -> Result<Ledger, String> {
-    Ok(
-        match crate::profile::read(path, |error| error.to_string())? {
-            Some(bytes) => serde_json::from_slice(&bytes).unwrap_or_else(|error| {
-                // A torn ledger costs the snapshots and unconfirmed intents, not
-                // the chats' lines or their duplicate guard, which are in the
-                // transcripts. Keep it for a person to read.
-                eprintln!("memory_activity: unreadable ledger, starting over: {error}");
-                let _ = fs::rename(path, path.with_extension("json.corrupt"));
-                Ledger::default()
-            }),
-            None => Ledger::default(),
-        },
-    )
+    // The ledger (8 MB live) was parsed again by every call. The last one
+    // written or read is kept while the file's length and time are those
+    // it was kept with; `profile::read` is still asked first, so a profile
+    // folder that is away is still an error, never the copy.
+    let stamp = crate::file_memo::Memo::<Ledger>::stamp(path);
+    let read = crate::profile::read(path, |error| error.to_string())?;
+    if let Some(kept) = stamp
+        .as_ref()
+        .filter(|_| read.is_some())
+        .and_then(|stamp| LAST.get(path, stamp))
+    {
+        return Ok((*kept).clone());
+    }
+    #[cfg(test)]
+    PARSED.with(|parsed| parsed.set(parsed.get() + 1));
+    let ledger = match read {
+        Some(bytes) => serde_json::from_slice(&bytes).unwrap_or_else(|error| {
+            // A torn ledger costs the snapshots and unconfirmed intents, not
+            // the chats' lines or their duplicate guard, which are in the
+            // transcripts. Keep it for a person to read.
+            eprintln!("memory_activity: unreadable ledger, starting over: {error}");
+            let _ = fs::rename(path, path.with_extension("json.corrupt"));
+            LAST.forget(path);
+            return Ledger::default();
+        }),
+        None => return Ok(Ledger::default()),
+    };
+    match stamp {
+        Some(stamp) => LAST.put(path, stamp, std::sync::Arc::new(ledger.clone())),
+        None => LAST.forget(path),
+    }
+    Ok(ledger)
+}
+
+static LAST: crate::file_memo::Memo<Ledger> = crate::file_memo::Memo::new();
+
+#[cfg(test)]
+thread_local! {
+    /// Parses of a ledger file on this thread.
+    pub(crate) static PARSED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Refuse migration while an activity delivery is in progress or a saved
@@ -387,6 +414,7 @@ fn save(path: &Path, ledger: &Ledger) -> Result<(), String> {
     let dir = path.parent().ok_or("The ledger has no folder.")?;
     let temp = dir.join(format!(".memory-activity-{}.tmp", uuid::Uuid::new_v4()));
     let bytes = serde_json::to_vec(ledger).map_err(|e| e.to_string())?;
+    LAST.forget(path);
     let written = fs::File::create(&temp).and_then(|mut file| {
         file.write_all(&bytes)?;
         file.sync_all()
@@ -395,7 +423,14 @@ fn save(path: &Path, ledger: &Ledger) -> Result<(), String> {
         let _ = fs::remove_file(&temp);
         return Err(error.to_string());
     }
-    crate::transcript::sync_dir(dir).map_err(|e| format!("the ledger's folder: {e}"))
+    crate::transcript::sync_dir(dir).map_err(|e| format!("the ledger's folder: {e}"))?;
+    // What was just written is the next call's ledger: kept under the
+    // stamp the file has now, so it is not parsed back. Only callers under
+    // `LOCK` write this file, and they are the ones reading it.
+    if let Some(stamp) = crate::file_memo::Memo::<Ledger>::stamp(path) {
+        LAST.put(path, stamp, std::sync::Arc::new(ledger.clone()));
+    }
+    Ok(())
 }
 
 /// Whether `chat`'s transcript already shows this write at `status` — or as
@@ -662,14 +697,16 @@ fn show(
             continue;
         }
         step()?;
+        // Confirmed in memory; every destination's confirmation reaches the
+        // disk in the caller's one closing save (`Book::finish`), not one
+        // whole rewrite of the ledger (8 MB live) per chat. A stop before
+        // it leaves the intents, and `recover` finds each line there and
+        // confirms it, as for a crash between a line and its confirmation.
         let entry = book.entry(&current.id);
         entry.pending.remove(&chat);
         entry.delivered.insert(chat.clone(), current.status);
         book.dirty = true;
         out.shown.push(chat);
-        if book.save(out, "that the line was shown").is_ok() {
-            step()?;
-        }
     }
     Ok(())
 }

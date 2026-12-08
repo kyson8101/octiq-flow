@@ -1307,6 +1307,50 @@ fn a_line_that_is_not_utf8_hides_no_line_after_it() {
     forget(&key);
 }
 
+/// The receipt readers (notices, wakes, sends, answers) ask a record for a
+/// few ids every second or two, and the largest records are 190 MB. They
+/// get only the lines holding an id, numbered as a whole read numbers
+/// them, and a line holding none is not handed back (nor parsed).
+#[test]
+fn lines_holding_an_id_are_the_whole_reads_lines_with_their_numbers() {
+    let key = damaged_in_the_middle("holding");
+    append(&key, &json!({"type":"user","uuid":"turn-7"})).unwrap();
+    append(&key, &json!({"type":"user","uuid":"turn-8"})).unwrap();
+    let found = lines_holding(&key, &[b"turn-7", b"\"n\":3"]).unwrap();
+    assert_eq!(seqs(&found), [3, 5]);
+    let whole = every_line(&key).unwrap();
+    for line in &found {
+        let same = whole.iter().find(|w| w.seq == line.seq).unwrap();
+        assert_eq!(same.event, line.event);
+    }
+    assert!(lines_holding(&key, &[]).unwrap().is_empty());
+    assert!(lines_holding(&unique_key("never-written"), &[b"turn-7"])
+        .unwrap()
+        .is_empty());
+    forget(&key);
+}
+
+/// A compaction that stopped after its copy was whole (a busy claim, a
+/// failed check or sync) left the copy behind: 63 of them, 299 MB, in one
+/// profile. Every way out but publishing removes it.
+#[test]
+fn a_rewrite_that_stops_after_its_copy_is_made_leaves_no_copy() {
+    let key = unique_key("leftover");
+    append(&key, &json!({"type":"user","n":1})).unwrap();
+    let path = path_for(&key).unwrap();
+    let before = fs::read(&path).unwrap();
+    let stopped = rewrite_numbered_guarded(
+        &path,
+        |_, _| Some(r#"{"type":"user","n":2}"#.into()),
+        false,
+        || Err::<(), _>(std::io::Error::other("the chat is busy (test)")),
+    );
+    assert!(stopped.is_err());
+    assert_eq!(fs::read(&path).unwrap(), before);
+    assert!(!path.with_extension("jsonl.rewrite").exists());
+    forget(&key);
+}
+
 /// The same line is still a line when the next one is numbered: a seq
 /// is the physical line, for the count as for every reader.
 #[test]

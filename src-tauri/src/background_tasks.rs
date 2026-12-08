@@ -17,6 +17,14 @@ struct Task {
     reason: Option<String>,
 }
 
+impl Task {
+    /// Neither running nor interrupted: nothing reads it once its launch
+    /// has ended.
+    fn finished(&self) -> bool {
+        !matches!(self.status.as_str(), "running" | "interrupted")
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Store {
     path: Option<PathBuf>,
@@ -30,15 +38,20 @@ impl Store {
             path: Some(path.clone()),
             ..Self::default()
         };
-        let read = match fs::read(&path) {
-            Ok(bytes) => {
+        let read = crate::profile::read(&path, |e| e.to_string()).and_then(|bytes| match bytes {
+            Some(bytes) => {
                 serde_json::from_slice::<BTreeMap<String, Task>>(&bytes).map_err(|e| e.to_string())
             }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(BTreeMap::new()),
-            Err(e) => Err(e.to_string()),
-        };
+            None => Ok(BTreeMap::new()),
+        });
         match read {
             Ok(mut tasks) => {
+                // Finished work of a launch that is gone is read by nothing;
+                // older builds kept it all (34,843 records, 16 MB, rewritten
+                // whole twice per task). Dropping it here shrinks such a file.
+                let count = tasks.len();
+                tasks.retain(|_, task| !task.finished());
+                let pruned = tasks.len() < count;
                 let mut interrupted = BTreeMap::<String, Vec<Task>>::new();
                 for task in tasks.values_mut().filter(|t| t.status == "running") {
                     task.status = "interrupted".into();
@@ -48,7 +61,7 @@ impl Store {
                         .or_default()
                         .push(task.clone());
                 }
-                if !interrupted.is_empty() {
+                if !interrupted.is_empty() || pruned {
                     if let Err(error) = store.save(&tasks) {
                         store.load_error = Some(error);
                     }
@@ -77,8 +90,13 @@ impl Store {
         if let Some(parent) = path.parent() {
             crate::profile::make_dir(parent)?;
         }
+        // Only what a reader of the file needs after a restart: work still
+        // running (which `load` marks interrupted) and work interrupted
+        // (`continuation`). A finished task stays in memory while its launch
+        // lives, so a repeated start of it is not taken for new work.
+        let kept: BTreeMap<_, _> = tasks.iter().filter(|(_, task)| !task.finished()).collect();
         let temp = path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
-        fs::write(&temp, serde_json::to_vec(tasks).map_err(|e| e.to_string())?)
+        fs::write(&temp, serde_json::to_vec(&kept).map_err(|e| e.to_string())?)
             .map_err(|e| e.to_string())?;
         fs::rename(&temp, path).map_err(|e| e.to_string())
     }
@@ -182,6 +200,9 @@ impl Store {
     pub fn interrupt(&self, chat: &str, launch: &str, reason: &str) -> Result<(), String> {
         let (affected, saved) = {
             let mut tasks = self.tasks.lock().map_err(|e| e.to_string())?;
+            // The launch is ending: its finished work can no longer be
+            // started again, so memory need not keep it either.
+            tasks.retain(|_, t| !(t.chat_key == chat && t.launch_id == launch && t.finished()));
             let mut affected = Vec::new();
             for task in tasks
                 .values_mut()
@@ -280,5 +301,54 @@ mod tests {
             .interrupt("fixture", "new", "model switched")
             .unwrap();
         assert!(!restored.has_running("fixture"));
+    }
+
+    /// The live file held 34,843 records, all but 126 finished, and was
+    /// rewritten whole about twice per task on the provider's reader thread.
+    /// Finished work is not written, and an old file shrinks when it loads,
+    /// while what a restart reads (running, interrupted) is all still there.
+    #[test]
+    fn finished_work_is_not_kept_on_disk_and_an_old_file_shrinks_on_load() {
+        let dir = crate::test_dir::TestDir::new("background-prune");
+        let path = dir.join("tasks.json");
+        let task = |id: &str, status: &str| {
+            json!({"id": id, "chatKey": "chat", "launchId": "old", "sessionId": null,
+                   "kind": "local_agent", "description": id, "status": status, "reason": null})
+        };
+        let mut old = serde_json::Map::new();
+        for i in 0..50 {
+            old.insert(
+                format!("chat\nold\ndone-{i}"),
+                task(&format!("done-{i}"), "completed"),
+            );
+        }
+        old.insert("chat\nold\ncut".into(), task("cut", "interrupted"));
+        fs::write(&path, serde_json::to_vec(&old).unwrap()).unwrap();
+
+        // Nothing was running, so only the pruning gives this load a reason
+        // to write.
+        let store = Store::load(path.clone());
+        let on_disk = || -> BTreeMap<String, Value> {
+            serde_json::from_slice(&fs::read(&path).unwrap()).unwrap()
+        };
+        let ids: Vec<_> = on_disk().values().map(|t| t["id"].clone()).collect();
+        assert_eq!(ids, [json!("cut")]);
+        assert!(store.continuation("chat").unwrap().contains("\"cut\""));
+
+        // A task that finishes leaves the file, and a repeated start of it
+        // in the same launch is still not new work.
+        let started = json!({"type":"system","subtype":"task_started","task_id":"t1"});
+        store.observe("chat", "new", &started).unwrap();
+        assert_eq!(on_disk().len(), 2);
+        store
+            .observe(
+                "chat",
+                "new",
+                &json!({"type":"system","subtype":"task_notification","task_id":"t1","status":"completed"}),
+            )
+            .unwrap();
+        assert_eq!(on_disk().len(), 1);
+        store.observe("chat", "new", &started).unwrap();
+        assert!(!store.has_running("chat"));
     }
 }

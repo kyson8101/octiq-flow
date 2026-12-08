@@ -212,9 +212,44 @@ pub(crate) struct Store {
     inner: Mutex<Inner>,
     load_error: Option<String>,
     /// One delivery of wake turns at a time, so two never ask the record
-    /// about the same turn at once.
-    waking: Mutex<()>,
+    /// about the same turn at once. It holds, by job, how the wake's chats
+    /// looked on the pass that found no way to hand it over (`Parked`).
+    waking: Mutex<BTreeMap<String, Parked>>,
 }
+
+/// A wake whose chat has no process and nothing to start one from. Its
+/// next pass would read both records again, under the session table's
+/// lock, to answer "later" once more: once a second, for as long as the
+/// chat is not run. So it is looked at again only when something it
+/// depends on moved (the chat runs, a record grew or went) or a minute
+/// has passed, which bounds what a change no look sees can cost.
+#[derive(Clone, PartialEq)]
+pub(crate) struct Parked {
+    looked: WakeLook,
+    at: Instant,
+}
+
+#[derive(Clone, PartialEq)]
+struct WakeLook {
+    can_continue: Option<bool>,
+    records: Vec<Option<u64>>,
+}
+
+impl WakeLook {
+    fn of(manager: &crate::agent_chat::ChatManager, target: &str, chats: &[&str]) -> Self {
+        let size = |key: &str| {
+            crate::transcript::path_for(key)
+                .and_then(|path| std::fs::metadata(path).ok())
+                .map(|meta| meta.len())
+        };
+        WakeLook {
+            can_continue: crate::agent_chat::chat_can_continue_internal(manager, target).ok(),
+            records: chats.iter().map(|key| size(key)).collect(),
+        }
+    }
+}
+
+const PARKED_FOR: Duration = Duration::from_secs(60);
 
 /// What a wrapper says as it starts.
 #[derive(Debug, Deserialize)]
@@ -1067,15 +1102,25 @@ fn wake_target(
 pub(crate) fn deliver_wakes(manager: &std::sync::Arc<crate::agent_chat::ChatManager>) {
     use crate::agent_chat::HostTurn;
     let store = &manager.jobs;
-    let Ok(_one) = store.waking.try_lock() else {
+    let Ok(mut parked) = store.waking.try_lock() else {
         return;
     };
-    for job in store.owed_wakes() {
+    let owed = store.owed_wakes();
+    parked.retain(|id, _| owed.iter().any(|job| &job.id == id));
+    for job in owed {
         let turn_id = format!("{WAKE_PREFIX}{}", job.id);
         let (target, about) = match wake_target(&manager.orchestrations, &job.chat_key) {
             Ok(target) => target,
             Err(_) => continue,
         };
+        let looked = WakeLook::of(manager, &target, &[&target, &job.chat_key]);
+        if parked
+            .get(&job.id)
+            .is_some_and(|at| at.looked == looked && at.at.elapsed() < PARKED_FOR)
+        {
+            continue;
+        }
+        parked.remove(&job.id);
         let here = store.handed_here(&turn_id).then_some(turn_id.as_str());
         // Asked of the chat that started the job too, when the turn goes
         // elsewhere: a wake it was handed before its attempt settled is
@@ -1109,6 +1154,18 @@ pub(crate) fn deliver_wakes(manager: &std::sync::Arc<crate::agent_chat::ChatMana
         match crate::agent_chat::wake_chat(manager, &target, &turn_id, &text) {
             Ok(crate::agent_chat::Woken::Handed) => store.told(&job.id, true),
             Ok(crate::agent_chat::Woken::Gone) => store.told(&job.id, false),
+            // Only a chat with nothing to wake it with is parked: any other
+            // "later" (a start under way, the folder away) is asked again
+            // on the next pass, as before.
+            Ok(crate::agent_chat::Woken::Later(_)) if looked.can_continue == Some(false) => {
+                parked.insert(
+                    job.id.clone(),
+                    Parked {
+                        looked,
+                        at: Instant::now(),
+                    },
+                );
+            }
             Ok(crate::agent_chat::Woken::Later(_)) | Err(_) => {}
         }
     }

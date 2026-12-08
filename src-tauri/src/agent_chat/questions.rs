@@ -32,7 +32,10 @@ pub(super) fn cancel_question_work(manager: &ChatManager, key: &str) {
 /// (`start_session`), so its presence is the receipt a retry can trust: a
 /// handover's new chat is never started twice.
 pub(crate) fn turn_was_started(chat_key: &str, turn_id: &str) -> bool {
-    crate::transcript::since(chat_key, 0)
+    // Only lines holding the id are parsed. A record that cannot be read
+    // answers "not started", as the whole read it replaces did.
+    crate::transcript::lines_holding(chat_key, &[turn_id.as_bytes()])
+        .unwrap_or_default()
         .into_iter()
         .any(|item| {
             item.event["uuid"].as_str() == Some(turn_id)
@@ -45,7 +48,12 @@ pub(crate) fn turn_was_started(chat_key: &str, turn_id: &str) -> bool {
 pub(super) fn question_receipt(record: &crate::question_store::Record) -> Option<String> {
     let id = record.turn_id();
     let mut state = None;
-    for item in crate::transcript::since(&record.origin.chat_key, 0) {
+    // Asked every two seconds for each answer in the outbox: only lines
+    // holding the turn id are parsed, never every frame of the record. A
+    // record that cannot be read holds no receipt, as before.
+    let lines = crate::transcript::lines_holding(&record.origin.chat_key, &[id.as_bytes()])
+        .unwrap_or_default();
+    for item in lines {
         let event = item.event;
         if event["octiq_user_turn_id"].as_str() == Some(&id) {
             return Some("received".into());

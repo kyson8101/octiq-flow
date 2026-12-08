@@ -247,6 +247,12 @@ impl ColdDisk {
         })
     }
 
+    /// Whether run `id`'s records are in a cold file: a change to them
+    /// must go through `note_changes`, which a change made in place skips.
+    pub(super) fn holds(&self, id: &str) -> bool {
+        self.files.contains_key(id)
+    }
+
     /// Note every cold run whose records differ between `before` and
     /// `after`, so the next save writes its file again.
     pub(super) fn note_changes(&mut self, before: &Stored, after: &Stored) {

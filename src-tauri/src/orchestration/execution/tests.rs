@@ -1193,3 +1193,209 @@ fn an_antigravity_worker_stream_reads_as_activity_tools_and_a_full_stop() {
         [Observation::Error(_, false)]
     ));
 }
+
+fn tool(store: &OrchestrationStore, attempt: &Attempt, kind: &str, id: &str) {
+    store
+        .observe_worker_event(
+            &attempt.worker_chat_key,
+            &json!({"type": kind, "item": {"id": id, "type": "command_execution", "command": id}}),
+        )
+        .unwrap();
+}
+
+/// A worker on a store with a file, and that file as it was saved.
+fn saved_worker(root: &crate::test_dir::TestDir) -> (OrchestrationStore, PathBuf, Run, Attempt) {
+    let path = root.join("orchestrations.json");
+    let store = OrchestrationStore::load(path.clone());
+    let run = run(&store);
+    let attempt = running_worker(&store, &run);
+    (store, path, run, attempt)
+}
+
+fn on_disk(path: &Path, attempt: &Attempt) -> Value {
+    super::super::cold::whole_on_disk(path)["attempts"][&attempt.id].clone()
+}
+
+/// Every save is the whole ledger: a tool start or end of a running worker
+/// rewrote 7.6 MB, 55 times in 45 seconds with two workers. Each is seen at
+/// once by every reader and by the page's event, and written later.
+#[test]
+fn a_burst_of_tool_calls_is_seen_at_once_and_not_written_each_time() {
+    let root = crate::test_dir::TestDir::new("execution-telemetry");
+    let (store, path, run, attempt) = saved_worker(&root);
+    let saved = fs::read(&path).unwrap();
+    let mut browser = crate::bus::events().subscribe();
+    for n in 0..20 {
+        let id = format!("call-{n}");
+        tool(&store, &attempt, "item.started", &id);
+        let seen = latest(&store, &attempt.id).execution;
+        assert!(seen.pending_tools.contains_key(&id));
+        assert_eq!(seen.state, ExecutionState::WaitingTool);
+        tool(&store, &attempt, "item.completed", &id);
+        let seen = latest(&store, &attempt.id).execution;
+        assert!(seen.pending_tools.is_empty());
+        assert_eq!(
+            seen.last_progress.as_deref(),
+            Some(&*format!("Finished {id}"))
+        );
+    }
+    assert_eq!(
+        fs::read(&path).unwrap(),
+        saved,
+        "no tool call wrote the file"
+    );
+    let patches = std::iter::from_fn(|| browser.try_recv().ok())
+        .map(|frame| serde_json::from_str::<Value>(&frame).unwrap())
+        .filter(|frame| {
+            frame["event"] == "orchestration-changed"
+                && frame["payload"]["runId"] == run.id
+                && frame["payload"]["execution"].is_object()
+        })
+        .count();
+    assert_eq!(patches, 40, "the page hears every one");
+}
+
+/// What a tool call left in memory reaches the file: from the sweep once
+/// it has waited `TELEMETRY_SAVE_EVERY` and not before, with any other
+/// save, and as the server stops.
+#[test]
+fn deferred_telemetry_is_written_on_time_with_any_save_and_at_a_stop() {
+    let root = crate::test_dir::TestDir::new("execution-telemetry");
+    let (store, path, run, attempt) = saved_worker(&root);
+    let pending = |path: &Path, id: &str| {
+        on_disk(path, &attempt)["execution"]["pendingTools"][id].is_string()
+    };
+
+    // The sweep: exactly the interval after the first change kept back.
+    tool(&store, &attempt, "item.started", "one");
+    let since = store.inner.lock().unwrap().telemetry_since.unwrap();
+    tool(&store, &attempt, "item.started", "two");
+    assert_eq!(
+        store.inner.lock().unwrap().telemetry_since,
+        Some(since),
+        "the oldest change sets the clock"
+    );
+    let just_before = since + TELEMETRY_SAVE_EVERY - std::time::Duration::from_nanos(1);
+    assert!(!store.settle(Some(just_before)).unwrap());
+    assert!(!pending(&path, "one"));
+    assert!(!store.owes(), "kept back is not owed");
+    assert!(store.settle(Some(since + TELEMETRY_SAVE_EVERY)).unwrap());
+    assert!(pending(&path, "one") && pending(&path, "two"));
+    assert!(!store.settle_all().unwrap(), "nothing more to write");
+
+    // Any other save carries it, and then the sweep has nothing to write.
+    tool(&store, &attempt, "item.started", "three");
+    super::super::tests::task(&store, &run, Vec::new());
+    assert!(pending(&path, "three"));
+    assert!(!store.settle_all().unwrap());
+
+    // A stop writes it however recent.
+    tool(&store, &attempt, "item.completed", "three");
+    assert!(store.settle_all().unwrap());
+    assert!(!pending(&path, "three"));
+    assert_eq!(
+        on_disk(&path, &attempt)["execution"]["lastProgress"],
+        "Finished three"
+    );
+}
+
+/// Control: what is more than telemetry is still saved before it is told.
+/// A provider retry queues the coordinator a notice; a failure settles the
+/// attempt and its task.
+#[test]
+fn a_retry_notice_and_a_failure_are_saved_at_once() {
+    let root = crate::test_dir::TestDir::new("execution-telemetry");
+    let (store, path, run, attempt) = saved_worker(&root);
+    store
+        .observe_worker_event(
+            &attempt.worker_chat_key,
+            &json!({"type":"warning","will_retry":true,"message":"Selected model is at capacity"}),
+        )
+        .unwrap();
+    let ledger = super::super::cold::whole_on_disk(&path);
+    assert_eq!(ledger["notifications"].as_object().unwrap().len(), 1);
+    assert_eq!(
+        on_disk(&path, &attempt)["execution"]["state"],
+        "capacity_blocked"
+    );
+
+    let other = running_worker(&store, &run);
+    tool(&store, &other, "item.started", "kept");
+    store
+        .observe_worker_event(
+            &other.worker_chat_key,
+            &json!({"type":"result","is_error":true,"result":"Selected model is at capacity"}),
+        )
+        .unwrap();
+    let failed = on_disk(&path, &other);
+    assert_eq!(failed["status"], "failed");
+    assert_eq!(failed["execution"]["state"], "capacity_blocked");
+    assert!(
+        failed["execution"]["pendingTools"]["kept"].is_string(),
+        "and it carries what was kept back"
+    );
+    assert!(store.inner.lock().unwrap().telemetry_since.is_none());
+}
+
+/// A crash before the telemetry was written: the file read back is a whole
+/// ledger from one save, and its running worker is failed as interrupted,
+/// as it would be with the telemetry on disk.
+#[test]
+fn a_ledger_written_before_its_telemetry_loads_whole() {
+    let root = crate::test_dir::TestDir::new("execution-telemetry");
+    let (store, path, _run, attempt) = saved_worker(&root);
+    tool(&store, &attempt, "item.started", "lost");
+    assert!(latest(&store, &attempt.id)
+        .execution
+        .pending_tools
+        .contains_key("lost"));
+    let crashed = fs::read(&path).unwrap();
+
+    let reloaded = OrchestrationStore::load(path.clone());
+    let snapshot = reloaded.snapshot(None).unwrap();
+    let recovered = snapshot
+        .attempts
+        .iter()
+        .find(|a| a.id == attempt.id)
+        .unwrap();
+    assert_eq!(recovered.status, AttemptStatus::Failed);
+    assert_eq!(recovered.execution.state, ExecutionState::Disconnected);
+    assert!(recovered.execution.pending_tools.is_empty());
+    let task = snapshot
+        .tasks
+        .iter()
+        .find(|t| t.id == attempt.task_id)
+        .unwrap();
+    assert_eq!(task.status, TaskStatus::Failed);
+    assert_eq!(
+        snapshot.notifications.len(),
+        1,
+        "the coordinator is told once"
+    );
+    assert!(reloaded.inner.lock().unwrap().load_error.is_none());
+    assert_ne!(
+        fs::read(&path).unwrap(),
+        crashed,
+        "and the recovery is saved"
+    );
+}
+
+/// A run whose records are in a cold file: a change to them must reach
+/// that file, which only a saved change notes (`cold::note_changes`).
+#[test]
+fn telemetry_of_a_cold_runs_attempt_reaches_its_cold_file() {
+    let root = crate::test_dir::TestDir::new("execution-telemetry");
+    let (store, path, run, attempt) = saved_worker(&root);
+    {
+        let mut inner = store.inner.lock().unwrap();
+        let held = inner.data.runs.get_mut(&run.id).unwrap();
+        held.status = RunStatus::Completed;
+        held.updated_at = 0;
+        inner.owed = true;
+    }
+    assert!(store.settle_owed().unwrap());
+    assert!(store.cold.lock().unwrap().holds(&run.id));
+    tool(&store, &attempt, "item.started", "cold");
+    store.settle_all().unwrap();
+    assert!(on_disk(&path, &attempt)["execution"]["pendingTools"]["cold"].is_string());
+}

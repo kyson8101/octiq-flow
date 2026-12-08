@@ -881,6 +881,50 @@ impl OrchestrationStore {
             Ok(())
         })
     }
+    /// A notice whose chat is gone for good is cancelled, not tried again.
+    /// One to a purged coordinator was retried 23,090 times over ten weeks,
+    /// each try a ledger save, and could never be delivered.
+    fn cancel_for_purged_chat(&self, id: &str, now: i64) -> Result<(), String> {
+        self.mutate(|data| {
+            let n = data
+                .notifications
+                .get_mut(id)
+                .ok_or("Notification does not exist.")?;
+            if matches!(n.state, DeliveryState::Pending | DeliveryState::Delivering) {
+                n.state = DeliveryState::Cancelled;
+                n.updated_at = now;
+                n.last_error = Some(PURGED_TARGET.into());
+            }
+            Ok(())
+        })
+    }
+}
+
+pub(crate) const PURGED_TARGET: &str =
+    "The chat this notification was for was deleted, so it can never be delivered.";
+
+/// Whether `key` names a chat that no longer exists anywhere: no row in the
+/// index, the trash included, and no record. A chat in the trash can be
+/// restored and keeps its notices, a chat this server still runs or can
+/// resume is not gone, and an index or folder that cannot be read is never
+/// taken for "gone".
+fn purged(chats: &ChatManager, key: &str) -> bool {
+    let Some(id) = key.strip_prefix("chat:") else {
+        return false;
+    };
+    if crate::agent_chat::chat_can_continue_internal(chats, key) != Ok(false) {
+        return false;
+    }
+    if crate::chat_index::has_row(id) != Ok(false) {
+        return false;
+    }
+    let Some(path) = crate::transcript::path_for(key) else {
+        return false;
+    };
+    matches!(
+        std::fs::symlink_metadata(&path),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound
+    ) && crate::profile::available().is_ok()
 }
 
 pub fn deliver_pending(
@@ -898,7 +942,20 @@ pub fn deliver_pending(
     for (key, candidates) in batches {
         // Serialize with stop/lease transfer, never with a provider's turn.
         let _guard = store.workspace_ops.lock().map_err(|e| e.to_string())?;
-        let frames = crate::transcript::every_line(&key)?;
+        // Asked before the record is read: a coordinator mid-turn is due
+        // again every two seconds, and its record can be 190 MB. A receipt
+        // written meanwhile is still found on the first pass it is ready.
+        if !chats.notification_ready(&key) {
+            continue;
+        }
+        // Only a notice already handed over can have a receipt, so only
+        // its id is looked for, and only lines holding one are parsed.
+        let tried: Vec<&[u8]> = candidates
+            .iter()
+            .filter(|candidate| candidate.attempts > 0)
+            .map(|candidate| candidate.id.as_bytes())
+            .collect();
+        let frames = crate::transcript::lines_holding(&key, &tried)?;
         let receipts: BTreeSet<_> = frames
             .iter()
             .flat_map(|frame| receipt_ids(&frame.event))
@@ -915,7 +972,7 @@ pub fn deliver_pending(
         if !received.is_empty() {
             store.acknowledge_notifications(&key, &received)?;
         }
-        if waiting.is_empty() || !chats.notification_ready(&key) {
+        if waiting.is_empty() {
             continue;
         }
         let batch = store.claim_notifications(&waiting, now_ms())?;
@@ -935,7 +992,14 @@ pub fn deliver_pending(
                 project.env,
             )
         });
+        // Asked only of a failed try, so a delivered notice costs nothing.
+        let gone = result.is_err() && purged(chats, &key);
         for notification in &batch {
+            if gone {
+                store.cancel_for_purged_chat(&notification.id, now_ms())?;
+                announce(&notification.run_id, "notification_delivery_updated");
+                continue;
+            }
             match &result {
                 Ok(true) => {}
                 Ok(false) => store.retry_notification(&notification.id, None, now_ms())?,

@@ -531,18 +531,38 @@ fn write_sizes(sizes: &std::collections::HashMap<String, u64>) {
 }
 
 fn remember_size(path: &Path) {
-    let (Some(name), Ok(meta)) = (
-        path.file_name().and_then(|name| name.to_str()),
-        std::fs::metadata(path),
-    ) else {
+    remember_sizes(size_now(path).as_slice());
+}
+
+/// A record's name and its size as it is now.
+fn size_now(path: &Path) -> Option<(String, u64)> {
+    let name = path.file_name().and_then(|name| name.to_str())?;
+    Some((name.to_string(), std::fs::metadata(path).ok()?.len()))
+}
+
+/// Note records' sizes in one read and one write of the sizes file, however
+/// many there are.
+fn remember_sizes(seen: &[(String, u64)]) {
+    if seen.is_empty() {
         return;
-    };
+    }
     let _held = SIZES.lock().unwrap_or_else(|e| e.into_inner());
     let Ok(mut sizes) = read_sizes() else {
         return;
     };
-    sizes.insert(name.to_string(), meta.len());
+    sizes.extend(seen.iter().cloned());
     write_sizes(&sizes);
+}
+
+/// Whether a compaction that failed is worth trying again before the record
+/// changes. A busy chat, ledger or reopen delivery, and a record that moved
+/// while it was read, are: the next start finds them free. Anything else (a
+/// list reference the record cannot resolve, 91 of the 255 failures logged
+/// on one machine) fails the same way every time, and trying it again read
+/// the whole record at every start. A record that grows is tried again, and
+/// a retained backup is always looked at (`compact_records`).
+fn worth_retrying(error: &std::io::Error) -> bool {
+    error.kind() == std::io::ErrorKind::WouldBlock || error.to_string().contains("busy")
 }
 
 /// Compact every record that grew since it was last compacted. On its own
@@ -552,6 +572,13 @@ pub fn compact_records(manager: &crate::agent_chat::ChatManager) {
     let Some(dir) = crate::transcript::chats_dir() else {
         return;
     };
+    let (leaked, bytes) = crate::transcript::remove_stale_rewrites(&dir);
+    if leaked > 0 {
+        eprintln!(
+            "[records] removed {leaked} copies left by unfinished compactions, {} freed",
+            human(bytes as usize)
+        );
+    }
     let Ok(entries) = std::fs::read_dir(&dir) else {
         return;
     };
@@ -563,7 +590,14 @@ pub fn compact_records(manager: &crate::agent_chat::ChatManager) {
         sizes
     };
     let (mut records, mut freed) = (0, 0);
+    // Written together every few records rather than one whole rewrite of
+    // the sizes file per record; a stop in between costs a few records'
+    // second look, never a wrong size.
+    let mut learned = Vec::new();
     for path in entries.flatten().map(|entry| entry.path()) {
+        if learned.len() >= 32 {
+            remember_sizes(&std::mem::take(&mut learned));
+        }
         let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
             continue;
         };
@@ -588,12 +622,15 @@ pub fn compact_records(manager: &crate::agent_chat::ChatManager) {
             Ok(None) => {}
             Err(error) => {
                 eprintln!("[records] could not compact {}: {error}", path.display());
-                continue;
+                if worth_retrying(&error) {
+                    continue;
+                }
             }
         }
-        remember_size(&path);
+        learned.extend(size_now(&path));
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
+    remember_sizes(&learned);
     if records > 0 {
         eprintln!(
             "[records] left pictures and finished stream pieces out of {records} chat records, {} freed",
@@ -1200,5 +1237,55 @@ mod tests {
         }
         assert!(after[9].len() < 1_000 && after[9].contains("the page"));
         assert_eq!(compact_record(&path).unwrap(), None);
+    }
+
+    /// The startup pass read again, at every start, each record whose
+    /// compaction had failed in a way that never goes away (a list reference
+    /// the record cannot resolve), and left the copies earlier passes leaked.
+    /// It now removes those copies and remembers such a record's size, so it
+    /// is read again only once it changes. A busy one is still retried.
+    #[test]
+    fn a_startup_pass_removes_leaked_copies_and_stops_rereading_what_never_compacts() {
+        let home = crate::test_dir::TestDir::new("compact-pass");
+        let _profile = crate::profile::started_in(&home);
+        let manager = crate::agent_chat::ChatManager::default();
+        let key = format!("chat:{}", uuid::Uuid::new_v4());
+        crate::transcript::append(
+            &key,
+            &json!({"type":"system","subtype":"init","octiq_record_refs":{"tools":7}}),
+        )
+        .unwrap();
+        // Two stubs side by side: something to compact, so it is tried.
+        for _ in 0..2 {
+            crate::transcript::append(&key, &json!({"type":"octiq_compacted","into":1})).unwrap();
+        }
+        let path = crate::transcript::path_for(&key).unwrap();
+        let error = compact_record_guarded(&path, || Ok(())).unwrap_err();
+        assert!(!worth_retrying(&error), "{error}");
+        let leaked = path.with_extension("jsonl.rewrite");
+        std::fs::write(&leaked, b"a whole copy nobody published").unwrap();
+        // One whose record this pass does not touch at all.
+        let orphan = path.with_file_name("chat_gone.jsonl.rewrite");
+        std::fs::write(&orphan, b"another").unwrap();
+
+        compact_records(&manager);
+        assert!(!leaked.exists() && !orphan.exists());
+        let name = path.file_name().unwrap().to_str().unwrap();
+        let size = std::fs::metadata(&path).unwrap().len();
+        // Other tests hold the process-wide delivery locks a compaction
+        // asks for, and a busy one is rightly tried again: so again here.
+        for _ in 0..100 {
+            if read_sizes().unwrap().contains_key(name) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            compact_records(&manager);
+        }
+        assert_eq!(read_sizes().unwrap().get(name), Some(&size));
+
+        let busy = std::io::Error::other("orchestration ledger is busy");
+        assert!(worth_retrying(&busy));
+        let moved = std::io::Error::new(std::io::ErrorKind::WouldBlock, "changed");
+        assert!(worth_retrying(&moved));
     }
 }

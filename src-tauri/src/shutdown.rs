@@ -8,8 +8,30 @@
 //! way the signal would have killed it, so the parent still sees the signal
 //! in its exit status. A second signal while flushing kills at once.
 //!
-//! Only the preview batch is flushed. Every other store writes through at its
-//! own boundary; SIGKILL and power loss skip this entirely.
+//! The preview batch is flushed, and whatever registered with `at_stop`
+//! (token usage, which keeps a few seconds of readings in memory, and the
+//! ledger, which keeps workers' execution telemetry in memory). Every
+//! other store writes through at its own boundary; SIGKILL and power loss
+//! skip this entirely.
+
+type Flush = Box<dyn Fn() + Send>;
+static AT_STOP: std::sync::Mutex<Vec<Flush>> = std::sync::Mutex::new(Vec::new());
+
+/// Run `flush` as the server stops on a signal, after the previews.
+#[cfg_attr(test, allow(dead_code))]
+pub fn at_stop(flush: impl Fn() + Send + 'static) {
+    AT_STOP
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .push(Box::new(flush));
+}
+
+#[cfg_attr(not(unix), allow(dead_code))]
+fn run_at_stop() {
+    for flush in AT_STOP.lock().unwrap_or_else(|e| e.into_inner()).iter() {
+        flush();
+    }
+}
 
 #[cfg(unix)]
 pub fn install() {
@@ -75,6 +97,7 @@ pub fn install() {
             }
             eprintln!("[server] stopping: writing what is still owed");
             crate::agent_chat::flush_previews();
+            run_at_stop();
             unsafe {
                 libc::raise(signal);
             }

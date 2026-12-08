@@ -103,6 +103,18 @@ impl Services {
         // profile folder is back (`settle_owed`).
         #[cfg(not(test))]
         start_owed_saves(services.clone());
+        // The readings counted since the last write, and the workers'
+        // execution telemetry the ledger keeps in memory for up to
+        // `orchestration::TELEMETRY_SAVE_EVERY`, as the server stops.
+        #[cfg(not(test))]
+        {
+            let chats = services.chats.clone();
+            let orchestrations = services.orchestrations.clone();
+            crate::shutdown::at_stop(move || {
+                let _ = chats.usage.settle();
+                let _ = orchestrations.settle_all();
+            });
+        }
         #[cfg(not(test))]
         crate::worktree_lifespan::start(services.clone());
         services
@@ -630,6 +642,8 @@ pub fn told(svc: &Services, cmd: &str, args: Value) -> Told {
 /// write fails as it did and nothing is made.
 pub fn settle_owed(svc: &Services) -> Vec<&'static str> {
     let mut owed = crate::agent_chat::settle_owed(&svc.chats);
+    // Also writes workers' execution telemetry once it has waited
+    // `orchestration::TELEMETRY_SAVE_EVERY`; listed only when that failed.
     if svc.orchestrations.settle_owed().is_err() {
         owed.push(crate::orchestration::OWED);
     }
@@ -638,6 +652,12 @@ pub fn settle_owed(svc: &Services) -> Vec<&'static str> {
     }
     if crate::worktree_lifespan::settle_owed().is_err() {
         owed.push(crate::worktree_lifespan::OWED);
+    }
+    // Token usage keeps its last few seconds of readings in memory by
+    // design (`agent_usage::SAVE_EVERY`), so it is written here but listed
+    // by `owed` below only when its write failed.
+    if svc.chats.usage.settle().is_err() {
+        owed.push(crate::agent_usage::OWED);
     }
     owed
 }

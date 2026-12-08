@@ -277,30 +277,50 @@ impl OrchestrationStore {
             let inner = self.inner.lock().map_err(|e| e.to_string())?;
             inner.data.auto_plan_notices.clone()
         };
+        if pending.is_empty() {
+            return Ok(());
+        }
+        // Each chat's record is read once per pass, not once per notice, and
+        // the delivered notices leave the ledger in one save, not one whole
+        // rewrite (66 MB live) each. A stop before that save leaves them
+        // owed, and the next pass finds each line already there and only
+        // confirms it.
+        let mut shown: BTreeMap<String, Vec<serde_json::Value>> = BTreeMap::new();
+        let mut delivered = Vec::new();
         for (id, notice) in pending {
             let Some(record) = crate::transcript::generation(&notice.chat_key) else {
                 continue;
             };
-            let exists = crate::transcript::of_type(&notice.chat_key, "octiq_plan_auto_approved")
-                .iter()
-                .any(|other| other == &notice.event);
+            let events = shown.entry(notice.chat_key.clone()).or_insert_with(|| {
+                crate::transcript::of_type(&notice.chat_key, "octiq_plan_auto_approved")
+            });
+            let exists = events.iter().any(|other| other == &notice.event);
             let written = if exists {
                 crate::transcript::confirm_synced(&notice.chat_key, &record).is_some()
             } else {
-                crate::agent_chat::record_chat_event_in(
+                let held = crate::agent_chat::record_chat_event_in(
                     &notice.chat_key,
                     Some(&record),
                     notice.event.clone(),
-                ) == crate::transcript::Held::Confirmed
+                ) == crate::transcript::Held::Confirmed;
+                if held {
+                    events.push(notice.event.clone());
+                }
+                held
             };
             if written {
-                self.mutate(|data| {
-                    data.auto_plan_notices.remove(&id);
-                    Ok(())
-                })?;
+                delivered.push(id);
             }
         }
-        Ok(())
+        if delivered.is_empty() {
+            return Ok(());
+        }
+        self.mutate(|data| {
+            for id in &delivered {
+                data.auto_plan_notices.remove(id);
+            }
+            Ok(())
+        })
     }
 }
 
@@ -1015,6 +1035,52 @@ mod tests {
             apply(&store, "chat:master").is_empty(),
             "no effective worker proves no access bound"
         );
+    }
+
+    /// Each owed notice read its chat's record whole and, once delivered,
+    /// rewrote the whole ledger (66 MB live) on its own. A pass now reads
+    /// each chat once and saves once, and every notice still lands once.
+    #[test]
+    fn owed_notices_cost_one_read_per_chat_and_one_save_per_pass() {
+        let dir = crate::test_dir::TestDir::new("auto-plan-notices");
+        let _profile = crate::profile::started_in(&dir.0);
+        let store = OrchestrationStore::load(dir.0.join("ledger.json"));
+        crate::transcript::append("chat:lead", &json!({"type":"user","text":"go"})).unwrap();
+        store
+            .mutate(|data| {
+                for n in 0..3 {
+                    data.auto_plan_notices.insert(
+                        format!("notice-{n}"),
+                        Notice {
+                            chat_key: "chat:lead".into(),
+                            event: json!({"type":"octiq_plan_auto_approved","runId":format!("run-{n}")}),
+                        },
+                    );
+                }
+                Ok(())
+            })
+            .unwrap();
+        let reads = crate::transcript::READS_BY_TYPE.with(|r| r.get());
+        let saves = LEDGER_SAVES.with(|s| s.get());
+        store.deliver_auto_plan_notices().unwrap();
+        assert_eq!(
+            crate::transcript::READS_BY_TYPE.with(|r| r.get()) - reads,
+            1
+        );
+        assert_eq!(LEDGER_SAVES.with(|s| s.get()) - saves, 1);
+        assert!(store
+            .inner
+            .lock()
+            .unwrap()
+            .data
+            .auto_plan_notices
+            .is_empty());
+        let events = crate::transcript::of_type("chat:lead", "octiq_plan_auto_approved");
+        assert_eq!(events.len(), 3);
+        // Nothing owed: no read, no save.
+        let saves = LEDGER_SAVES.with(|s| s.get());
+        store.deliver_auto_plan_notices().unwrap();
+        assert_eq!(LEDGER_SAVES.with(|s| s.get()), saves);
     }
 
     #[test]

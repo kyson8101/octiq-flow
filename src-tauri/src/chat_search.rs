@@ -78,7 +78,47 @@ impl Default for Filters {
 #[derive(Serialize, Deserialize)]
 struct CandidateFilter {
     stamp: String,
+    #[serde(with = "packed_bits")]
     bits: Vec<u64>,
+}
+
+/// A filter's bits as base64 of their little-endian bytes: 2,732 characters
+/// instead of about 5,000 as a JSON array of numbers (the live file: 20.4 MB
+/// of filters as arrays, 11.3 MB packed). The array form an older server
+/// wrote is still read.
+mod packed_bits {
+    use base64::Engine;
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(bits: &[u64], out: S) -> Result<S::Ok, S::Error> {
+        let bytes: Vec<u8> = bits.iter().flat_map(|word| word.to_le_bytes()).collect();
+        out.serialize_str(&base64::engine::general_purpose::STANDARD.encode(bytes))
+    }
+
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Stored {
+        Packed(String),
+        Words(Vec<u64>),
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(input: D) -> Result<Vec<u64>, D::Error> {
+        match Stored::deserialize(input)? {
+            Stored::Words(words) => Ok(words),
+            Stored::Packed(text) => {
+                let bytes = base64::engine::general_purpose::STANDARD
+                    .decode(text.as_bytes())
+                    .map_err(serde::de::Error::custom)?;
+                if bytes.len() % 8 != 0 {
+                    return Err(serde::de::Error::custom("filter bits are not whole words"));
+                }
+                Ok(bytes
+                    .chunks_exact(8)
+                    .map(|word| u64::from_le_bytes(word.try_into().expect("eight bytes")))
+                    .collect())
+            }
+        }
+    }
 }
 
 impl CandidateFilter {
@@ -135,6 +175,30 @@ struct SearchState {
     root: PathBuf,
     filters: Filters,
     legacy_checked: bool,
+    /// Filters changed since the file was last written, and when that was.
+    unsaved: usize,
+    saved_at: std::time::Instant,
+}
+
+/// The filters file was written whole (19 MB live) by every search that
+/// found one chat changed, which with agents at work is nearly every search.
+/// It is a cache: what is in memory serves this process, and the file only
+/// spares the next start a read of each segment. So it is written once this
+/// many filters changed, or this long after the last write.
+const SAVE_AFTER_FILTERS: usize = 64;
+const SAVE_AFTER: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+
+impl SearchState {
+    fn save_due(&self) -> bool {
+        self.unsaved >= SAVE_AFTER_FILTERS
+            || (self.unsaved > 0 && self.saved_at.elapsed() >= SAVE_AFTER)
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Writes of a filters file on this thread.
+    static FILTER_SAVES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 static SEARCH_STATE: Mutex<Option<SearchState>> = Mutex::new(None);
 
@@ -200,6 +264,8 @@ pub(crate) fn retire_legacy_index() {
             root,
             filters,
             legacy_checked: true,
+            unsaved: 0,
+            saved_at: std::time::Instant::now(),
         });
         Ok::<_, String>(())
     })();
@@ -395,6 +461,8 @@ pub(crate) fn search_chats(
             root: root.clone(),
             filters: load_filters(&root)?,
             legacy_checked: false,
+            unsaved: 0,
+            saved_at: std::time::Instant::now(),
         });
     }
     let state = guard.as_mut().expect("search state");
@@ -415,7 +483,7 @@ pub(crate) fn search_chats(
         .filters
         .chats
         .retain(|id, _| active.contains(id.as_str()));
-    let mut changed = before != state.filters.chats.len();
+    let mut changed = before - state.filters.chats.len();
 
     let mut matches = Vec::new();
     // Metadata is cheap and can outrank every document. Establish that floor
@@ -473,7 +541,8 @@ pub(crate) fn search_chats(
                 } else {
                     let chat = cached_chat(&root, &meta.id, &path)?;
                     if stamp.as_deref() == Some(chat.stamp.as_str()) && filter.is_none() {
-                        changed |= remember_filter(&mut state.filters, &meta.id, &chat);
+                        changed +=
+                            usize::from(remember_filter(&mut state.filters, &meta.id, &chat));
                     }
                     chat.documents
                 }
@@ -492,8 +561,15 @@ pub(crate) fn search_chats(
             keep_hit(&mut matches, meta, order, best, limit);
         }
     }
-    if changed {
-        let _ = save_json(&root.join("search-filters-v1.json"), &state.filters);
+    state.unsaved += changed;
+    if state.save_due() {
+        #[cfg(test)]
+        FILTER_SAVES.with(|saves| saves.set(saves.get() + 1));
+        // A failed write keeps the count, so the next search tries again.
+        if save_json(&root.join("search-filters-v1.json"), &state.filters).is_ok() {
+            state.unsaved = 0;
+            state.saved_at = std::time::Instant::now();
+        }
     }
     crate::profile::available()?;
     Ok(matches.into_iter().map(|(_, _, _, hit)| hit).collect())
@@ -914,6 +990,59 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// Every search that met a changed chat rewrote the whole filters file
+    /// (19 MB live). A few changed filters now stay in memory, and the file
+    /// is written once enough have changed; its bits are packed, and the
+    /// array form an older server wrote still reads the same.
+    #[test]
+    fn a_search_that_changes_a_few_filters_does_not_rewrite_the_file() {
+        let home = crate::profile::tests::Home::with_a_configured_base();
+        let _process = crate::profile::started_in(&home.dir);
+        let root = crate::profile::profile_dir().join("chats");
+        crate::profile::make_dir(&root).unwrap();
+        let add = |id: &str| {
+            let meta: ChatMeta = serde_json::from_value(json!({
+                "id":id,"projectId":"p","title":"t","createdAt":1,"updatedAt":1
+            }))
+            .unwrap();
+            crate::chat_index::upsert(meta).unwrap();
+            let path = crate::transcript::path_for(&format!("chat:{id}")).unwrap();
+            record(&path, "memory profile");
+        };
+        add("few-0");
+        add("few-1");
+        let workspaces = crate::workspaces::WorkspaceState::with_projects(Vec::new());
+        let saves = FILTER_SAVES.with(|s| s.get());
+        assert_eq!(search(&workspaces, "memory".into(), None).unwrap().len(), 2);
+        assert_eq!(FILTER_SAVES.with(|s| s.get()), saves, "two new filters");
+        assert!(!root.join("search-filters-v1.json").exists());
+
+        for n in 0..SAVE_AFTER_FILTERS {
+            add(&format!("many-{n}"));
+        }
+        // A word no chat holds: every chat is looked at, none pruned.
+        assert!(search(&workspaces, "absent-zz".into(), None)
+            .unwrap()
+            .is_empty());
+        assert_eq!(FILTER_SAVES.with(|s| s.get()), saves + 1);
+        let raw = fs::read(root.join("search-filters-v1.json")).unwrap();
+        let packed: Value = serde_json::from_slice(&raw).unwrap();
+        assert!(packed["chats"]["few-0"]["bits"].is_string());
+        let kept = load_filters(&root).unwrap();
+        assert_eq!(kept.chats.len(), SAVE_AFTER_FILTERS + 2);
+
+        // The same filter as an array of words reads back the same bits.
+        let mut old = packed.clone();
+        let bits = &kept.chats["few-0"].bits;
+        old["chats"]["few-0"]["bits"] = json!(bits);
+        fs::write(
+            root.join("search-filters-v1.json"),
+            serde_json::to_vec(&old).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(&load_filters(&root).unwrap().chats["few-0"].bits, bits);
     }
 
     #[test]

@@ -345,8 +345,17 @@ fn record_appended_turn(key: &str, target: &str, source: &str) {
 /// Whether the turn's own envelope is in the record. A record that cannot
 /// be read answers an error, never "not there": the send that asks would
 /// otherwise hand the same words over a second time.
+///
+/// Asked on every browser send, under the session table's lock, so only the
+/// lines holding the turn id are parsed. The read itself stays under that
+/// lock: it and the queueing after it are one step for two retries of the
+/// same turn.
 fn durable_user_turn_exists(key: &str, turn_id: &str) -> Result<bool, String> {
-    Ok(crate::transcript::every_line(key)?.iter().any(|entry| {
+    if turn_id.is_empty() {
+        return Ok(false);
+    }
+    let lines = crate::transcript::lines_holding(key, &[turn_id.as_bytes()])?;
+    Ok(lines.iter().any(|entry| {
         entry.event["type"] == "user"
             && entry.event["octiq_user_turn"] == true
             && entry.event["uuid"].as_str() == Some(turn_id)
@@ -7224,7 +7233,16 @@ pub(crate) fn host_turns(
     let mut seen: std::collections::BTreeMap<String, Seen> = Default::default();
     // A record that cannot be read is an error, never one that holds no
     // turn: that would read as "never handed over" and send it again.
-    for item in crate::transcript::every_line(key)? {
+    // Every line this reads names its turn by an id that starts with
+    // `prefix`, so only lines holding those bytes are parsed: the read stays
+    // under the locks below, and no longer builds every frame of a 190 MB
+    // record while it holds them.
+    let lines = if prefix.is_empty() {
+        crate::transcript::every_line(key)?
+    } else {
+        crate::transcript::lines_holding(key, &[prefix.as_bytes()])?
+    };
+    for item in lines {
         let event = item.event;
         let ours = |id: &&str| id.starts_with(prefix);
         // The provider's own acknowledgement of the prompt.

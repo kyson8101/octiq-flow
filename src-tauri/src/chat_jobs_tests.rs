@@ -558,6 +558,41 @@ fn a_chat_with_no_process_and_nothing_to_start_it_from_is_woken_later() {
     manager.test_end(&chat);
 }
 
+/// The watcher runs every second. A wake owed to a chat that is not running
+/// and cannot be started read the chat's whole record, under the lock every
+/// chat shares, on each of those passes, to answer "later" again. Its
+/// record is read again once something it depends on moved.
+#[test]
+fn a_wake_no_chat_can_take_is_not_read_for_again_until_something_moves() {
+    let dir = TestDir::new("jobs");
+    let chat = listed_chat();
+    crate::transcript::append(&chat, &json!({"type":"user"})).unwrap();
+    let manager = manager_with(store_at(&dir));
+    let (id, token) = start(&manager.jobs, &chat, true);
+    manager.jobs.end(&id, &token, end(Some(0))).unwrap();
+    let walks = || crate::transcript::WALKS.with(|walks| walks.get());
+    deliver_wakes(&manager);
+    let once = walks();
+    deliver_wakes(&manager);
+    deliver_wakes(&manager);
+    assert_eq!(walks(), once, "nothing moved, nothing read");
+
+    // The record grew: asked again, and still later.
+    crate::transcript::append(&chat, &json!({"type":"user"})).unwrap();
+    deliver_wakes(&manager);
+    assert!(walks() > once);
+    assert_eq!(
+        manager.jobs.inner.lock().unwrap().jobs[&id].wake_turn,
+        Wake::Owed
+    );
+
+    // The chat runs: handed over on the next pass.
+    manager.test_hold(&chat, ChatAgent::Claude, false);
+    deliver_wakes(&manager);
+    assert_eq!(wake_lines(&chat, &format!("{WAKE_PREFIX}{id}")), 1);
+    manager.test_end(&chat);
+}
+
 #[test]
 fn a_settled_workers_job_wakes_its_coordinator_with_the_task_named() {
     use crate::orchestration::tests::{run, running_worker, settled_worker};
