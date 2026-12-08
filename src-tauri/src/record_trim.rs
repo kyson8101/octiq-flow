@@ -1272,6 +1272,15 @@ mod tests {
         assert!(!leaked.exists() && !orphan.exists());
         let name = path.file_name().unwrap().to_str().unwrap();
         let size = std::fs::metadata(&path).unwrap().len();
+        // Other tests hold the process-wide delivery locks a compaction
+        // asks for, and a busy one is rightly tried again: so again here.
+        for _ in 0..100 {
+            if read_sizes().unwrap().contains_key(name) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            compact_records(&manager);
+        }
         assert_eq!(read_sizes().unwrap().get(name), Some(&size));
 
         let busy = std::io::Error::other("orchestration ledger is busy");
