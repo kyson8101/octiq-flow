@@ -345,8 +345,17 @@ fn record_appended_turn(key: &str, target: &str, source: &str) {
 /// Whether the turn's own envelope is in the record. A record that cannot
 /// be read answers an error, never "not there": the send that asks would
 /// otherwise hand the same words over a second time.
+///
+/// Asked on every browser send, under the session table's lock, so only the
+/// lines holding the turn id are parsed. The read itself stays under that
+/// lock: it and the queueing after it are one step for two retries of the
+/// same turn.
 fn durable_user_turn_exists(key: &str, turn_id: &str) -> Result<bool, String> {
-    Ok(crate::transcript::every_line(key)?.iter().any(|entry| {
+    if turn_id.is_empty() {
+        return Ok(false);
+    }
+    let lines = crate::transcript::lines_holding(key, &[turn_id.as_bytes()])?;
+    Ok(lines.iter().any(|entry| {
         entry.event["type"] == "user"
             && entry.event["octiq_user_turn"] == true
             && entry.event["uuid"].as_str() == Some(turn_id)
