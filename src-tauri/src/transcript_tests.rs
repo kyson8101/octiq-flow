@@ -1330,6 +1330,27 @@ fn lines_holding_an_id_are_the_whole_reads_lines_with_their_numbers() {
     forget(&key);
 }
 
+/// A compaction that stopped after its copy was whole (a busy claim, a
+/// failed check or sync) left the copy behind: 63 of them, 299 MB, in one
+/// profile. Every way out but publishing removes it.
+#[test]
+fn a_rewrite_that_stops_after_its_copy_is_made_leaves_no_copy() {
+    let key = unique_key("leftover");
+    append(&key, &json!({"type":"user","n":1})).unwrap();
+    let path = path_for(&key).unwrap();
+    let before = fs::read(&path).unwrap();
+    let stopped = rewrite_numbered_guarded(
+        &path,
+        |_, _| Some(r#"{"type":"user","n":2}"#.into()),
+        false,
+        || Err::<(), _>(std::io::Error::other("the chat is busy (test)")),
+    );
+    assert!(stopped.is_err());
+    assert_eq!(fs::read(&path).unwrap(), before);
+    assert!(!path.with_extension("jsonl.rewrite").exists());
+    forget(&key);
+}
+
 /// The same line is still a line when the next one is numbered: a seq
 /// is the physical line, for the count as for every reader.
 #[test]
