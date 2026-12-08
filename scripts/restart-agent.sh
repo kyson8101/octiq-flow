@@ -33,6 +33,13 @@ LABEL="com.kyson.octiqflow.server"
 REPO="${OCTIQ_REPO:-}"
 
 mkdir -p "$(dirname "${LOG}")"
+# Kept to a size before its first line (`log-rotate.sh`). The script is run
+# from the repo, so the helper is beside it.
+# shellcheck source=log-rotate.sh
+if [[ -f "$(dirname "${BASH_SOURCE[0]}")/log-rotate.sh" ]]; then
+  source "$(dirname "${BASH_SOURCE[0]}")/log-rotate.sh"
+  rotate_log "${LOG}"
+fi
 say() { printf '[%s] %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*" >> "${LOG}"; }
 
 # launchd fires this on ANY change to the trigger — including the `rm` below.

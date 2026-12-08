@@ -164,6 +164,13 @@ for _ in 1 2 3 4 5 6 7 8 9 10; do
   sleep 0.5
 done
 
+# Nothing writes the server's logs between the stop above and the start
+# below, so this is where they are kept to a size.
+# shellcheck source=log-rotate.sh
+source "${REPO}/scripts/log-rotate.sh"
+rotate_log "${LOG_DIR}/server.log"
+rotate_log "${LOG_DIR}/server.err.log"
+
 started=""
 for attempt in 1 2 3 4 5; do
   if launchctl bootstrap "gui/$(id -u)" "${PLIST}" 2>/dev/null; then
