@@ -1,6 +1,6 @@
 [package]
 name = "octiq-flow"
-version = "26.12.4"
+version = "26.12.5"
 description = "Agent workflow orchestrator: run agents in real terminals, driven from a browser"
 authors = ["kyson"]
 edition = "2021"
