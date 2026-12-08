@@ -37,6 +37,7 @@ mod disk_report;
 mod dispatch;
 mod failover_policy;
 mod feedback;
+mod file_memo;
 mod file_watch;
 mod fsbrowse;
 mod git;

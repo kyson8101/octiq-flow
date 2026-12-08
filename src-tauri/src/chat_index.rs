@@ -203,7 +203,7 @@ impl ChatMeta {
     }
 }
 
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct Index {
     #[serde(default)]
     chats: Vec<ChatMeta>,
@@ -268,8 +268,26 @@ fn read_checked() -> Result<Index, Unreadable> {
     let Some(path) = path() else {
         return Err(Unreadable);
     };
-    read_path(&path)
+    let stamp = crate::file_memo::Memo::<Index>::stamp(&path);
+    // The copy answers only for the folder this server started in: `path`
+    // asks the profile on every call, and has none for a folder that is
+    // away or replaced.
+    if let Some(index) = stamp.as_ref().and_then(|stamp| LAST_READ.get(&path, stamp)) {
+        return Ok((*index).clone());
+    }
+    #[cfg(test)]
+    tests::PARSED.with(|parsed| parsed.set(parsed.get() + 1));
+    let index = read_path(&path)?;
+    if let Some(stamp) = stamp {
+        LAST_READ.put(&path, stamp, std::sync::Arc::new(index.clone()));
+    }
+    Ok(index)
 }
+
+/// The last parse of the index. About 60 callers read the whole index (3.4
+/// MB, 4,046 rows live), several of them every few seconds (`retry::warm`
+/// every 3 s), and each parsed it again.
+static LAST_READ: crate::file_memo::Memo<Index> = crate::file_memo::Memo::new();
 
 fn read() -> Index {
     read_checked().unwrap_or_default()
@@ -317,10 +335,15 @@ fn write(index: &Index) -> Result<(), String> {
             .err()
             .unwrap_or_else(|| "could not find the profile folder".into()));
     };
-    let body = serde_json::to_vec_pretty(index).map_err(|e| e.to_string())?;
+    // Compact: nobody reads it by eye, and it is rewritten as often as once
+    // a second while a chat streams (`PreviewBatch`).
+    let body = serde_json::to_vec(index).map_err(|e| e.to_string())?;
     let temp = path.with_extension("json.tmp");
+    LAST_READ.forget(&path);
     fs::write(&temp, body).map_err(|e| crate::profile::write_error(&temp, e))?;
-    fs::rename(&temp, &path).map_err(|e| crate::profile::write_error(&path, e))
+    let renamed = fs::rename(&temp, &path).map_err(|e| crate::profile::write_error(&path, e));
+    LAST_READ.forget(&path);
+    renamed
 }
 
 /// Native ids revoked by /clear, retained across restarts and browser saves.
@@ -1589,6 +1612,8 @@ pub(crate) mod tests {
         /// Set by `while_writes_fail`, for the thread that asked only: the
         /// index is one file shared by every test in the suite.
         pub(super) static WRITES_FAIL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        /// How many index reads on this thread parsed the file.
+        pub(super) static PARSED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     }
 
     /// Pause one actual index read on this thread, including reads reached
@@ -2460,6 +2485,53 @@ pub(crate) mod tests {
         fs::write(&path, b"{ this is not json").unwrap();
         assert!(read_path(&path).is_err());
         let _ = fs::remove_file(&path);
+    }
+
+    /// About 60 callers read the whole index (3.4 MB live), some every few
+    /// seconds, and each parsed it. An unchanged file is parsed once; a file
+    /// another writer changed is read again; and the copy never answers for
+    /// a profile folder that is not the one the server started in, even one
+    /// holding an index of the same length and time.
+    #[test]
+    fn the_index_is_parsed_once_per_change_and_never_read_from_memory_for_another_folder() {
+        use serde_json::json;
+        let home = crate::profile::tests::Home::with_a_configured_base();
+        let _profile = crate::profile::started_in(&home.dir);
+        let parsed = || PARSED.with(|parsed| parsed.get());
+        upsert(
+            serde_json::from_value(
+                json!({"id": "c1", "projectId": "p", "title": "One", "updatedAt": 1}),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(listed_ids().unwrap().len(), 1);
+        let once = parsed();
+        listed_ids().unwrap();
+        list();
+        assert_eq!(parsed(), once, "an unchanged file is not parsed again");
+
+        let path = path().unwrap();
+        let mut raw: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        raw["chats"][0]["id"] = json!("c2-from-another-writer");
+        fs::write(&path, serde_json::to_vec(&raw).unwrap()).unwrap();
+        assert!(listed_ids().unwrap().contains("c2-from-another-writer"));
+        assert_eq!(parsed(), once + 1);
+
+        // Another folder at the profile's path, holding a copy of the index
+        // with the same length and modified time.
+        let kept = fs::read(&path).unwrap();
+        let modified = fs::metadata(&path).unwrap().modified().unwrap();
+        home.replace();
+        fs::write(&path, &kept).unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(modified)
+            .unwrap();
+        assert!(listed_ids().is_err());
+        home.move_back();
     }
 
     #[test]

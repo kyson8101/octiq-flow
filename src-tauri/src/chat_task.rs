@@ -294,15 +294,10 @@ fn read() -> Result<Store, String> {
     shared().map(|store| (*store).clone())
 }
 
-/// What the file held when it was last read, and the file it was read
-/// from: its path, length and modified time.
-type Seen = (PathBuf, u64, Option<std::time::SystemTime>);
-
 /// The last read of the file, kept while the file is unchanged. The
 /// scheduler asked for workers' reports every two seconds per run, and each
-/// ask parsed the whole file (7.2 MB live). A write here drops it; a write
-/// by anything else changes the length or the time and is read again.
-static LAST_READ: Mutex<Option<(Seen, std::sync::Arc<Store>)>> = Mutex::new(None);
+/// ask parsed the whole file (7.2 MB live).
+static LAST_READ: crate::file_memo::Memo<Store> = crate::file_memo::Memo::new();
 
 #[cfg(test)]
 thread_local! {
@@ -318,22 +313,12 @@ fn shared() -> Result<std::sync::Arc<Store>, String> {
     #[cfg(test)]
     ASKED.with(|asked| asked.set(asked.get() + 1));
     let path = path()?;
-    // Taken before the read: a write that lands between the two leaves a
-    // newer file under an older look, which only costs one more read.
-    let seen = fs::metadata(&path)
-        .ok()
-        .map(|meta| (path.clone(), meta.len(), meta.modified().ok()));
-    if let Some(seen) = &seen {
-        let last = LAST_READ
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .as_ref()
-            .filter(|(at, _)| at == seen)
-            .map(|(_, store)| store.clone());
-        if let Some(store) = last {
-            crate::profile::available()?;
-            return Ok(store);
-        }
+    let stamp = crate::file_memo::Memo::<Store>::stamp(&path);
+    // The copy answers only for the folder this server started in: `path`
+    // asks the profile on every call, and has none for a folder that is
+    // away or replaced.
+    if let Some(store) = stamp.as_ref().and_then(|stamp| LAST_READ.get(&path, stamp)) {
+        return Ok(store);
     }
     let store = std::sync::Arc::new(
         match crate::profile::read(&path, |error| error.to_string())? {
@@ -345,8 +330,8 @@ fn shared() -> Result<std::sync::Arc<Store>, String> {
             None => Store::default(),
         },
     );
-    if let Some(seen) = seen {
-        *LAST_READ.lock().unwrap_or_else(|e| e.into_inner()) = Some((seen, store.clone()));
+    if let Some(stamp) = stamp {
+        LAST_READ.put(&path, stamp, store.clone());
     }
     Ok(store)
 }
@@ -359,10 +344,10 @@ fn write(store: &Store) -> Result<(), String> {
     let path = path()?;
     let body = serde_json::to_vec(store).map_err(|e| e.to_string())?;
     let temp = path.with_extension("json.tmp");
-    *LAST_READ.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    LAST_READ.forget(&path);
     fs::write(&temp, body).map_err(|e| e.to_string())?;
     let renamed = fs::rename(&temp, &path).map_err(|e| e.to_string());
-    *LAST_READ.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    LAST_READ.forget(&path);
     renamed
 }
 
