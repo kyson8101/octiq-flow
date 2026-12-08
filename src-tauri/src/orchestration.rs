@@ -79,6 +79,12 @@ use prompts::*;
 use util::*;
 pub(crate) use util::{access_id, model_id};
 use workspaces::{TaskWorkspace, WorkspaceProposal};
+
+#[cfg(test)]
+thread_local! {
+    /// Whole writes of a ledger file made on this thread.
+    pub(crate) static LEDGER_SAVES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 pub use workspaces::{WorkspaceChoice, WriterBeside};
 
 /// 5: finished runs' records may be in files of their own (`cold.rs`). A
@@ -1517,6 +1523,8 @@ impl OrchestrationStore {
         let Some(path) = &self.path else {
             return before_publish();
         };
+        #[cfg(test)]
+        LEDGER_SAVES.with(|saves| saves.set(saves.get() + 1));
         if let Some(parent) = path.parent() {
             crate::profile::make_dir(parent)?;
         }
