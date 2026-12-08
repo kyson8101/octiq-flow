@@ -1363,8 +1363,11 @@ pub trait Host {
         &self,
         turn: &back::AnswerTurn,
     ) -> Result<crate::orchestration::peer::HelperAnswer, String>;
-    /// Say in a chat's own transcript that it could not be started.
-    fn note_start_failed(&self, chat_key: &str, text: &str);
+    /// Whether the chat index holds a row for `chat_id`, trashed or not.
+    fn has_row(&self, chat_id: &str) -> Result<bool, String>;
+    /// Say in a chat's own transcript that it could not be started, once for
+    /// each `note`. `Ok` only once the line is on the disk.
+    fn note_start_failed(&self, chat_key: &str, note: &str, text: &str) -> Result<(), String>;
 }
 
 /// The one chat a confirm starts.
@@ -1930,7 +1933,11 @@ pub fn recover(path: &Path, host: &dyn Host) -> Result<Vec<String>, String> {
         changed.iter().for_each(announce);
     }
     for id in unstarted_routes {
-        settle_unstarted_route(path, &id, host)?;
+        // One chat that cannot be written holds up no other, and not the
+        // notices owed for `finished`. Its record stays `Starting`.
+        if let Err(why) = settle_unstarted_route(path, &id, host) {
+            eprintln!("[handover] {id}: {why}; tried again at the next start");
+        }
     }
     Ok(finished)
 }
@@ -1942,19 +1949,31 @@ const DESK_REMOVED: &str =
 /// Give up on a route the person confirmed and nothing started, left by a
 /// build that had a front desk. The failure and the request are written into
 /// the chat it was meant to open, so they are where the person looks.
+///
+/// The request is nowhere else a person can reach, so the record is given up
+/// on only once that line is on the disk. Anything that fails before then
+/// leaves it `Starting` for the next start, which says it once: the chat's
+/// id is saved first and the line is named after the record.
 /// Called under `LOCK`.
 fn settle_unstarted_route(path: &Path, id: &str, host: &dyn Host) -> Result<(), String> {
     let Some(mut record) = read(path)?.handovers.remove(id) else {
         return Ok(());
     };
-    let key = record
-        .target_chat_key
-        .clone()
-        .unwrap_or_else(|| format!("chat:{}", uuid::Uuid::new_v4()));
+    let key = match record.target_chat_key.clone() {
+        Some(key) => key,
+        None => {
+            let key = format!("chat:{}", uuid::Uuid::new_v4());
+            record.target_chat_key = Some(key.clone());
+            save_record(path, &record)?;
+            key
+        }
+    };
     let chat_id = key.strip_prefix("chat:").unwrap_or(&key).to_owned();
     let now = now_ms();
     let title: String = record.brief.objective.chars().take(80).collect();
-    if !crate::lead_threads::is_key(&key) {
+    // The row before the line: a record with no row is an orphan the next
+    // start removes. A row that is there already is left as it is.
+    if !crate::lead_threads::is_key(&key) && !host.has_row(&chat_id)? {
         host.save_index(crate::chat_index::ChatMeta {
             lead_of: None,
             id: chat_id,
@@ -1983,8 +2002,11 @@ fn settle_unstarted_route(path: &Path, id: &str, host: &dyn Host) -> Result<(), 
             launch: None,
         })?;
     }
-    host.note_start_failed(&key, &route::failure_text(&record, DESK_REMOVED));
-    record.target_chat_key = Some(key);
+    host.note_start_failed(
+        &key,
+        &format!("route-unstarted:{}", record.id),
+        &route::failure_text(&record, DESK_REMOVED),
+    )?;
     record.status = Status::Abandoned;
     record.error = Some(DESK_REMOVED.into());
     record.abandonable = false;

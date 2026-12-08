@@ -270,6 +270,48 @@ struct Stored {
     /// against a newer one (`save_policy_unchanged`). 0: never set.
     #[serde(default, skip_serializing_if = "is_zero")]
     agent_policy_updated_at: i64,
+    /// What a build with a front desk recorded of its desk chats. Nothing
+    /// adds to it now. It is kept exactly as found, so that a save drops none
+    /// of it: `front_desk_sessions` still reads it, and a `/clear`ed desk's
+    /// session has no other mark of what it was.
+    #[serde(default, skip_serializing_if = "serde_json::Value::is_null")]
+    front_desk_chats: serde_json::Value,
+}
+
+/// The native sessions a front desk ran, as a build that had one recorded
+/// them.
+#[derive(Debug, Default)]
+pub(crate) struct FrontDeskSessions {
+    /// Provider and session id.
+    pub named: std::collections::HashSet<(String, String)>,
+    /// Ids recorded before the provider was.
+    pub bare: std::collections::HashSet<String>,
+}
+
+/// Read only, for the resume list. A roster that cannot be read names none,
+/// as it did when desks existed: the list is shown, and nothing is written.
+pub(crate) fn front_desk_sessions(path: &Path) -> FrontDeskSessions {
+    let mut found = FrontDeskSessions::default();
+    let Ok(_guard) = LOCK.lock() else {
+        return found;
+    };
+    let Ok(stored) = read(path) else {
+        return found;
+    };
+    for chat in stored.front_desk_chats.as_array().into_iter().flatten() {
+        for session in chat["sessions"].as_array().into_iter().flatten() {
+            if let (Some(provider), Some(id)) =
+                (session["provider"].as_str(), session["sessionId"].as_str())
+            {
+                found.named.insert((provider.to_owned(), id.to_owned()));
+            }
+        }
+        let bare = chat["sessionIds"].as_array().into_iter().flatten();
+        found
+            .bare
+            .extend(bare.filter_map(|id| id.as_str().map(str::to_owned)));
+    }
+    found
 }
 
 fn is_zero(value: &i64) -> bool {

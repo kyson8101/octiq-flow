@@ -99,9 +99,39 @@ static CACHE: Mutex<Option<HashMap<PathBuf, Parsed>>> = Mutex::new(None);
 pub fn agent_history_list(limit: Option<usize>) -> Vec<HistorySession> {
     let mut all = scan_claude();
     all.extend(scan_codex());
+    let desks = crate::team::front_desk_sessions(&crate::team::default_path());
+    let mut all = without_front_desks(all, &desks);
     all.sort_by_key(|s| std::cmp::Reverse(s.updated_at));
     all.truncate(limit.unwrap_or(600));
     all
+}
+
+/// Every session but those a build with a front desk recorded as its desks'.
+///
+/// A session is named by its provider AND its id: each provider picks its
+/// own ids, so a Codex session sharing a Claude desk's id is someone else's
+/// conversation. An id recorded without a provider is hidden only while it is
+/// the one session listed under that id.
+fn without_front_desks(
+    sessions: Vec<HistorySession>,
+    desks: &crate::team::FrontDeskSessions,
+) -> Vec<HistorySession> {
+    let mut shared: HashMap<String, usize> = HashMap::new();
+    for s in sessions
+        .iter()
+        .filter(|s| desks.bare.contains(&s.session_id))
+    {
+        *shared.entry(s.session_id.clone()).or_default() += 1;
+    }
+    sessions
+        .into_iter()
+        .filter(|s| {
+            !desks
+                .named
+                .contains(&(s.agent.clone(), s.session_id.clone()))
+                && shared.get(&s.session_id) != Some(&1)
+        })
+        .collect()
 }
 
 /// Whether a user turn is the opening a build with a front desk sent its desk:
@@ -911,6 +941,56 @@ mod tests {
                 assert_eq!(parse_codex(&path, 1, 2).is_some(), shown, "{opening}");
             }
         }
+    }
+
+    /// A desk chat that ran `/clear` starts a session with no opening brief,
+    /// so only what the roster recorded says it was a desk's. A save of the
+    /// roster must keep that record, or the session comes back.
+    #[test]
+    fn a_cleared_front_desk_session_stays_unlisted_after_a_roster_save() {
+        let team = crate::test_dir::TestPath::new("desk", "team.json");
+        let _team = crate::team::use_test_path(team.to_path_buf());
+        let [named, bare, plain] = [(); 3].map(|()| uuid::Uuid::new_v4().to_string());
+        let folder = claude_root().unwrap().join(&named);
+        std::fs::create_dir_all(&folder).unwrap();
+        let asked = json!({
+            "type": "user",
+            "cwd": "/repos/app",
+            "message": { "role": "user", "content": "Find the right agent for this task" },
+        });
+        for id in [&named, &bare, &plain] {
+            std::fs::write(folder.join(format!("{id}.jsonl")), format!("{asked}\n")).unwrap();
+        }
+        // The shape on disk. A Codex session sharing an id says nothing about
+        // the Claude one.
+        let desks = json!([
+            {
+                "chatKey": "chat:old-desk", "agentId": "desk", "createdAt": 1,
+                "sessions": [
+                    { "provider": "claude", "sessionId": named },
+                    { "provider": "codex", "sessionId": plain },
+                ],
+            },
+            { "chatKey": "chat:older-desk", "agentId": "desk", "createdAt": 1, "sessionIds": [bare] },
+        ]);
+        let stored = json!({ "agents": [], "front_desk": "desk", "front_desk_chats": desks });
+        std::fs::write(&*team, stored.to_string()).unwrap();
+        let listed = || -> Vec<String> {
+            agent_history_list(Some(usize::MAX))
+                .into_iter()
+                .map(|session| session.session_id)
+                .filter(|id| [&named, &bare, &plain].contains(&id))
+                .collect()
+        };
+        assert_eq!(listed(), std::slice::from_ref(&plain));
+
+        crate::team::set_home(&team, Some("p1")).unwrap();
+        let saved: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&*team).unwrap()).unwrap();
+        assert_eq!(saved["home"], "p1", "the roster was written again");
+        assert_eq!(saved["front_desk_chats"], desks);
+        assert_eq!(listed(), std::slice::from_ref(&plain));
+        std::fs::remove_dir_all(&folder).unwrap();
     }
 
     #[test]

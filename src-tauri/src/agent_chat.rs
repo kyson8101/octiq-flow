@@ -205,17 +205,44 @@ pub(crate) fn record_chat_event(key: &str, mut event: Value) -> Option<u64> {
     fan_out(key, crate::transcript::append(key, &event), event)
 }
 
-/// `record_chat_event` for a line a ledger will call delivered: `Some` only
-/// once it is synced to the transcript on disk.
 /// Say in a chat that it could not be started, where its first message
-/// would have been. The page shows it as the chat's failure.
-pub(crate) fn record_start_failure(key: &str, message: &str) {
-    record_chat_event_synced(
-        key,
-        serde_json::json!({ "type": "octiq_start_failed", "message": message }),
-    );
+/// would have been, once. The page shows it as the chat's failure.
+///
+/// `note` names this one failure: a record that already holds it is not
+/// written to again, so a caller that stopped before it could remember
+/// having said it asks again safely. `Ok` only once the line is synced to
+/// the disk; an error says nothing is confirmed, and the caller still owes
+/// the line.
+pub(crate) fn record_start_failure(key: &str, note: &str, message: &str) -> Result<(), String> {
+    use crate::transcript::Held;
+    const KIND: &str = "octiq_start_failed";
+    let unsaved = || format!("the failure could not be saved in the chat {key}");
+    // Asked before the record is read: what is confirmed below is the
+    // record that was looked in.
+    let seen = crate::transcript::generation(key).ok_or_else(unsaved)?;
+    let mut said = false;
+    crate::transcript::walk(key, |_, line| {
+        said |= memchr::memmem::find(line, note.as_bytes()).is_some()
+            && serde_json::from_slice::<Value>(line)
+                .is_ok_and(|event| event["type"] == KIND && event["octiq_note"] == note);
+    })?;
+    let held = if said {
+        crate::transcript::receipt(key, &seen)
+    } else {
+        record_chat_event_in(
+            key,
+            Some(&seen),
+            serde_json::json!({ "type": KIND, "octiq_note": note, "message": message }),
+        )
+    };
+    match held {
+        Held::Confirmed => Ok(()),
+        Held::Unconfirmed | Held::Moved => Err(unsaved()),
+    }
 }
 
+/// `record_chat_event` for a line a ledger will call delivered: `Some` only
+/// once it is synced to the transcript on disk.
 pub(crate) fn record_chat_event_synced(key: &str, mut event: Value) -> Option<u64> {
     crate::transcript::stamp(&mut event);
     fan_out(key, crate::transcript::append_synced(key, &event), event)

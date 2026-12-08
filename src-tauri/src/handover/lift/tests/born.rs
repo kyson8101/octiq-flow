@@ -270,6 +270,105 @@ fn a_route_confirmed_and_never_started_is_settled_in_the_chat_it_was_to_open() {
     assert_eq!(world.pass(), Tally::default());
 }
 
+/// The start failures the record of `key` holds.
+fn said(key: &str) -> Vec<String> {
+    crate::transcript::of_type(key, "octiq_start_failed")
+        .iter()
+        .map(|event| event["message"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+/// The request is nowhere else a person can reach, so a line that could not
+/// be written leaves the route to be tried again, holding up nothing else.
+#[test]
+fn a_route_whose_line_cannot_be_written_stays_starting_and_is_said_once_later() {
+    let mut world = World::new();
+    let agent = world.register("Vesper", Access::Edits, Some("p1"));
+    let bench = world.bench();
+    let (id, key) = new_chat();
+    let route = world.starting_route(&agent, &key);
+    // Another route whose chat did start: its notice is still owed.
+    let (_, started_key) = new_chat();
+    let started = world.starting_route(&agent, &started_key);
+    let record = get(&world.store, &started).unwrap();
+    let turn = first_turn(&record, &started_key, Access::Read);
+    bench.host.starts.lock().unwrap().push(turn);
+    // A folder where the record goes: nothing can be appended to it.
+    let transcript = crate::transcript::path_for(&key).unwrap();
+    crate::profile::create_dir_all(&transcript).unwrap();
+
+    assert_eq!(recover(&world.store, &bench.host).unwrap(), [started]);
+    bench.index_follows();
+
+    assert_eq!(world.raw(&route)["status"], "starting");
+    assert!(said(&key).is_empty());
+    // What the person did with the chat meanwhile is not written over.
+    let mut renamed = crate::chat_index::find(&id).unwrap().unwrap();
+    renamed.title = "My own name".into();
+    renamed.custom_title = true;
+    crate::chat_index::upsert(renamed).unwrap();
+
+    fs::remove_dir(&transcript).unwrap();
+    for _ in 0..2 {
+        world.restart();
+        assert!(recover(&world.store, &bench.host).unwrap().is_empty());
+        bench.index_follows();
+
+        assert_eq!(world.raw(&route)["status"], "abandoned");
+        let lines = said(&key);
+        assert_eq!(lines.len(), 1);
+        assert!(lines[0].contains("Let us talk it through."), "{}", lines[0]);
+    }
+    let row = crate::chat_index::find(&id).unwrap().unwrap();
+    assert_eq!(row.title, "My own name");
+    assert!(bench.host.starts.lock().unwrap().len() == 1, "no new start");
+}
+
+/// The server stopped after the line was on the disk and before the record
+/// could say so: the next start finds the line and does not write another.
+#[test]
+fn a_restart_between_the_line_and_the_record_says_it_once() {
+    let mut world = World::new();
+    let agent = world.register("Vesper", Access::Edits, Some("p1"));
+    let bench = world.bench();
+    let (_, key) = new_chat();
+    let route = world.starting_route(&agent, &key);
+    *bench.host.break_store_after_note.lock().unwrap() = Some(world.store.clone());
+
+    recover(&world.store, &bench.host).unwrap();
+    mend_store(&world.store);
+    assert_eq!(world.raw(&route)["status"], "starting");
+    assert_eq!(said(&key).len(), 1);
+
+    world.restart();
+    recover(&world.store, &bench.host).unwrap();
+
+    assert_eq!(said(&key).len(), 1);
+    assert_eq!(world.raw(&route)["status"], "abandoned");
+}
+
+/// A line a crash cut in half names the route and says nothing, so it is not
+/// taken for having said it.
+#[test]
+fn half_a_line_is_not_taken_for_the_failure_having_been_said() {
+    let world = World::new();
+    let agent = world.register("Vesper", Access::Edits, Some("p1"));
+    let bench = world.bench();
+    let (_, key) = new_chat();
+    let route = world.starting_route(&agent, &key);
+    let transcript = crate::transcript::path_for(&key).unwrap();
+    fs::write(
+        &transcript,
+        format!(r#"{{"type":"octiq_start_failed","octiq_note":"route-unstarted:{route}","#),
+    )
+    .unwrap();
+
+    recover(&world.store, &bench.host).unwrap();
+
+    assert_eq!(said(&key).len(), 1);
+    assert_eq!(world.raw(&route)["status"], "abandoned");
+}
+
 /// Nobody can answer a pending route's card any more, so it goes with the
 /// files copied for it, as do the folders of cards that were never saved.
 /// Every other record stays.

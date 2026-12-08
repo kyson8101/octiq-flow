@@ -208,6 +208,9 @@ pub(crate) struct FakeHost {
     pub(crate) answer_with: StdMutex<Option<Result<String, String>>>,
     /// Start failures written into chats: (chat, text).
     pub(crate) failures: StdMutex<Vec<(String, String)>>,
+    /// The handover store to break once the next failure line is written: a
+    /// server that stopped there, before it could record having said it.
+    pub(crate) break_store_after_note: StdMutex<Option<PathBuf>>,
 }
 
 /// Whether a handover call is being held open on `id`.
@@ -348,11 +351,21 @@ impl Host for FakeHost {
         }
         Ok(())
     }
-    fn note_start_failed(&self, chat_key: &str, text: &str) {
+    fn has_row(&self, chat_id: &str) -> Result<bool, String> {
+        let saved = self.saved.lock().unwrap().iter().any(|m| m.id == chat_id);
+        Ok(saved || crate::chat_index::has_row(chat_id)?)
+    }
+    fn note_start_failed(&self, chat_key: &str, note: &str, text: &str) -> Result<(), String> {
+        // The chat's real record: what reaches it is what is under test.
+        crate::agent_chat::record_start_failure(chat_key, note, text)?;
+        if let Some(store) = self.break_store_after_note.lock().unwrap().take() {
+            break_now(&store);
+        }
         self.failures
             .lock()
             .unwrap()
             .push((chat_key.to_owned(), text.to_owned()));
+        Ok(())
     }
     fn base_url(&self) -> Option<String> {
         Some("http://127.0.0.1:1421".into())

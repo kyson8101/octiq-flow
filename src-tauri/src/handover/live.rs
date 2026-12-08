@@ -201,8 +201,12 @@ impl Host for Live<'_> {
         back::run(turn)
     }
 
-    fn note_start_failed(&self, chat_key: &str, text: &str) {
-        crate::agent_chat::record_start_failure(chat_key, text);
+    fn has_row(&self, chat_id: &str) -> Result<bool, String> {
+        crate::chat_index::has_row(chat_id)
+    }
+
+    fn note_start_failed(&self, chat_key: &str, note: &str, text: &str) -> Result<(), String> {
+        crate::agent_chat::record_start_failure(chat_key, note, text)
     }
 }
 

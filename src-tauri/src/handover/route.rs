@@ -7,7 +7,8 @@
 //! - **Pending.** Nobody can answer its card, so it is removed with the
 //!   folder of files copied for it.
 //! - **Starting, never started.** It is not started now. The chat it was
-//!   meant to open says so, with the request, and the record is given up on.
+//!   meant to open says so, with the request, and the record is given up on
+//!   once that is on the disk. Until then it is tried at every start.
 //! - **Starting, started.** Finished like any handover.
 //! - **Confirmed.** Kept: the chat it opened is an ordinary one, and the
 //!   one-time lift (`lift.rs`) may still have to look at it.

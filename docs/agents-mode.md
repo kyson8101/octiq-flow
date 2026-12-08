@@ -429,18 +429,22 @@ Earlier builds had a front desk: an agent that every new conversation opened
 on, which proposed a target agent as a handover of kind `route`. It is gone,
 and what it left on disk is only read.
 
-- **`team.json`** may still name the desk and its chats. It loads, and those
-  fields drop at the next ordinary save. The agent that was the desk stays on
-  the roster as an ordinary agent.
+- **`team.json`** may still name the desk and its chats. It loads, and the
+  agent that was the desk stays on the roster as an ordinary agent. The desk's
+  designation drops at the next ordinary save. `front_desk_chats` does not: it
+  is written back as found, for the resume list below. Do not drop it.
 - **`route` records** still load (`handover/route.rs`). None is sent to a page
   or can be confirmed. At start (`handover::recover`) a pending one is removed
   with the files copied for it. One confirmed whose chat never started is not
-  started: that chat says so, with the request. One whose chat did start is
-  marked confirmed.
+  started: that chat says so, with the request, once. The record is given up
+  on only when that line is on disk, so a failed write is tried again at the
+  next start. One whose chat did start is marked confirmed.
 - **Desk chats** were never saved to the chat index, so the next start removes
   their transcripts. A provider's own session file of one is left out of the
   resume list by the opening line the desk was sent (`agent_history.rs`,
-  `opened_a_front_desk`).
+  `opened_a_front_desk`), and by the provider and session ids `team.json`
+  recorded for it (`team::front_desk_sessions`): a desk that ran `/clear`
+  started a session with no opening line.
 - **A chat a desk opened** is an ordinary chat. Its first message still draws
   as a handoff (`lib/taskBrief.ts`, `readDeskRoute`).
 

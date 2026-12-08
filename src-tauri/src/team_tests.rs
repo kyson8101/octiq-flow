@@ -1624,10 +1624,11 @@ fn project_scoped_managers_keep_project_scoped_rosters() {
 }
 
 /// A team file written by a build with a front desk still reads, its desk
-/// agent is an ordinary one, and the desk's fields leave at the next
-/// ordinary save. Reading it writes nothing.
+/// agent is an ordinary one, and the designation leaves at the next ordinary
+/// save. The record of the desk's chats stays as it was: it is what keeps
+/// their sessions out of the resume list. Reading it writes nothing.
 #[test]
-fn a_team_file_from_a_front_desk_build_reads_and_drops_the_desk_at_the_next_save() {
+fn a_team_file_from_a_front_desk_build_reads_and_keeps_only_the_desk_chats() {
     let path = temp();
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     let old = r#"{"agents":[{"id":"agent_desk","name":"Front desk","role":"r","agent":"claude","model":"haiku","access":"read","memoryNote":"agent-zone/memory/agents/front-desk/memory.md","createdAt":1,"updatedAt":1}],"front_desk":"agent_desk","front_desk_chats":[{"chatKey":"chat:old","agentId":"agent_desk","sessionIds":["sess-old"],"sessions":[{"provider":"claude","sessionId":"sess-new"}],"createdAt":1,"title":"Old"}],"dismissed_desk_chats":["chat:old"]}"#;
@@ -1638,7 +1639,13 @@ fn a_team_file_from_a_front_desk_build_reads_and_drops_the_desk_at_the_next_save
 
     save(&path, draft("Dev", None)).unwrap();
     let saved = fs::read_to_string(&path).unwrap();
-    assert!(!saved.contains("front_desk"), "{saved}");
+    let json = |text: &str| serde_json::from_str::<serde_json::Value>(text).unwrap();
+    assert_eq!(json(&saved).get("front_desk"), None, "{saved}");
+    assert_eq!(
+        json(&saved)["front_desk_chats"],
+        json(old)["front_desk_chats"],
+        "{saved}"
+    );
     assert!(!saved.contains("dismissed_desk_chats"), "{saved}");
     assert_eq!(agent_named(&path, "Front desk").id, "agent_desk");
 }

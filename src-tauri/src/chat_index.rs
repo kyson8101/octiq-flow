@@ -405,6 +405,13 @@ pub fn listed(id: &str) -> Result<bool, String> {
         .any(|chat| chat.id == id && chat.deleted_at.is_none()))
 }
 
+/// Whether the list holds the chat `id` at all, the trash included: whether
+/// there is a row a save would write over. Unreadable is an error here too.
+pub fn has_row(id: &str) -> Result<bool, String> {
+    let index = read_checked().map_err(|_| "the chat index could not be read".to_string())?;
+    Ok(index.chats.iter().any(|chat| chat.id == id))
+}
+
 /// The ids `listed` would answer yes for, read once: for a caller that asks
 /// about several chats. Unreadable is an error here too.
 pub fn listed_ids() -> Result<std::collections::BTreeSet<String>, String> {
