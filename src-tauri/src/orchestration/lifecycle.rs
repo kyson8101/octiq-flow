@@ -588,6 +588,28 @@ impl OrchestrationStore {
                 (service, state)
             })
             .collect();
+        // A probe that found what the last one found changes only the time
+        // it looked, and that is kept in memory, not saved. Every save is
+        // the whole ledger: stamping six services every ten seconds rewrote
+        // a 66 MB file each time, 34 GB in forty minutes on one machine.
+        // Nothing reads the time back from the file (`recover` voids it as
+        // the ledger loads), and the next save of anything carries it.
+        let observations: Vec<_> = {
+            let mut inner = self.inner.lock().map_err(|e| e.to_string())?;
+            let mut changed = Vec::new();
+            for (before, state) in observations {
+                match inner.data.services.get_mut(&before.id) {
+                    Some(service) if service.state == state && service.before_restart.is_none() => {
+                        service.checked_at = Some(now)
+                    }
+                    _ => changed.push((before, state)),
+                }
+            }
+            changed
+        };
+        if observations.is_empty() {
+            return Ok(());
+        }
         let runs = self.mutate(|data| {
             let mut runs = BTreeSet::new();
             for (before, state) in observations {
