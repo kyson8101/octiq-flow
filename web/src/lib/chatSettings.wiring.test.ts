@@ -11,7 +11,7 @@
 // file reads `App.tsx` as text for the hand-off: which value the text gets,
 // where that value comes from when a saved chat is opened, and that it is
 // the value a start asks for. It is an alarm on the wiring's spelling, not a
-// proof of behaviour: no test renders the app.
+// proof of behaviour: `chatAccess.app.test.tsx` runs the app for that.
 import { describe, expect, it } from "vitest";
 import app from "../App.tsx?raw";
 
