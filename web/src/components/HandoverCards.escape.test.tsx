@@ -2,9 +2,9 @@
 //
 // Whose Escape it is, is a pure answer (`lib/placeTip.keepsEscape`, tabled in
 // `placeTip.test.ts`). This file is the card's own listener (`tipKey`) set
-// against the real `PlanRejectConfirmation`: the review's case, where the
-// pointer rested on a project's name and the first Escape in the plan's
-// reject form shut the tip and left the form up.
+// against a field that has the focus: the review's case, where the pointer
+// rested on a project's name and the first Escape in a form shut the tip and
+// left the form up.
 //
 // There is no browser here. One Escape is handed on the way a page hands it
 // on: every tip that is shown hears it on the document first, and unless one
@@ -13,9 +13,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("../lib/bridge", () => ({ bridge: { invoke: async () => [] } }));
-import { Children, isValidElement, type ReactElement } from "react";
 import { tipKey } from "./HandoverCards";
-import { PlanRejectConfirmation } from "./PlanReview";
 
 type Tip = ReturnType<typeof tipKey>;
 
@@ -48,16 +46,15 @@ describe("Escape, with a project's tip shown", () => {
   afterEach(() => vi.unstubAllGlobals());
 
   it("shuts the tip and lets the form with the focus cancel, on the one press", () => {
+    // The form's field cancels on Escape.
     const onCancel = vi.fn();
-    const form = PlanRejectConfirmation({
-      reason: "", busy: false, disabled: false, rejecting: false, onReason: () => {}, onConfirm: () => {}, onCancel,
-    });
-    const field = Children.toArray(form.props.children).find((child) => isValidElement(child) && child.type === "input") as
-      ReactElement<{ onKeyDown(event: unknown): void }>;
+    const field = (event: unknown) => {
+      if ((event as { key: string }).key === "Escape") onCancel();
+    };
     // The focus is in the form's field; only the pointer is on the name.
     focusOn(node());
     const said: string[] = [];
-    const event = escape([tipKey(() => node(), (what) => said.push(what))], field.props.onKeyDown);
+    const event = escape([tipKey(() => node(), (what) => said.push(what))], field);
     expect(said).toEqual(["escape"]);
     expect(onCancel).toHaveBeenCalledTimes(1);
     expect(event.stopped).toBe(false);

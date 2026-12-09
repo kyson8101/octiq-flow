@@ -5,8 +5,7 @@ import {
   type OrchestrationAttempt, type OrchestrationRun, type OrchestrationSnapshot, type OrchestrationTask,
 } from "./orchestration";
 
-/** The run panel's three views of one run. Decisions and plan approval are
- *  not a tab: they sit above all three, so no tab can hide them. */
+/** The run panel's three views of one run. Decisions are not a tab: they sit above all three, so no tab can hide them. */
 export type RunTab = "tasks" | "notifications" | "log";
 export const RUN_TABS: readonly RunTab[] = ["tasks", "notifications", "log"];
 

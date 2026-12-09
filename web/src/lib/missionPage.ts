@@ -94,8 +94,8 @@ export function missionCrew(
 
 export type MissionCriteria = { taskId: string; title: string; criteria: string[] };
 
-/** What "done" means, task by task, as the plan cards the person approved
- *  said it. A withdrawn or replaced task's criteria no longer bind. */
+/** What "done" means, task by task, as each task's plan card
+ *  says it. A withdrawn or replaced task's criteria no longer bind. */
 export function missionAcceptance(tasks: readonly OrchestrationTask[]): MissionCriteria[] {
   return tasks
     .filter((task) => task.status !== "cancelled" && !task.supersededBy && (task.card?.acceptance.length ?? 0) > 0)

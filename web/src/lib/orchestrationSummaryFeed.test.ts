@@ -120,10 +120,8 @@ it.each(["count", "bytes", "oversized", "removed"])("bounds retained display det
 
 it.each(["summary-first", "detail-first"])("waits for the same run revision in both reads: %s", order => {
   const old = summary();
-  old.runs[0].planApproval = { status: "pending", requestedAt: 1, revision: 1 };
   const next = structuredClone(old);
   next.runRevisions = { r: "epoch:2" };
-  next.runs[0].planApproval!.revision = 2;
   const small = order === "summary-first" ? next : old;
   const full = { ...(order === "summary-first" ? old : next), summary: false };
   expect(readDetail(small, new Map([["r", full]])).ready).toBe(false);

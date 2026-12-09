@@ -1,7 +1,7 @@
 // The decision colour, against the files that carry it.
 //
 // A card that waits on the person (a permission, a question, a handover, a
-// route, a plan) is drawn in `--decide`: a calm blue-teal that every mode
+// route) is drawn in `--decide`: a calm blue-teal that every mode
 // states outright. It used to be `--warn` on one card and `--accent` on the
 // rest, and inside the composer the accent is the model's colour, so a
 // question came up gold: the colour that means a problem. Two things can
@@ -13,11 +13,8 @@ import { describe, expect, it } from "vitest";
 
 import designSystemCss from "../design-system.css?raw";
 import stylesCss from "./stylesText";
-import autoPlanCss from "../components/AutoPlan.css?raw";
-import chatPlanCss from "../components/ChatPlanCards.css?raw";
 import handoverCss from "../components/HandoverCards.css?raw";
 import questionCss from "../components/InlineQuestions.css?raw";
-import planReviewCss from "../components/PlanReview.css?raw";
 import taskPlanCardCss from "../components/TaskPlanCard.css?raw";
 import completeCss from "../components/CompleteChat.css?raw";
 import runPanelCss from "../components/OrchestrationPanel.css?raw";
@@ -180,9 +177,7 @@ const RULES = [
   ...rules(cleanupCss, "WorkspaceCleanupCard.css"),
   ...rules(handoverCss, "HandoverCards.css"),
   ...rules(questionCss, "InlineQuestions.css"),
-  ...rules(planReviewCss, "PlanReview.css"),
   ...rules(taskPlanCardCss, "TaskPlanCard.css"),
-  ...rules(chatPlanCss, "ChatPlanCards.css"),
   ...rules(completeCss, "CompleteChat.css"),
 ];
 
@@ -205,9 +200,6 @@ const NAME_CARD = new RegExp(`\\.handover-(${NAME_CARD_PARTS.join("|")})(?![\\w-
 
 /** The border, the dot and the primary answer of each card that asks. */
 const DECISION_RULES = [
-  ".plan-workspace-options label[data-checked]",
-  ":root .plan-card .plan-workspace-options input[type=\"radio\"]",
-  ".plan-workspace-options label:focus-within",
   // Permission and access request.
   ".workspace-cleanup-card .ask-btn.is-primary",
   ".workspace-cleanup-card .ask-btn.is-primary:hover",
@@ -230,11 +222,6 @@ const DECISION_RULES = [
   ".handover-card.is-waiting",
   ".handover-go",
   ".handover-go:hover:not(:disabled)",
-  // The plan waiting for approval.
-  ".chat-plan[data-pending]",
-  ".chat-plan[data-pending] .plan-review-dot",
-  ".plan-review[data-drafting] .plan-review-dot",
-  ".plan-review-approve .orch-primary",
 ];
 
 describe("the cards that wait on a decision", () => {
@@ -262,10 +249,10 @@ describe("the cards that wait on a decision", () => {
     expect(named('.qa-note[data-tone="warn"]')[0].body).toMatch(/color:\s*var\(--warn\)/);
   });
 
-  it("has no rule of the permission, handover or pending-plan card on amber or on the accent, focus rings apart", () => {
+  it("has no rule of the permission or handover card on amber or on the accent, focus rings apart", () => {
     // (The handover card is named whole by `NAME_CARD`, the card that waits,
     // `.handover-card.is-waiting`, among them.)
-    const card = /\.ask-card(?![\w-]*safety)|\.permission-card|\.access-card|\.chat-plan\[data-pending\]|\.plan-review-(dot|approve|quiet|change)|\.plan-command-approval-options/;
+    const card = /\.ask-card(?![\w-]*safety)|\.permission-card|\.access-card/;
     const mine = RULES.filter((rule) => (card.test(rule.selector) || NAME_CARD.test(rule.selector))
       && !rule.selector.includes(".safety-card"));
     expect(mine.length).toBeGreaterThan(60);
@@ -330,8 +317,6 @@ describe("the cards that wait on a decision", () => {
     const safety = named(".safety-card");
     expect(safety.some((rule) => /border-color:[^;]*var\(--warn\)/.test(rule.body))).toBe(true);
     expect(safety.some((rule) => /background:[^;]*var\(--warn\)/.test(rule.body))).toBe(true);
-    // A stage that can never start is a warning inside a plan.
-    expect(named(".plan-stage[data-blocked] .plan-stage-title").some((rule) => /--warn/.test(rule.body))).toBe(true);
     expect(named(".ask-btn.is-primary.is-danger").some((rule) => /--danger/.test(rule.body))).toBe(true);
   });
 
@@ -381,7 +366,7 @@ describe("the cards that wait on a decision", () => {
   it("raises the quietest text one step on a tinted card", () => {
     const raised = RULES.filter((rule) => /--fg-3:\s*var\(--fg-2\)/.test(rule.body));
     expect(raised).toHaveLength(1);
-    for (const card of [".ask-card:not(.safety-card)", ".handover-card.is-waiting", ".chat-plan[data-pending]"]) {
+    for (const card of [".ask-card:not(.safety-card)", ".handover-card.is-waiting"]) {
       expect(raised[0].selector).toContain(card);
     }
   });
@@ -517,7 +502,6 @@ describe("the pending badge in the chat list", () => {
       ["permission", "Permission needed", "decide"],
       ["question", "Answer needed", "decide"],
       ["gate", "Decision needed", "decide"],
-      ["plan", "Plan approval", "decide"],
       ["handover", "Handover to confirm", "decide"],
       ["cleanup", "Cleanup approval", "decide"],
       ["safety", "Review needed", "warn"],
@@ -544,24 +528,6 @@ describe("the pending badge in the chat list", () => {
     const [base] = rules(before, "PendingActionBadge.css").filter((rule) => rule.selector === ".pending-action-badge");
     expect(base.body).toMatch(NOT_A_DECISION);
     expect(of(".pending-action-badge")[0].body).not.toMatch(NOT_A_DECISION);
-  });
-});
-
-
-describe("automatic plan consent separates settings from a held decision", () => {
-  const sheet = rules(autoPlanCss, "AutoPlan.css");
-  it("keeps settings neutral and gives only the held decision its decision colour", () => {
-    const parts = new Set(sheet.flatMap((rule) => [...rule.selector.matchAll(/\.auto-plan-([a-z-]+)/g)].map((m) => m[1])));
-    expect([...parts].sort()).toEqual(["approved", "error", "full-note", "future", "held", "held-label", "setting", "switch", "titles", "track"]);
-    for (const rule of sheet) {
-      expect(rule.body, rule.selector).not.toMatch(/--(accent|composer-accent|composer-ink|warn)\b/);
-      if (rule.selector !== ".auto-plan-held") expect(rule.body, rule.selector).not.toMatch(/--decide\b/);
-    }
-    const held = sheet.find((rule) => rule.selector === ".auto-plan-held")!;
-    expect(held.body).toContain("var(--decide)");
-    expect(held.body).toContain("var(--decide-tint)");
-    expect(held.body).toContain("var(--fg-1)");
-    expect(sheet.some((rule) => /appearance:\s*none/.test(rule.body))).toBe(true);
   });
 });
 

@@ -72,10 +72,10 @@ still off, and the first-turn gate watches it. An unknown name gets one
 
 **A task can add servers for its own worker** (`Task::worker_servers`, the same
 `workerServers` on `orchestration_task_create` / `_revise`, same bounds through
-`team::checked_server_names`). Only the run's coordinator names them, only on a
-run with a plan card, never for a peer request, a manager's split (it takes its
-parent's approved list) or a known non-Claude/Codex worker; the person approves
-them as part of the plan (see [plan approval](plan-approval-retries-and-removal.md)).
+`team::checked_server_names`). Only the run's coordinator names them, never for a peer request, a manager's
+split (it takes its parent's approved list) or a known non-Claude/Codex worker;
+the host fixes them in the task's approval when it is created or changed (see
+[host approval](plan-approval-retries-and-removal.md)).
 The launch asks for the agent's list, then each approved task name not already
 in it (`agent_chat::worker_launch_servers`). The task half is read from the
 reservation (`Attempt::worker_servers`, copied from `Approved` at the door;

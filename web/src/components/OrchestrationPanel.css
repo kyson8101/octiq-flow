@@ -611,8 +611,6 @@
 .orch-run-actions .orch-stop-confirm { max-width: 34ch; justify-content: flex-start; }
 
 /* How the plan was approved: one quiet line, the plan behind it. */
-.orch-plan-record { margin-bottom: 14px; min-width: 0; }
-
 /* Decisions waiting on the person: the decision colour, like every card
    that asks. Nothing is wrong, so it is never amber. */
 .orch-decisions {

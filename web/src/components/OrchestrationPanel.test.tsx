@@ -419,42 +419,6 @@ describe("a task row's reported checklist", () => {
 });
 
 describe("OrchestrationPanel", () => {
-  it("asks for plan approval in the run, and only while it is pending", () => {
-    const pending = structuredClone(snapshot);
-    pending.runs[0].planApproval = { status: "pending", requestedAt: 1 };
-    const render = (current: OrchestrationSnapshot) => renderToStaticMarkup(<OrchestrationPanel embedded
-      project={{ id: "project", name: "OctiqFlow" }} coordinatorKey={current.runs[0].coordinatorChatKey}
-      initialSnapshot={current} onOpenChat={() => {}} onClose={() => {}} />);
-    // Plan mode: the review stands in for the task list, while no task has
-    // anything else to show.
-    const unstarted = structuredClone(pending);
-    unstarted.tasks[0] = { ...unstarted.tasks[0], status: "ready", activeAttemptId: undefined };
-    unstarted.attempts = [];
-    unstarted.gates = [];
-    expect(render(unstarted)).toContain("Approve plan");
-    expect(render(unstarted)).toContain("The tasks start once the plan above is approved.");
-    expect(render(unstarted)).not.toContain('<span class="orch-task-title">');
-    // A task that is blocked is a row the person has to see, plan or no plan.
-    expect(render(pending)).toContain("Approve plan");
-    expect(render(pending)).toContain("The tasks start once the plan above is approved.");
-    expect(render(pending)).toContain('<span class="orch-task-title">Build the host ledger</span>');
-    const approved = structuredClone(pending);
-    approved.runs[0].planApproval = { status: "approved", requestedAt: 1 };
-    expect(render(approved)).not.toContain("Approve plan");
-    expect(render(approved)).toContain('<span class="orch-task-title">Build the host ledger</span>');
-    // The approval record left the chat; the run keeps it, folded.
-    approved.runs[0].planApproval = { status: "approved", requestedAt: 1, revision: 4,
-      consent: { via: "button", revision: 4, at: 2, surface: "chat", shownMs: 5_000 } };
-    expect(render(approved)).toContain('class="chat-plan chat-plan-approved"');
-    expect(render(approved)).toContain("Approved on its card in chat · revision 4");
-    const rejected = structuredClone(pending);
-    rejected.runs[0].planApproval = { status: "rejected", requestedAt: 1, revision: 5,
-      rejection: { by: "person", revision: 5, at: 2, reason: "Too broad", taskIds: [rejected.tasks[0].id], surface: "panel" } };
-    expect(render(rejected)).not.toContain("Approve plan");
-    expect(render(rejected)).toContain("Plan rejected · Too broad");
-    expect(render(rejected)).toContain("Withdrawn: Build the host ledger");
-  });
-
   it("keeps acceptance unverified even when every task has completed", () => {
     const current = structuredClone(snapshot);
     current.runs[0].status = "completed";
@@ -737,19 +701,17 @@ it("says where the work got to in plain words, and hides the machinery behind th
 
 
 describe("embedded chat runs", () => {
-  it.each([false, true])("uses the goal disclosure as the run heading, including plan review (%s)", (planning) => {
-    const ledger = structuredClone(snapshot);
-    if (planning) ledger.runs[0].planApproval = { status: "pending", requestedAt: 1 };
+  it("uses the goal disclosure as the run heading, with the open decision counted beside it", () => {
     const html = renderToStaticMarkup(<OrchestrationPanel embedded sharedHeading
       allowManualRun={false}
       project={{ id: "project", name: "OctiqFlow" }} coordinatorKey="chat:master" currentChatKey="chat:master"
-      initialSnapshot={ledger} onOpenChat={() => {}} onClose={() => {}} />);
+      initialSnapshot={snapshot} onOpenChat={() => {}} onClose={() => {}} />);
     expect(html).not.toContain("Back to main chat");
     expect(html).not.toContain('id="orch-run-title"');
     expect(html).toContain('aria-label="Ship orchestration"');
     expect(html).toContain('class="orch-run-accordion-toggle" aria-expanded="true"');
-    // The plan and the open decision are one count, beside the disclosure.
-    if (planning) expect(html).toMatch(/<\/button><button type="button" class="orch-attention" data-tone="decision" aria-label="2 decisions waiting. Show"/);
+    // The open decision is counted beside the disclosure.
+    expect(html).toMatch(/<\/button><button type="button" class="orch-attention" data-tone="decision" aria-label="1 decision waiting. Show"/);
   });
 
   it("leaves opening a run to the main agent and keeps run settings one click away, shut", () => {
@@ -841,22 +803,21 @@ describe("embedded chat runs", () => {
     expect(agents).toContain("Second outcome");
   });
 
-  it("keeps approval attention visible on a collapsed goal and hides Settings behind options", () => {
-    const planning = { ...snapshot.runs[0], id: "run_2", objective: "Second goal", status: "planning" as const,
-      planApproval: { status: "pending" as const, requestedAt: 2 } };
+  it("keeps decision attention visible on a collapsed goal and hides Settings behind options", () => {
+    const second = { ...snapshot.runs[0], id: "run_2", objective: "Second goal" };
     const planned = { ...snapshot.tasks[0], id: "task_p", runId: "run_2", status: "pending" as const, activeAttemptId: undefined };
-    const ledger = { ...snapshot, runs: [snapshot.runs[0], planning], tasks: [...snapshot.tasks, planned] };
+    const asked = { ...snapshot.gates[0], id: "gate_2", runId: "run_2", taskId: "task_p" };
+    const ledger = { ...snapshot, runs: [snapshot.runs[0], second], tasks: [...snapshot.tasks, planned], gates: [...snapshot.gates, asked] };
     const goals = (current: OrchestrationSnapshot) => renderToStaticMarkup(<OrchestrationPanel embedded sharedHeading allowManualRun={false}
       project={{ id: "project", name: "OctiqFlow" }} coordinatorKey="chat:master" currentChatKey="chat:master"
       initialSnapshot={current} onOpenChat={() => {}} onClose={() => {}} />);
     const html = goals(ledger);
-    const second = html.slice(html.indexOf("Second goal"));
-    expect(second).toContain("Approval needed");
-    // A plan with nothing in it yet cannot be approved: the lead is still
-    // writing it, and nothing says the person is waited on (`lib/runWaits`).
-    const empty = goals({ ...ledger, tasks: snapshot.tasks });
-    expect(empty.slice(empty.indexOf("Second goal"))).not.toContain("Approval needed");
-    expect(second).toContain('id="orch-goal-run_2" hidden=""');
+    const folded = html.slice(html.indexOf("Second goal"));
+    expect(folded).toContain("1 to decide");
+    // With nothing asked of the person there, nothing says they are waited on.
+    const quiet = goals({ ...ledger, gates: snapshot.gates });
+    expect(quiet.slice(quiet.indexOf("Second goal"))).not.toContain("to decide");
+    expect(folded).toContain('id="orch-goal-run_2" hidden=""');
     expect(html).toContain('aria-label="Mission options"');
     expect(html).not.toContain(">Settings</span>");
     const options = html.slice(html.indexOf('aria-label="Mission options"'));

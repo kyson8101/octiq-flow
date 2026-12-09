@@ -11,7 +11,6 @@ vi.mock("../lib/bridge", () => ({
 
 import { AgentRosterContext, ChatPersonaContext } from "../lib/agentRoster";
 import type { OrchestrationSnapshot, OrchestrationTask } from "../lib/orchestration";
-import { PLAN_DETAIL } from "../lib/taskHold";
 import { OrchestrationPanel, retryLaunchArgs } from "./OrchestrationPanel";
 import { submitReassign } from "./MissionPage";
 
@@ -98,12 +97,10 @@ describe("mission page", () => {
   });
 });
 
-describe("a mission whose plan waits for approval", () => {
-  // After a change of hands the host sends the plan back for approval. One
-  // task failed before it, so a retry would otherwise be offered.
-  function pending(status: "pending" | "approved"): OrchestrationSnapshot {
+describe("a mission after a change of hands, with a failed task", () => {
+  // One task failed before the change of hands, so a retry is offered.
+  function handedOn(): OrchestrationSnapshot {
     const next = structuredClone(mission);
-    next.runs[0].planApproval = { status, requestedAt: 30, revision: 2 };
     next.tasks[0] = { ...next.tasks[0], status: "failed" };
     next.attempts[0] = { ...next.attempts[0], status: "failed", createdAt: 5 };
     next.tasks[2] = { ...next.tasks[2], handoffs: [{ from: { id: "maya", name: "Maya" }, to: { id: "noah", name: "Noah" }, reason: "x", at: 20 }] };
@@ -112,8 +109,7 @@ describe("a mission whose plan waits for approval", () => {
   const rows = (html: string) => html.match(/<article class="orch-task /g)?.length ?? 0;
 
   it("keeps every row, its owner, kind and size, and its reassign control", () => {
-    const html = render(pending("pending"));
-    expect(html).toContain("The tasks start once the plan above is approved.");
+    const html = render(handedOn());
     expect(rows(html)).toBe(3);
     expect(html.match(/class="orch-task-reassign"/g)).toHaveLength(3);
     expect(html.match(/class="orch-task-owner"/g)).toHaveLength(3);
@@ -123,44 +119,10 @@ describe("a mission whose plan waits for approval", () => {
     expect(html).toMatch(/aria-label="Reassign task: Review it" title="Hand &quot;Review it&quot; to another crew member"/);
   });
 
-  it("holds every start until the plan is approved, and says why beside the control it switches off", () => {
-    const html = render(pending("pending"));
-    // The failed task's retry stays on the page, switched off, with the
-    // reason beside it (`lib/taskHold.startControl`).
-    const retry = /<button(?=[^>]*aria-label="Start retry") type="button" class="task-start"[^>]*>[\s\S]*?<\/button>/.exec(html)![0];
-    expect(retry).toContain('aria-disabled="true"');
-    const why = /aria-describedby="([^"]+)"/.exec(retry)![1];
-    expect(html).toContain(`<span id="${why}" class="task-start-why">${PLAN_DETAIL}</span>`);
-    expect(html.match(/class="task-start"/g)).toHaveLength(1);
-    // A refused start is not a warning: its box takes no warning colour.
-    expect(html).toContain('<div class="orch-attempt-retry" data-blocked="true">');
-    expect(html).not.toContain("Start next attempt");
-    // Progress stages and filters belong to a running plan.
-    expect(html).not.toContain("orch-task-filters");
-  });
-
-  it("is unchanged once approved", () => {
-    const html = render(pending("approved"));
-    expect(html).not.toContain("The tasks start once the plan above is approved.");
+  it("offers the failed task's retry", () => {
+    const html = render(handedOn());
     expect(rows(html)).toBe(3);
     expect(html).toContain("Start retry");
-  });
-
-  it("leaves a run that is not a mission showing only the notice, while no task has anything else to show", () => {
-    const plain = pending("pending");
-    plain.runs[0].workspaceMode = "auto";
-    plain.tasks[0] = { ...plain.tasks[0], status: "ready" };
-    const html = render(plain);
-    expect(html).toContain("The tasks start once the plan above is approved.");
-    expect(rows(html)).toBe(0);
-  });
-
-  it("draws the rows of a run that is not a mission once one of its tasks failed", () => {
-    const plain = pending("pending");
-    plain.runs[0].workspaceMode = "auto";
-    const html = render(plain);
-    expect(html).toContain("The tasks start once the plan above is approved.");
-    expect(rows(html)).toBe(3);
   });
 });
 

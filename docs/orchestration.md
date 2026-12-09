@@ -156,15 +156,9 @@ effect at its approval, fallback model included, whatever the run's defaults
 have become since; a retry that asks for another model is refused
 ([What an approval fixes](agents-mode.md#what-an-approval-fixes)).
 Replacing a task (`supersedes`) cancels the recovery scheduled for it. Pausing ready-wave dispatch does not cancel already scheduled recovery;
-stopping the run does. A plan waiting for the person (a task or a peer request
-was added to it) holds only what they have not approved, so the recovery of a
-task they approved runs on time. A recovery that comes due for a task whose own
-approval is owed (it changed hands after failing, it depends on unapproved
-work, or its run asked for no approval until now) is held, not dropped: the
-attempt keeps its `nextRetryAt` and shows `Recovery is waiting for the person's
-decision on the plan`, the coordinator is told once, and the host starts the
-retry on its first pass after the plan is approved or rejected. See
-`docs/agents-mode.md`, What a waiting plan holds.
+stopping the run does. Nothing waits on a plan: the host approves every task
+when it is created or changed, so a recovery runs on time (plan approval
+removed 2026-12-09).
 
 No meaningful progress for five minutes raises a durable stalled notification;
 tool waits get thirty minutes by default. These are advisory alerts: silence
@@ -232,7 +226,7 @@ The bundled chat-bound MCP exposes:
   teammate (see `docs/agents-mode.md`, Teams and peer help)
 - `orchestration_peer_request` — agents mode: a worker, or a lead in its own
   chat, asks a teammate to do one bounded piece of work. It records a task
-  that waits on the plan card for the person; it does not start before that.
+  the host approves at once, within the request's bounds.
   `maxMinutes` is minutes of working time; waiting for a decision does not
   count; it is not extended (same section)
 

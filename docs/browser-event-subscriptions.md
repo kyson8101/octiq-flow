@@ -36,7 +36,6 @@ Evidence captured 2026-11-07 from the running local server and its real `default
 | `git-status-changed` | global | 1 | 0.033 | 99 | 99.0 | 99 | `git_watch.rs` |
 | `handover-changed` | chat identity; global status/card | 0 | 0.000 | 0 | — | — | `handover.rs` |
 | `media-comments-changed` | global | 0 | 0.000 | 0 | — | — | `media_comments.rs` |
-| `orchestration-auto-plan` | chat identity; global status/card | 0 | 0.000 | 0 | — | — | `orchestration/auto_plan.rs` |
 | `orchestration-changed` | per-run; global invalidation | 24 | 0.800 | 40432 | 1684.7 | 5738 | `orchestration.rs` |
 | `permission-ask` | chat identity; global status/card | 0 | 0.000 | 0 | — | — | `permission.rs` |
 | `permission-expired` | chat identity; global status/card | 0 | 0.000 | 0 | — | — | `permission.rs` |
@@ -65,7 +64,7 @@ The same summary feeds every whole-app reader; wait logic stays in `lib/runWaits
 | Surface / source | Fields it reads | Summary contract |
 | --- | --- | --- |
 | `orchestrationFeed` | all array identities; attempt execution patches; reports; holds; per-run text cache | summary skeleton; no history text cache; detail belongs only to open run |
-| `runWaits`, `pendingActions` | run id/status/archivedAt/planApproval.status/revision; tasks id/runId/activeAttemptId/parentTaskId/splitBy/status/supersededBy/approvedAt/peerRequest/failure; gates id/runId/taskId/aboutTaskId/status/awaits; native decisions id/groupId/runId/taskId/attemptId/status/kind/awaits | exact host facts; open gates and pending native decisions only; use `runWaits` unchanged |
+| `runWaits`, `pendingActions` | run id/status/archivedAt; tasks id/runId/activeAttemptId/parentTaskId/splitBy/status/supersededBy/approvedAt/peerRequest/failure; gates id/runId/taskId/aboutTaskId/status/awaits; native decisions id/groupId/runId/taskId/attemptId/status/kind/awaits | exact host facts; open gates and pending native decisions only; use `runWaits` unchanged |
 | `runProgress`, `agentTaskBoard` | task status/kind/verdict/dependencies/title/worker/assignee/activeAttemptId/retry facts/stopped/holds/reopen stamps; attempt identity/status/number/times/execution/usage/context/proposedReport; current checklist steps/reportedAt | all state facts retained; no spec/result/proposal text/lastProgress; old attempt metadata retained for time/token totals |
 | `chatWorkflow.chatSnapshot`, sidebar and worker grouping | run coordinatorChatKey/status/timestamps; every task and attempt identity; attempt workerChatKey/number/archive state; task title/status/verdict/failure; reports | scope summary by coordinator, preserve all run wait inputs; detail is never needed for sidebar status |
 | Agents page (`AgentsDashboard`, `agentsDashboard`, `useAgentRows`) | runs coordinator/status/archivedAt; tasks assignee/title/destination/acceptance/holds/failure/status; latest attempt identity/status/execution/workerChatKey/updatedAt; `runWaits` | summary; roster/levels/card/live-process stores continue through existing commands |
@@ -121,9 +120,9 @@ Initial page load: fetch one summary. On `orchestration-changed`, patch its comp
 
 `counts` contains exact entity counts (`tasks`, `attempts`, `gates`, `nativeDecisions`, `messages`, `notifications`) and raw `taskStatuses` from the snapshot before omitted history is removed. These are inventory counts, **not** an alternate needs-you/done/failed calculation. The existing `runWaits`/`runProgress.runCounts` derive those UI readings from the retained facts and held cards, identically on every surface.
 
-Summary projections keep all task failure/retry/hold facts exactly as derived by the existing snapshot. `heldByPlan:false` is retained; an absent fact stays absent. Reopens keep `at`/`noticeDelivered`. Pending native decisions keep `awaits`, `continuation`, group/card identity and short reason/recovery/action. Only open gates and pending native decisions are in the skeleton. Historical gate/decision text is in detail.
+Summary projections keep all task failure/retry/hold facts exactly as derived by the existing snapshot. An absent fact stays absent. Reopens keep `at`/`noticeDelivered`. Pending native decisions keep `awaits`, `continuation`, group/card identity and short reason/recovery/action. Only open gates and pending native decisions are in the skeleton. Historical gate/decision text is in detail.
 
-Removed from **every** run, active or historical: task spec/result/cards/approval rollback/workspace detail/reopen original text, attempt summaries/modified-file lists/proposal text/internal execution maps, plan approval evidence, message/notification/peer-ask/service/bridge bodies. Placeholder `spec:""`, proposal `text:""`, gate `question:""`/`options:[]`, and empty history arrays explicitly mean omitted under `summary:true`; never submit or render them as actual saved detail. Current-attempt reports keep step states/titles and report timestamps, not objective/nextStep text. Attempts retain compact identity/status/timing/usage/context and cwd/branch metadata for global grouping and totals. Stopped-task reasons, execution error/operation, native reason/recovery/action, report step titles and run objectives are limited to 512 Unicode characters; detail keeps the original text.
+Removed from **every** run, active or historical: task spec/result/cards/approval rollback/workspace detail/reopen original text, attempt summaries/modified-file lists/proposal text/internal execution maps, message/notification/peer-ask/service/bridge bodies. Placeholder `spec:""`, proposal `text:""`, gate `question:""`/`options:[]`, and empty history arrays explicitly mean omitted under `summary:true`; never submit or render them as actual saved detail. Current-attempt reports keep step states/titles and report timestamps, not objective/nextStep text. Attempts retain compact identity/status/timing/usage/context and cwd/branch metadata for global grouping and totals. Stopped-task reasons, execution error/operation, native reason/recovery/action, report step titles and run objectives are limited to 512 Unicode characters; detail keeps the original text.
 
 All projections, counts and revisions are read-time only. No derived field is stored or accepted from agents. Existing approval/access/worker gates and authoritative failure/hold/await derivations are untouched.
 
@@ -134,9 +133,8 @@ Nested values not narrowed below retain their original snapshot facts. Missing o
 
 | Record | Retained fields |
 | --- | --- |
-| `run` | `id`, `objective`, `coordinatorChatKey`, `workspaceId`, `rootPath`, `status`, `maxConcurrent`, `workspaceMode`, `createdAt`, `updatedAt`, `archivedAt`, `closedAt`, `abandoned`, `planApproval`, `autoPlan` |
-| `plan` | `status`, `revision`, `requestedAt`, `decidedAt`, `revisedAt` |
-| `task` | `id`, `runId`, `title`, `worker`, `assignee`, `destination`, `approvedAt`, `size`, `acceptance`, `dependsOn`, `parentTaskId`, `splitBy`, `status`, `activeAttemptId`, `kind`, `verdict`, `supersededBy`, `heldByPlan`, `heldByReopen`, `retriesUsed`, `retryLimit`, `retrying`, `failure`, `reopens`, `stopped`, `peerRequest`, `createdAt`, `updatedAt` |
+| `run` | `id`, `objective`, `coordinatorChatKey`, `workspaceId`, `rootPath`, `status`, `maxConcurrent`, `workspaceMode`, `createdAt`, `updatedAt`, `archivedAt`, `closedAt`, `abandoned` |
+| `task` | `id`, `runId`, `title`, `worker`, `assignee`, `destination`, `approvedAt`, `size`, `acceptance`, `dependsOn`, `parentTaskId`, `splitBy`, `status`, `activeAttemptId`, `kind`, `verdict`, `supersededBy`, `heldByReopen`, `retriesUsed`, `retryLimit`, `retrying`, `failure`, `reopens`, `stopped`, `peerRequest`, `createdAt`, `updatedAt` |
 | `reopen` | `at`, `noticeDelivered` |
 | `peer` | `requestedBy`, `requesterChatKey`, `requesterAttemptId`, `requestedAt`, `maxMinutes` |
 | `attempt` | `id`, `runId`, `taskId`, `number`, `workerChatKey`, `agent`, `model`, `effort`, `access`, `status`, `cwd`, `branch`, `isWorktree`, `execution`, `finishedAt`, `archivedAt`, `proposedReport`, `usage`, `context`, `retry`, `createdAt`, `updatedAt` |

@@ -4778,7 +4778,7 @@ const STOPPED_RESULT: &str = "Stopped by the person.";
 
 /// Why an agent's or the host's start of a task the person stopped is
 /// refused.
-const STOPPED_BY_PERSON: &str = "The person stopped this task's worker, so only they start it again: Start on its row in the run panel, or their approval of a plan it is put back on. Nothing was started.";
+const STOPPED_BY_PERSON: &str = "The person stopped this task's worker, so only they start it again: Start on its row in the run panel. Nothing was started.";
 
 /// Why a task the person stopped is not replaced (`supersedable`). Nothing
 /// an agent reaches replaces it, and the page has no replacement of its own:

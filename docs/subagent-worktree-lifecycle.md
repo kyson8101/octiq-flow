@@ -21,32 +21,19 @@ LLM whether a change feels small. A non-Git folder requires Current checkout.
 Direct mode warns about primary checkouts and existing changes. It does not
 switch branches, reset the index, stash changes, or remove the folder. Existing
 Git status is included in the worker brief so the worker can preserve that work.
-The plan card may override this advice per task with New worktree or Current
-checkout (`orchestration_plan_approve.workspaceChoices`, keyed by task ID);
-approval fixes the mode, retries reuse it, and writers sharing a checkout take
-turns. In missions, worktree means the shared mission worktree and checkout
-means the task's root/destination. Non-Git folders offer and advise checkout only
-in every run mode; approval without a choice re-plans them as Direct and fixes
-that mode, even in an explicit New worktree run.
+The host's approval at a task's creation fixes this advice as its mode
+(`task.approved.workspaceMode`: `direct`, `worktree`, `mission` or `agent`),
+retries reuse it, and writers sharing a checkout take turns. In missions,
+worktree means the shared mission worktree and checkout means the task's
+root/destination. A non-Git folder is advised the current checkout (Direct),
+and the approval fixes that. Plan approval
+removed 2026-12-09; the host approves at creation, and the per-task workspace
+choice went with the plan card.
 The legacy `newWorktree` argument cannot change an approved mode or location,
 through any start door. `false` or omission reuses a saved workspace; with none
 saved, either flag allocates the approved plan. `true` prepares that same
 deterministic path and branch, preserving retained work. Tasks without an
 approved mode keep the legacy run policy.
-
-The browser-only approval command accepts optional
-`workspaceChoices: { [taskId]: "worktree" | "checkout" }` alongside `runId`,
-`actorChatKey`, `taskIds`, `revision` and the existing card view fields. Missing
-entries keep the run's advice. Unknown/out-of-revision, approved/started tasks,
-and worktree choices for non-Git folders refuse the whole approval. No hook
-or MCP tool can supply this field, including conversation-based consent.
-
-For runs with a plan, the snapshot derives `task.workspaceChoice: { advised, chosen?, options,
-onlyCheckoutBecause? }`; modes use `"worktree" | "checkout"`, `options` lists
-the available modes and `onlyCheckoutBecause` explains a non-Git folder.
-`chosen` appears after approval. This field is never stored or read back;
-`task.approved.workspaceMode` stores the workflow mode (`direct`, `worktree`,
-or `mission`) that every start must obey.
 
 The product uses Git directly; it does not depend on a person's installed `wt`
 script. Local development of OctiqFlow still follows the repository's `wt`
@@ -109,8 +96,9 @@ A task row's reassign control is the person's `orchestration_task_reassign`
 coordinator as actor. Candidates come from
 `orchestration_destinations` asked as that lead (its direct reports allowed at
 the task's destination, crew first), the reason records that the person asked,
-and the host keeps the handoff, re-opens plan approval and refuses any start
-until the person approves the new owner. A retry after a handoff launches the
+and the host keeps the handoff and approves the new owner at once
+(`approval::host_approve`), which clears neither a stop nor a spent retry
+budget. A retry after a handoff launches the
 new owner's worker settings, never the replaced attempt's. The page's Start
 retry (the socket's `orchestration_worker_start`) names the attempt it shows
 as `retryOf`; on a task that changed hands, the host refuses a retry naming
@@ -118,12 +106,12 @@ none, and one naming an attempt from before the handoff once the new owner has
 had any attempt of their own, whatever became of it. Until then the first
 start keeps to the approved settings. The coordinator's explicit start reaches
 the host only through its hook (`orchestration_worker_start_in_chat`, which
-the socket refuses). On a task the person approved it chooses nothing: every
+the socket refuses). On an approved task it chooses nothing: every
 start, the coordinator's, the host's and the page's, is refused unless it asks
 for the worker, assignee, destination and base branch the approval fixed
 ([What an approval fixes](agents-mode.md#what-an-approval-fixes)). On a task
-nobody approved, in a run with no plan, the settings are still the
-coordinator's choice. Runs that are not missions keep the plain run panel.
+no approval covers (none was chosen at all, which a run outside agents mode
+allows), the first start chooses and fixes it. Runs that are not missions keep the plain run panel.
 
 ## State and ownership
 

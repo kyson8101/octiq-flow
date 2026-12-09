@@ -32,7 +32,7 @@ vi.mock("./bridge", () => ({
 import { hostFacts } from "./__fixtures__/hostFacts";
 import type { OrchestrationSnapshot, TaskWorkspace } from "./orchestration";
 import {
-  PLAN_DETAIL, PLAN_LABEL, REOPEN_DETAIL, REOPEN_LABEL, startBlocker, startControl, statusLine, STOPPED_LABEL,
+  REOPEN_DETAIL, REOPEN_LABEL, startBlocker, startControl, statusLine, STOPPED_LABEL,
 } from "./taskHold";
 import { taskTabKey } from "./runPanel";
 import { OrchestrationPanel } from "../components/OrchestrationPanel";
@@ -62,7 +62,7 @@ describe("a reopened task whose notice is not confirmed", () => {
     const [task] = held.tasks;
     expect(task).toMatchObject({ status: "ready", heldByReopen: true });
     expect(held.attempts[0]).toMatchObject({ id: task.activeAttemptId, status: "completed" });
-    expect(startBlocker(task, held.runs[0], held.tasks)).toBe(REOPEN_DETAIL);
+    expect(startBlocker(task, held.tasks)).toBe(REOPEN_DETAIL);
     expect(control(held)).toMatchObject({ kind: "next", label: "Start next attempt", attempt: held.attempts[0], blocked: REOPEN_DETAIL });
   });
 
@@ -94,42 +94,21 @@ describe("a reopened task whose notice is not confirmed", () => {
   });
 });
 
-describe("a task the plan holds", () => {
+describe("a task that failed or is blocked, or never ran", () => {
   it("has no start while it never ran: there is no attempt to retry", () => {
     const snapshot = hostFacts.planAfterFailed();
-    expect(snapshot.tasks[1]).toMatchObject({ status: "ready", heldByPlan: true });
+    expect(snapshot.tasks[1]).toMatchObject({ status: "ready" });
+    expect(snapshot.attempts.filter((attempt) => attempt.taskId === snapshot.tasks[1].id)).toEqual([]);
     expect(control(snapshot, 1)).toBeNull();
-    expect(startBlocker(snapshot.tasks[1], snapshot.runs[0], snapshot.tasks)).toBe(PLAN_DETAIL);
   });
 
-  it("does not hold the approved task beside it, whose retry the host starts", () => {
+  it("offers a retry the host starts, enabled", () => {
     for (const snapshot of [hostFacts.planAfterFailed(), hostFacts.planAfterBlocked()]) {
       expect(control(snapshot)).toMatchObject({ kind: "retry", label: "Start retry", blocked: null });
       const [button] = starts(rows(panel(snapshot))[0]);
       expect(button).toContain("aria-label=\"Start retry\"");
       expect(button).not.toContain("aria-disabled");
     }
-  });
-
-  it("switches a failed task's retry off when the host says the plan holds it", () => {
-    // Changed for this test: A changed hands after it failed, so its
-    // approval was cleared and the host says the plan holds it.
-    const snapshot = hostFacts.planAfterFailed();
-    delete snapshot.tasks[0].approvedAt;
-    snapshot.tasks[0].heldByPlan = true;
-    expect(control(snapshot)).toMatchObject({ kind: "retry", blocked: PLAN_DETAIL });
-    const [button] = starts(rows(panel(snapshot))[0]);
-    expect(button).toContain('aria-disabled="true"');
-  });
-
-  it("keeps a mission's retry off while its plan is pending on a host that does not say what the plan holds", () => {
-    // Changed for this test: a mission, and no task carries `heldByPlan`.
-    const snapshot = hostFacts.planAfterFailed();
-    snapshot.runs[0].workspaceMode = "mission";
-    for (const task of snapshot.tasks) delete task.heldByPlan;
-    expect(control(snapshot)).toMatchObject({ kind: "retry", blocked: PLAN_DETAIL });
-    snapshot.runs[0].workspaceMode = "auto";
-    expect(control(snapshot)).toMatchObject({ kind: "retry", blocked: null });
   });
 });
 
@@ -153,28 +132,28 @@ describe("a task the person stopped", () => {
     expect(row).toContain(`<p class="orch-task-ledger">Task: ${STOPPED_LABEL} · ledger status: Failed</p>`);
   });
 
-  it("has that Start switched off while the plan holds it or its reopen is not told", () => {
-    // Changed for this test: the stopped task was put back on the plan.
-    const planned = hostFacts.planAfterStopped();
-    planned.tasks[0].heldByPlan = true;
-    expect(control(planned)).toMatchObject({ kind: "again", blocked: PLAN_DETAIL });
-    const [button] = starts(rows(panel(planned)).find((item) => item.includes("aria-label=\"Start it again\""))!);
-    expect(button).toContain('aria-disabled="true"');
+  /** The host's ledger after the person's stop, and where the stopped task is in it. */
+  const stoppedLedger = () => {
+    const { snapshot } = hostFacts.taskStopped();
+    return { snapshot, index: snapshot.tasks.findIndex((task) => task.stopped) };
+  };
+
+  it("has that Start switched off while its reopen is not told", () => {
     // Changed for this test: it was reopened and the notice is not saved.
-    const reopened = hostFacts.planAfterStopped();
-    reopened.tasks[0].heldByReopen = true;
-    expect(control(reopened)).toMatchObject({ kind: "again", blocked: REOPEN_DETAIL });
+    const { snapshot: reopened, index } = stoppedLedger();
+    reopened.tasks[index].heldByReopen = true;
+    expect(control(reopened, index)).toMatchObject({ kind: "again", blocked: REOPEN_DETAIL });
   });
 
   it("has no start at all in a run that takes none", () => {
     for (const status of ["stopped", "closed", "completed"] as const) {
-      const snapshot = hostFacts.planAfterStopped();
+      const { snapshot, index } = stoppedLedger();
       snapshot.runs[0].status = status;
-      expect(control(snapshot)).toBeNull();
+      expect(control(snapshot, index)).toBeNull();
     }
-    const archived = hostFacts.planAfterStopped();
+    const { snapshot: archived, index } = stoppedLedger();
     archived.runs[0].archivedAt = 1;
-    expect(control(archived)).toBeNull();
+    expect(control(archived, index)).toBeNull();
   });
 });
 
@@ -202,7 +181,6 @@ describe("the ledger's status in a task's details", () => {
     expect(statusLine({ status: "completed" }, null)).toBe("Ledger status: Completed");
     expect(statusLine({ status: "completed" }, REOPEN_LABEL)).toBe(`Task: ${REOPEN_LABEL} · ledger status: Completed`);
     expect(statusLine({ status: "failed" }, STOPPED_LABEL)).toBe(`Task: ${STOPPED_LABEL} · ledger status: Failed`);
-    expect(statusLine({ status: "ready" }, PLAN_LABEL)).toBe(`Task: ${PLAN_LABEL} · ledger status: Ready`);
   });
 });
 

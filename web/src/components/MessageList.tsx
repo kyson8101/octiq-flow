@@ -493,9 +493,10 @@ const MessageListBody = function MessageList({
   liveTurn?: LiveTurn;
   /** Whether the live row is on screen, said as that changes. */
   onLiveRowSight?: (seen: boolean) => void;
-  /** Drawn after the last turn, inside the transcript: a lead's plan card,
-   *  which lives at the end of the conversation because it is always the
-   *  CURRENT plan, read from the ledger, never a copy frozen into history.
+  /** Drawn after the last turn, inside the transcript: the cards that wait
+   *  on the person now (a run's decisions, handovers, refusals), which live at
+   *  the end of the conversation because they are always CURRENT, read from
+   *  the ledger, never a copy frozen into history.
    *  Must be memoised by the caller like every other prop here. */
   tail?: React.ReactNode;
   /** Drawn before the first turn, and scrolled away with it: history about

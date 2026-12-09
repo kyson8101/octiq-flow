@@ -71,7 +71,7 @@ export function orgChart(team: TeamAgent[]): ChartRow[] {
 }
 
 /** Where an agent is, one word. `needs_you` is anything only the person can
- *  move: a plan to approve, a question, a permission card, a decision.
+ *  move: a question, a permission card, a decision.
  *  `failed` is a task of its that went wrong and that nothing is waiting
  *  for: exactly what the run panel's row calls failed (it failed, it is
  *  blocked with no decision open, or it completed with a failed check), in
@@ -101,7 +101,7 @@ export type AgentActivity = {
   key: string;
   kind: "task" | "lead";
   state: AgentState;
-  /** The specific reason, for the row: "Executing", "Plan awaiting approval". */
+  /** The specific reason, for the row: "Executing", "Needs your answer". */
   label: string;
   /** The colour on that reason: the warning colour for a hold that has
    *  lasted, the danger colour for a failure. */

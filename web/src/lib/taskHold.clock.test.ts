@@ -12,11 +12,10 @@ import { forgetHolds, holdDue, REOPEN_LABEL, REOPEN_LASTED_LABEL, REOPEN_LASTED_
 
 const held = hostFacts.heldByReopen();
 const [task] = held.tasks;
-const run = held.runs[0];
 const REOPENED_AT = task.reopens![0].at;
 const FIVE_MINUTES = 5 * 60_000;
 
-const read = (now: number, tasks = held.tasks) => taskHold(tasks[0], run, tasks, now);
+const read = (now: number, tasks = held.tasks) => taskHold(tasks[0], tasks, now);
 
 beforeEach(() => forgetHolds());
 

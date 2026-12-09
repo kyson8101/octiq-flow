@@ -186,7 +186,7 @@ describe("SafetyBlock", () => {
         for (const route of CLAUDE_ALLOW_ROUTES) expect(html).toContain(route.replace(/'/g, "&#x27;"));
         expect(html).toContain("Run it yourself.");
         expect(html).toContain("Claude permission rule");
-        expect(html).toContain("choose Manual command approval");
+        expect(html).toContain("runs with Manual command approval");
         // The quick answers stay where they were.
         expect(html).toContain("Use safer approach");
         expect(html).toContain('aria-label="Dismiss"');
@@ -327,7 +327,7 @@ describe("SafetyBlock", () => {
       expect(html).toContain("Use safer approach");
       expect(html).toContain("Details");
       expect(html).toContain('aria-label="Dismiss"');
-      expect(html).toContain("choose Manual command approval");
+      expect(html).toContain("runs with Manual command approval");
       expect(html).not.toContain("safety check was unavailable");
       expect(html).not.toContain("is-outage");
       // The outage retry is for outages only.
@@ -336,7 +336,6 @@ describe("SafetyBlock", () => {
 
     it("points to the supported route: a new task with Manual approval, never a rerun (d59f830a)", () => {
       const html = drawClaude(claude, true);
-      expect(html).toContain("choose Manual command approval");
       expect(html).toContain("runs with Manual command approval");
       expect(html).toContain("does not run again unless you approve it there");
       // Still no button that could let the refused line through.

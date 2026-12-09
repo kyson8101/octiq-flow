@@ -671,18 +671,6 @@ export function diffLabel(diff: { added: number; removed: number; path: string; 
   return diff.kind === "create" ? `${label} · new file` : label;
 }
 
-/** What a plan card's fold belongs to: one revision of one plan. A changed
- *  plan is a new thing to approve, so its card starts folded whatever the
- *  revision before it was left at. */
-export function planFoldId(runId: string, revision: number | undefined): string {
-  return `${runId}:${revision ?? 0}`;
-}
-
-/** "3 tasks in 2 stages". */
-export function planLabel(tasks: number, stages: number): string {
-  return `${count(tasks, "task")} in ${count(stages, "stage")}`;
-}
-
 /** Names in a line, and the rest said in words: "Ada, Bo, Cy +2 more agents".
  *  Never a bare number, which reads as decoration. `noun` is what one of
  *  them is. */

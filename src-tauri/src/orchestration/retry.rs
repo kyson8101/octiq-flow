@@ -18,11 +18,12 @@
 //!   `reopen_task` and the replacement, in `RETRIES_USED`'s words.
 //! - **Only the person gives more.** Their Start on the task's row, their
 //!   answer on the page to a decision the coordinator opened about the task
-//!   (`Gate::about_task_id`), and their approval of a plan the task is put
-//!   back on each set the count to zero. So does the task finishing well:
-//!   that failure is over. No agent's call reaches any of the first three.
-//! - **Whose move it is** is derived for each read (`Task::failure`), like
-//!   `heldByPlan`: never stored, and never an agent's to say.
+//!   (`Gate::about_task_id`) each set the count to zero. So does the task
+//!   finishing well: that failure is over. No agent's call reaches either of
+//!   the first two, and the host's own approval (`approval::host_approve`)
+//!   never does.
+//! - **Whose move it is** is derived for each read (`Task::failure`):
+//!   never stored, and never an agent's to say.
 use super::*;
 
 /// Automatic retries of one task after a failure, before the person decides.

@@ -605,7 +605,7 @@ of it.
 
 A chat handed to a registered agent speaks as that agent: its name and avatar
 sign replies, the composer and its working indicator, the sidebar row, the task
-board, the plan review and the Run panel. Web and push notifications say
+board and the Run panel. Web and push notifications say
 "<name>: …". Identity is the registration id (`lib/agentPersona.ts`), so a
 rename or a model change updates every label, and a removed agent keeps the
 name the work was handed to. Ordinary chats keep the provider's name. A title
@@ -774,8 +774,8 @@ a peer-help team, through seven MCP tools (`team_tools.rs`,
   unsettled attempt of the agent's (being prepared, running, or blocked on an
   open decision), a task whose automatic retry the host has scheduled, a
   task of its whose workspace the host is preparing or cleaning up, and a
-  peer request in flight that it asked for or is asked to do, from the plan
-  card until it ends. The refusal names how many tasks and in which runs,
+  peer request in flight that it asked for or is asked to do, from its
+  creation until it ends. The refusal names how many tasks and in which runs,
   and what to do: `Nova still has 2 tasks in progress in 1 run: 2 in "Ship
   the feature" (run_…). Nothing was removed. Stop them or wait for them to
   finish, then remove Nova.` A lease left on a settled task's retained
@@ -862,8 +862,8 @@ a peer-help team, through seven MCP tools (`team_tools.rs`,
   says how many there are, in an `Unfinished tasks` row with the count as its
   summary, so the person can reassign them first. Once the agent is gone no
   start of such a task is accepted, by anyone: it waits until the lead hands
-  it to another agent (`orchestration_task_reassign`, which goes to the plan
-  card). Before this rule such a task started with the agent's provider and
+  it to another agent (`orchestration_task_reassign`, which the host
+  approves again as handed over). Before this rule such a task started with the agent's provider and
   model and none of its role, brief or memory. The count is not part of what
   the Allow is held to.
 - `agent_policy_update` only **proposes** a whole new agent policy (`""`
@@ -1007,7 +1007,7 @@ Lessons card (`vault_agent_memory_lessons`) is sent that way today.
 A **team** is a named group of agents who may ask each other questions while
 they work. It sits beside the org chart, not in it: joining or leaving a team
 never changes who reports to whom, where an agent may work, its access, or
-plan approval. Teams are managed in Settings → Agents (add, rename, remove),
+how a task is approved. Teams are managed in Settings → Agents (add, rename, remove),
 and an agent is put on one from its own form (**Team**, with None). One team
 per agent. A team is global or belongs to one project; a global agent may join
 any team, a project agent only a global team or its own project's. Removing a
@@ -1124,21 +1124,19 @@ workspace.
 ### A piece of work: `orchestration_peer_request`
 
 **A peer request is bounded delegation between teammates, approved by the
-person.** It is how a lead hands a peer one piece of work without becoming its
+host as it is made.** It is how a lead hands a peer one piece of work without becoming its
 manager. Arguments: `peer` (id or name), `title`, `request` (the work, at most
 4000 characters), `output` (the result expected back, at most 1000), optional
 `project` / `repository`, and `maxMinutes` (default 30, at most 120): N
 minutes of working time; waiting for a decision does not count; it is not
 extended. The host (`orchestration/peer_request.rs`):
 
-- **records one ordinary task and starts nothing.** The task is assigned to
-  the teammate and carries `peerRequest` (`requestedBy`, `requesterChatKey`,
-  `requesterAttemptId` for a worker, `output`, `maxMinutes`). It waits on the
-  **normal plan card**, like any task added to an approved plan: the plan goes
-  back to pending, its revision covers who asked and the bounds, and the
-  request does not start before the person approves. Tasks they had already
-  approved keep starting (see **What a waiting plan holds**). A run that never
-  asked for approval asks from then on. There is no new card type.
+- **records one ordinary task.** The task is assigned to the teammate and
+  carries `peerRequest` (`requestedBy`, `requesterChatKey`,
+  `requesterAttemptId` for a worker, `output`, `maxMinutes`). The host
+  approves it as it is made, like any other task (see **Host approval**), so
+  the teammate starts as soon as the scheduler has room. There is no card for
+  it.
 - **refuses equivalent unfinished work already in that run.** Equivalence is
   the same assignee id, case-sensitive title and full spec (outer whitespace
   trimmed), and project id/repository, including the run's default destination.
@@ -1146,9 +1144,7 @@ extended. The host (`orchestration/peer_request.rs`):
   attempt; display names and time bounds do not make the work different.
   Pending, ready, running and blocked tasks with no settled result count.
   Completed, failed, cancelled or replaced tasks do not. The refusal names
-  the existing task id, inserts nothing and leaves plan approval and its
-  revision untouched. The approval card's settle and stale-revision guards
-  still apply to genuine new work.
+  the existing task id and inserts nothing.
 - **puts the task where the requester's work is.** A worker's request joins
   the worker's own run, and that run's coordinator is told. A lead chat's
   joins the live run the chat coordinates; when it coordinates none, the host
@@ -1182,7 +1178,7 @@ extended. The host (`orchestration/peer_request.rs`):
   otherwise unchanged.
 - **is one approved job.** A finished request is not reopened
   (`orchestration_task_reopen` is refused, from a chat and from the page): a
-  follow-up is a new request, which the person approves.
+  follow-up is a new request.
 - **gives whoever asked no instruction channel.** The requester is the
   worker's teammate, not its manager, so no agent's words reach the worker
   once it runs: `orchestration_message_send` to its attempt is refused for
@@ -1240,7 +1236,7 @@ for a lead requester is the requester; the notice says it is a peer request. A
 requesting **worker** gets a `peer_report` notice of its own, delivered
 between its turns or in the answer to its next call to the host
 (`coordinatorMessages`), only while its attempt is still running; it also
-hears when the person rejects the request, when the time limit ends it, and
+hears when the time limit ends it, and
 when the host's automatic retry of a failed attempt cannot start (a fallback
 model that is not the teammate's registered one, say), with the failure and
 what stopped the retry. Either
@@ -1252,7 +1248,7 @@ task as usual.
 
 **`maxMinutes` is N minutes of working time; waiting for a decision does not
 count, while the host can see that nothing is running; it is not extended.**
-The plan row says it (`requested by <agent> · N
+The task's row says it (`requested by <agent> · N
 min working time`), and so do the teammate's brief and the coordinator's
 notice.
 
@@ -1303,7 +1299,7 @@ notice.
     call the ledger shows beside the card's own even when it is only queued
     behind it, and the call of a sub-agent that waits on a card of its own
     inner call: the ledger says a call started and has not returned, not
-    whether it is running. This errs toward the limit the person approved. It
+    whether it is running. This errs toward the limit the request set. It
     costs them nothing while they decide, because an attempt is never ended in
     front of a card; what it can cost is that an attempt which sat on their
     card past its limit is ended once they answer, with the reason, and
@@ -1341,8 +1337,7 @@ notice.
   approval stays until the person answers it, so an attempt that works on
   under one is charged all the while and ended when they do.
 - **Nothing extends it.** There is no tool, argument or message that adds
-  time. A longer job is a new request, which the person approves like the
-  first.
+  time. A longer job is a new request.
 - **A later attempt carries on; only the person starts a new limit.** The
   limit belongs to the request, not to one attempt of it. The host's own
   recovery after a provider failure, and a start the run's coordinator makes
@@ -1351,7 +1346,7 @@ notice.
   nothing is left. A restart ends every live attempt, so the attempt after it
   carries on the same way; the time the server was down before the restart
   counts as used. The page's **Start retry** on the task is the person's own
-  decision, as approving the request was: that attempt has the whole N
+  decision: that attempt has the whole N
   minutes. No hook reaches it (`StartedBy::Page`).
 
 A mission has one writer per repository at a time, so a writing worker's
@@ -1384,8 +1379,8 @@ an agents-mode run is refused. The store accepts a task from a non-coordinator
 only from the active worker of the named parent, and only when the parent is
 top-level and has an assignee. A coordinator may put `parentTaskId` on a task
 of its own, and that makes it nothing but a task with a parent named on it: it
-is routed as the lead's direct report, waits on the plan card and is approved
-on its own. The assignee's provider, model and access become the task's worker
+is routed as the lead's direct report and is approved by the host on its
+own. The assignee's provider, model and access become the task's worker
 settings. The lead may pass top-level `effort` on create, revise or reassign;
 otherwise the registered effort is the default. `worker.effort` is also accepted
 with an assignee, and must match top-level `effort` if both are given. Only
@@ -1396,252 +1391,73 @@ The host validates a chosen effort against the registered provider/model
 (Codex uses its local `models_cache.json` when the model is listed). Antigravity
 accepts a chosen effort only when it matches the effort encoded in its Gemini
 model id; other models accept no separate effort. Choose effort by task
-size and risk. The plan card shows `worker.effort`, and approval fixes it with
-the worker settings. An approved task cannot be revised; a start with different
-effort is refused. Reassignment carries a lead's explicit choice to the new
-agent if valid, otherwise it refuses and asks for a new effort. An inherited
-registration default instead becomes the new agent's default. Reassignment to a
-different agent returns an approved task to the person's plan card, including when a new effort was supplied. Rejection restores the
-previous worker effort and the provenance of that choice. The stored optional
+size and risk. The task card shows `worker.effort`, and the host's approval
+fixes it with the worker settings; a start with different effort is refused.
+Reassignment carries a lead's explicit choice to the new agent if valid,
+otherwise it refuses and asks for a new effort. An inherited registration
+default instead becomes the new agent's default. The host approves the
+reassigned task again as handed over. The stored optional
 `effortChosen` flag records explicit input, including a choice equal to the
 registration default; it is not a derived status.
 
-## Plan approval
+## Host approval
 
-This is the plan card of a run: the tasks a lead created, waiting for your
-approval.
+Plan approval removed 2026-12-09; the host approves at creation. Nothing
+waits for you to approve a task before it starts, at any access level, with
+or without extra MCP servers, and for a peer request too. When a lead creates
+a task, the host approves it in the same write (`approval::host_approve`,
+`approved.by: "host"`), and a worker may start it as soon as its dependencies
+and the scheduler allow. Every change to what a task runs as is approved
+again the same way: a revision of a task that has not started
+(`orchestration_task_revise`), a new owner (`orchestration_task_reassign`), a
+new list of MCP servers. There is no plan card, no approve or reject command
+and no automatic-approval switch.
 
-Every run a lead opens waits for you (`run.planApproval`, always required).
-The host starts a task only once you have approved it: until then it refuses
-every start of that task, manual or automatic, and the scheduler leaves it out
-(see **What a waiting plan holds** below). The lead creates all its tasks, replies with
-the plan as a short list, and ends its turn. The run's **Plan ready for
-review** view lists each task with who it goes to and **where it runs** —
-project and repository, the full path in its tooltip; a task without a
-destination shows the run's own project and checkout. **Approve plan** calls
-the browser-only `orchestration_plan_approve`, which is deliberately left out
-of the agent hook so no agent can approve its own plan. **Reject** opens a
-confirmation with an optional one-line reason and calls the likewise
-browser-only `orchestration_plan_reject`. To change the plan, reply in the
-chat. Both decision buttons are disabled only while the lead is still drafting
-and there is nothing to review yet.
+- **The host's approval clears nothing you decided.** It never clears a stop
+  you put on a task (`stopped`) and never gives back the task's automatic
+  retries (`retriesUsed`). Only your own Start or Continue on the page does.
+  So the lead cannot hand a task you stopped to another agent, change its MCP
+  servers or replace it, and a new owner for a task in failure is held to
+  its retry budget.
+- **An old ledger.** A ledger written before the removal may hold a run whose
+  plan was still pending. On load the host approves each unapproved,
+  unfinished task of such a run that has not ended, once, as the run's
+  settings have it (`host_approve_pending_plans`); a stopped task stays
+  stopped. The ledger's old automatic-approval settings are ignored.
 
-The same review is also drawn **at the end of the lead's own chat**
-(`components/ChatPlanCards`, `lib/chatPlans.ts`). It is the same component,
-reading the same ledger snapshot, so the chat and the run panel always show one
-state. A click in either shows "Approving…" in both and sends once
-(`lib/planApproving.ts`). Each card is named **Plan &lt;handle&gt;**, the first four
-hex digits of the run id, and carries its **revision**. An approved plan folds
-to one line, "Approved in chat · revision 4". A plan the lead changes after
-approval comes back as a new, waiting revision. It is never the old card with
-the new scope. A rejection also leaves the transcript tail and folds to one
-quiet **Plan rejected** line in run history, with its reason when one was given.
+To change a task that has not started, the lead uses
+`orchestration_task_revise`. It can edit a task, re-route it through the same
+routing as task create, or withdraw it. A task that has started is fixed: new
+work is a new task.
 
-Approve and Reject enter the same store-locked decision transition, so only
-the first wins. An identical retry returns that recorded decision; trying the
-opposite decision says what the person already chose and changes nothing.
-Rejecting the first, never-approved plan cancels its pending tasks and ends the
-run as `stopped`; `stoppedReason` says the person rejected that revision, and
-open gates or attempts are cancelled through the same transition as Stop.
-Rejecting an amendment cancels only tasks that were never approved. A resize
-or reassignment of an approved task keeps its prior approved state with the
-ledger: rejection restores that size or assignment and its approval, while
-other approved, running and completed work and their workspaces remain
-untouched and the run stays live. `planApproval.rejection` records `{by,
-revision, at, reason, taskIds, restoredTaskIds, surface, shownMs}` durably. The
-host queues one `plan_rejected` continuation to the coordinator naming the
-revision, reason, withdrawn new tasks and restored approved tasks; its wording
-states that it is a decision record, not an instruction to make another plan.
+A task nobody is working on can change hands: `orchestration_task_reassign`
+gives it to another of the lead's direct reports, for example a designated
+backup taking over from the primary. The new owner is routed like a new task,
+so the org chart holds. The task keeps its card, destination and any workspace
+a settled attempt left, and records the handoff on `task.handoffs`. A task
+with a running attempt is refused; stop that attempt first.
 
-### Automatic approval for one chat
-
-The person can enable **automatic plan approval** in the chat's Details panel
-or with the plan card's tick box. Both use the browser-only commands
-`orchestration_auto_plan_get { chatKey }` and
-`orchestration_auto_plan_set { chatKey, enabled, includeFull? }`, returning
-`{ chatKey, enabled, enabledAt?, includeFull, includeFullAt? }`. No agent hook
-or MCP tool exposes them.
-The setting is kept in the profile's orchestration ledger until switched off;
-it is not a one-turn choice. Workers, room seats and chats outside
-the active chat index cannot enable it. An enable whose record cannot be saved
-is refused; disable acts immediately and retries an owed save. Full access is
-excluded by default. The person can explicitly include Full for this chat;
-this widening must be saved first. `includeFull` omitted keeps its current
-value and opt-in time. `enabled: false` clears both settings, even if it echoes
-an existing Full flag. Including Full requires automatic approval to be on
-or enabled in the same request; otherwise it is refused in words. Switching
-only Full off acts
-immediately, reports `unsaved` on a failed save, and owes the write. This
-revocation of existing consent also works when the profile/index is away;
-a missing consent still requires the normal enable checks. The ledger
-stores the extra consent as optional `auto_plan_chats.full_enabled_at`; older
-settings without it do not include Full.
-
-At a clean end of the lead's own turn (including a host notification turn),
-the host captures its launch identity, Stop epoch, turn sequence and refusal
-latch under the existing writer lock, then releases every chat lock. Approval
-uses only the ledger: its first snapshot and final publication require the
-epoch and turn sequence to remain unchanged. Every real prompt start advances
-the sequence under its writer lock before writing (including queued handoffs,
-host notifications and Codex app-server turns); new launches advance it before
-executing their first prompt. Any later turn vetoes the old clean end, even
-without plan edits. That later turn's own clean end can retry.
-
-Stop, interrupt and intentional process removal advance the epoch and revoke
-launch evidence. A persistent provider refreshes its launch evidence only when
-a real new turn starts. Every Stop/interrupt of a retained persistent process
-sets a session-locked unattributed latch, even when the host reads idle. No
-number of buffered autonomous init/result pairs clears it. Claude recovery
-requires the post-Stop prompt's `isReplay` echo with its fresh native UUID and
-exact content, excluding synthetic echoes. Codex recovery requires the matching
-turn/start request's returned native turn id and completion of that same turn.
-Only the attributable clean end clears the latch and can approve in the same
-PID; it need not be the first real turn's end. A new Stop resets the latch;
-another write replaces its target until recovery. Without correlation it stays
-latched until a new process, and the person can still approve on the plan card.
-CutOff::Owed keeps its existing queue handoff and does not clear this latch.
-Natural one-shot reaping preserves evidence for buffered clean output. A turn
-the host only observes advances the sequence, but never restores evidence a
-Stop revoked or clears attribution. Its clean end can qualify only while
-launch evidence and attribution remain intact. The epoch, sequence and launches
-maps are leaves, never held while acquiring another lock; launch validation
-happens outside the ledger. The staged write checks consent, revision and
-waiting set, then brackets its unchanged-epoch CAS with sequence checks just
-before rename. No chat lock spans auto-approval ledger I/O, and auto-approval
-never acquires a chat lock under the ledger.
-
-Native Codex refusals are bound under the session lock to the prompt's
-write identity and native turn id (or the written target when elicitation omits
-the id), never `busy` or the idle clock. The matching turn remains refused even
-if an older buffered end marks it idle. A late answer for another write/turn
-cannot latch or clear the current turn. This includes command/file approvals,
-MCP confirmations, unsupported/no-runtime elicitation and unanswered cards
-cancelled at a full stop. Child-thread requests belong conservatively to the
-parent's current write/correlated turn; an unknown turn remains refused when
-correlation arrives. Attribution controls only auto-plan evidence: it never
-changes which elicitation card is shown, its answer, cancellation or diagnostic.
-Only a new real write resets this refusal ownership.
-The host auto-approves only a whole pending, nonempty revision whose every
-waiting task's effective worker access is at most Auto, or this chat explicitly
-includes Full, and no task is a peer request. Without the extra opt-in a Full
-task holds the whole revision for the person's card. Peer requests always
-need the person, even with Full included. The host re-reads the opt-in under
-the ledger at commit, so switching it off vetoes an uncommitted Full approval.
-A failed or refused turn or intentionally ended process never approves. Other task,
-permission and safety gates remain in force.
-
-Approval still uses the normal transition and approved task shape, with no
-workspace choices (the host's workspace advice applies). Its consent says
-`via: "standing"` and retains the setting's `enabledAt` and `includeFull`.
-Every decision records
-`octiq_plan_auto_approved { runId, revision, taskIds, taskTitles, at, enabledAt, includeFull }`
-in the coordinator's transcript and queues a host notification saying the
-revision was auto-approved and the host dispatches it. A durable outbox retries
-the transcript write after a crash or temporary profile outage.
-
-The `orchestration-auto-plan` bus event carries the same shape as get/set:
-`{ chatKey, enabled, enabledAt?, includeFull, includeFullAt? }`.
-The snapshot's derived `run.autoPlan` is present only while the setting is on:
-`{ enabled: true, includeFull, held?: { reason: "access" | "peerRequest", taskIds } }`.
-`held` appears only for a pending revision; peer requests take precedence when
-both reasons apply. When `includeFull` is true there is no `access` hold;
-`peerRequest` still holds. The card and Details controls explain this scope.
-Neither provider plan mode nor a provider mode transition is involved. All other plan, task, permission and safety gates still apply.
-
-### Approving by chat
-
-You can also approve by telling the lead, as in "approve this plan", or
-"approve plan 2278" when several plans wait. The lead calls the agent tool
-`orchestration_plan_approve` (hook action `plan_approve` →
-`orchestration_plan_approve_in_chat`) with only the run id and the revision it
-showed. **The lead never passes your words.** The host decides on evidence
-that only it holds:
-
-- **Whose message.** The browser's `chat_send` / `chat_start` record your words
-  by turn id before they are dressed for the agent (`ChatManager::
-  note_person_turn`). They also record the plans on your screen at that
-  moment, as `seenPlans` [{runId, revision}]. The chat session remembers
-  which turn it is answering (`ChatSession::answering`, set by every write to
-  the agent). A notification, a gate answer, an internal continuation or any
-  agent-to-agent text has no such record, so it can never approve. Coalesced
-  follow-ups join one record, so "approve" then "but change X" is read as one
-  turn.
-- **What it says.** `orchestration/consent.rs` accepts only a WHOLE message
-  that is a plain approval: *approve / approved / I approve*, at most one plan
-  referent, and politeness words (*please, thanks, ok, go ahead*). Any other
-  word, a `?`, a quote, a second line asking for a change, a negation or a
-  condition means the message is not consent. Generic assent on its own ("ok",
-  "go ahead") never approves.
-- **Which plan.** With more than one plan waiting, or more than one on screen,
-  the message must name the handle.
-- **Which revision.** Every write to the ledger recomputes a digest of what an
-  approval would cover. That covers each waiting task's title, spec, card,
-  owner, worker, destination, planned workspace and dependencies, plus the
-  run's worker defaults and mode (`refresh_plan_revisions`, run inside
-  `mutate`). Any change moves `planApproval.revision`. An approval is refused
-  unless the revision you saw, the revision the lead names and the ledger's
-  current revision are the same. The button sends its revision too.
-- **Once.** A message that approved a revision cannot approve again
-  (`planApproval.consentTurns`).
-
-The approval is recorded on `planApproval.consent` as `{via, revision, at,
-turnId, words}`. Plan approval covers only the plan. It never answers a gate,
-a permission card, a deploy or a restart.
-
-To change a waiting plan, the lead uses `orchestration_task_revise`. It can
-edit a task, re-route it through the same routing as task create, or withdraw
-it. This only works while the plan waits and the task is unapproved. Each
-revision is a new revision you see before approving.
-
-Each task in the review, and in the Run panel's task details, opens to the
-**standard plan card** (`components/TaskPlanCard`, `lib/taskPlanCard.ts`).
-It shows the project, work directory, branch and base, worktree status, owner,
-model and effort as short facts. Then comes one line of **problem**, one line
-of **goal**, and 2–5 **acceptance** criteria. The lead supplies those three
-when it creates the task (`problem`, `goal`, `acceptance` on
-`orchestration_task_create`). They are checked by `TaskCard::checked` and fixed
-once created, like the destination. A work directory and branch the host has
-not allocated yet read **Pending**. The workspace plan reads **Planned**, and
-the attempt the host prepared reads **Confirmed**. A removed worktree reads
-**Removed**. The lead's full brief stays one disclosure further in.
-
-Approval is for exactly the plan you saw:
-
-- The browser sends the ids of the tasks it showed as awaiting approval; if the
-  lead added a task in the meantime the host refuses ("The plan changed while
-  you were reviewing it").
-- Approving stamps each task `approvedAt`. An approved task's destination
-  cannot be changed — re-routing means a new task. Before approval the lead
-  may revise it (`orchestration_task_revise`), which moves the revision.
-- A task nobody is working on can change hands: `orchestration_task_reassign`
-  gives it to another of the lead's direct reports, for example a designated
-  backup taking over from the primary. The new owner is routed like a new
-  task, so the org chart holds. The task keeps its card, destination and any
-  workspace a settled attempt left, and records the handoff on
-  `task.handoffs`. A new owner is not what you approved, so the task waits for
-  you again and nobody, including the old owner, starts it meanwhile. A task
-  with a running attempt is refused; stop that attempt first.
-- The Approve button sends the revision and tasks it showed, the card it was
-  clicked on (`surface`) and how long that revision had been on it
-  (`shownMs`). A revision that replaced another less than 1.5 s before the
-  click is refused, and the card holds its button that long after a change.
-  Once approved, the plan leaves the chat; its record stays in the run panel.
-- A task the lead adds **after** approval puts the plan back in front of you;
-  it is marked **New** in the review. Running workers carry on, and so does
-  every task you had already approved.
-
-Only the top plan needs you. Managers split their tasks further without
-asking, and only a manager's own split does (see **What an approval fixes**).
+Each task in the Run panel's task details opens to the **standard task card**
+(`components/TaskPlanCard`, `lib/taskPlanCard.ts`). It shows the project,
+work directory, branch and base, worktree status, owner, model and effort as
+short facts. Then comes one line of **problem**, one line of **goal**, and
+2–5 **acceptance** criteria. The lead supplies those three when it creates
+the task (`problem`, `goal`, `acceptance` on `orchestration_task_create`).
+They are checked by `TaskCard::checked` and fixed once created, like the
+destination. A work directory and branch the host has not allocated yet read
+**Pending**. The workspace plan reads **Planned**, and the attempt the host
+prepared reads **Confirmed**. A removed worktree reads **Removed**. The
+lead's full brief stays one disclosure further in.
 
 ### What an approval fixes
 
-`approvedAt` says that you approved a task. It does not say as what, and
+`approvedAt` says that a task was approved. It does not say as what, and
 until 2026-10-11 nothing held a start to it: an approved Manual task could be
 started with Full access, and the run's defaults could change under a task
 that had none of its own. An approval now records what it fixed, on the task
 as `approved` (`orchestration/approval.rs`), from the values **in effect**
-when you approved, so a task with no worker of its own takes the run's
-defaults as they were:
+when the host approved it (at creation or at the latest change), so a task
+with no worker of its own takes the run's defaults as they were:
 
 | Fixed | What it is |
 | --- | --- |
@@ -1652,6 +1468,8 @@ defaults as they were:
 | `assignee` | The registered agent the task was handed to. |
 | `destination` | The project and the repository. |
 | `baseBranch` | The base of the workspace the host planned. |
+| `workspaceMode` | The workspace mode it was planned with. |
+| `workerServers` | The extra MCP servers its worker gets. |
 
 Every start is compared with it in `reserve_attempt_for`, the one door every
 start goes through, before an attempt is reserved or anything is written: the
@@ -1659,53 +1477,51 @@ coordinator's `orchestration_worker_start`, the host's dispatch and its
 automatic recovery, and the page's Start. A start that asks for anything else
 is refused in words that name each difference, and nothing is started:
 
-> The person approved this task as codex:terra at manual access for Dev in
-> the run's own folder. This start asks for the worker codex:sol instead of
+> This task was approved as codex:terra at manual access for Dev in the
+> run's own folder. This start asks for the worker codex:sol instead of
 > codex:terra, and full access instead of manual. Nothing was started. Start
-> it as approved; a change to what a task runs as goes back to the person on
-> the plan card (orchestration_task_reassign, or a new task).
+> it as approved; to run it as something else, change the task
+> (orchestration_task_reassign) or create a new one.
 
 One model besides the approved one passes: the fallback the approved recovery
-policy names, which you approved with it. A start that names no base branch
-asks for the planned one. The record is never written by a start, a retry, a
-recovery or `orchestration_automation_configure`; it is cleared with
-`approvedAt` when a task goes back to the plan card (a new owner, a new size),
-restored if you reject that amendment, and taken again when you approve it.
+policy names, approved with it. A start that names no base branch asks for
+the planned one. The record is never written by a start, a retry, a recovery
+or `orchestration_automation_configure`; the host takes it again, with
+`approvedAt`, at every change to what the task runs as (a revision, a new
+owner, new MCP servers). A task's size is not part of it.
 
-- **The run's defaults reach only what you have not approved.**
+- **The run's defaults reach only tasks approved after the change.**
   `orchestration_automation_configure` after an approval changes the defaults
   and nothing about an approved task: its dispatch, its recovery policy and
-  every start of it read `approved`. A task you approve later is fixed under
-  the defaults of that later approval.
+  every start of it read `approved`. A task created or changed later is fixed
+  under the defaults of that moment.
 - **The page's Start is you, and changes nothing an approval fixed.** It
   retries an attempt with that attempt's settings and is held to the same
   comparison. What it may do that no agent's start may: start a task you
-  stopped, and say the base branch of a peer request. A changed shape goes
-  back to the plan card from the page too.
+  stopped, and say the base branch of a peer request. A changed shape is a
+  change to the task or a new task, from the page too.
 - **A task approved with no worker chosen** (none of its own and no run
   defaults, which only a run outside agents mode allows) has nothing of a
   worker for the approval to fix. Its first start chooses, as it always did
   there, and fixes it for every later one.
 - **A ledger from before this record** gets one for each approved task on its
-  first write, from what the ledger holds then (`by: "ledger"`).
+  first write, from what the ledger holds then (`by: "ledger"`). One written
+  before plan approval was removed is approved at load (see **Host
+  approval**).
 
 **A parent id is not an approval.** Only a subtask its parent's own manager
 split off goes by the parent's approval: the split path checks that the caller
 is the live worker of that parent, routes the subtask to one of that
 manager's direct reports, and stamps it `splitBy` with the manager's attempt.
-Such a subtask is never on the plan card, and it runs only as the worker it
-was routed to (`approved.by: "split"`). A task the **coordinator** creates
-with `parentTaskId` is ordinary new work with a label on it: `approvedAt` is
-null, the plan goes back to you with it on the card, `heldByPlan` is true, and
-the parent's manager cannot accept it. The page reads the same stamp
-(`planReview.awaitingApproval`, `taskAccess`, `missionPage.reassignBlocker`),
-because the host refuses an approval whose task set is not exactly the one it
-would approve. A subtask split before the stamp existed has none, so it is
-treated as ordinary by both: under a pending plan it is on the card.
+Such a subtask runs only as the worker it was routed to (`approved.by:
+"split"`). A task the **coordinator** creates with `parentTaskId` is ordinary
+new work with a label on it: the host approves it on its own, and the
+parent's manager cannot accept it. A subtask split before the stamp existed
+has none, so it is treated as ordinary.
 
 **A reopened task keeps its approval, and its shape** (your decision of
 2026-10-11). `orchestration_task_reopen` gives a completed task new
-instructions and makes it ready again without a new plan card. It changes
+instructions and makes it ready again, keeping its approval. It changes
 only the words: the next start is held to `approved` like any other, so a
 reopened task runs as the same worker, for the same assignee, in the same
 place, or not at all. The words are never changed out of sight. The task
@@ -1838,8 +1654,8 @@ stops that worker's process, leaves the task failed with `Stopped by the
 person.` as its result and its workspace kept, and tells the coordinator
 once. The task then carries `stopped { at, attemptId, reason? }`, and while
 it does no agent and no host recovery starts it: your Start on its row
-(`orchestration_worker_start` with `retryOf` the stopped attempt) does, and so
-does your approval of a plan it is put back on. Before this the only stop the
+(`orchestration_worker_start` with `retryOf` the stopped attempt) does; the
+host's own approval of a changed task never clears it. Before this the only stop the
 page had was the whole run (`orchestration_run_stop`).
 
 On the page, Stop is on the reopening's own line in the coordinator's chat,
@@ -1857,18 +1673,9 @@ The confirm opens with the keyboard on `Keep it running`: Enter or Space
 again cancels, a key held down answers nothing, and Tab to `Stop worker`
 then Enter stops. `Start it again` asks nothing first, like the page's
 other Starts; a held key presses it once, and a press that repeats the one
-that opened its row does not land on it. While the plan holds the task, or
-a reopen of it is not told yet, `Start it again` is switched off with that
+that opened its row does not land on it. While a reopen of it is not told
+yet, `Start it again` is switched off with that
 reason beside it, as `Start next attempt` and `Start retry` are.
-
-**A plan back with you does not hide what went wrong.** When a task you
-approved failed, is blocked, failed its check or was stopped by you, and
-the plan then comes back for a task added since, the run panel draws the
-plan and the rows and totals together. `No worker starts until you approve`
-is said only while the host would refuse every start: a retry of an
-approved task that failed, or your Start of one you stopped, is not held by
-the plan, and the card then says `What you approved before goes on. The
-rest waits for this.`
 
 **A replaced task does not start again.** Superseding a blocked or failed
 task (`supersedes` on `orchestration_task_create`) takes back the retry the
@@ -1876,52 +1683,10 @@ host had scheduled for it and leaves it failed, and every later start or
 recovery of it is refused by name: `This task was replaced by "Do it another
 way" (task_…) and no longer starts.`
 
-### What a waiting plan holds
-
-A plan back in front of you holds only what you have not approved (decided
-2026-10-11; before that it froze the whole run, and approved tasks sat ready
-behind a card that was about other work). A task may start when you approved
-**that task as it stands** (`task.approvedAt`, stamped by the plan decision and
-cleared by every change to what it covered: a new owner, a new size) and no
-task it depends on, however far down, is still waiting for you. So a task the
-lead created, revised, re-routed or resized since your last approval waits, and
-so does whatever depends on it; a manager's own split is never on the card and
-goes by its parent's approval, and a task the coordinator put under a parent
-is not one (`approval_parent`). The rule is one function,
-`orchestration::held_by_plan`, read by every way a task comes to run: the
-single door every start goes through (`reserve_attempt_for`: a first dispatch,
-a reopened task, a coordinator's retry, the page's Start, the host's automatic
-recovery, `orchestration_worker_start`), the scheduler's and
-`orchestration_dispatch_ready`'s wave (`ready_wave`, where a held task takes no
-slot), and the recovery pass, which keeps a held task's retry instead of
-dropping it. Each task in a snapshot says whether a start of it would be
-refused for this reason, so the page and the coordinator can say "waiting for
-plan approval" apart from "ready": `heldByPlan` is `true` or `false` on every
-task of a run that has a plan approval (`run.planApproval`, pending or
-decided), finished tasks included, in the page's full read and in the
-coordinator's compact and one-task reads. It is left out only for a run with
-no plan approval at all, where there is nothing to be held by. `false` is said
-outright because a reader has to tell "not held" from "this host does not
-say": with a plan pending and nothing held (approve A, add B, withdraw B), a
-page sent nothing read A as held. It is derived on every read and never
-stored. Unchanged: a task you have not approved never starts; rejecting
-an amendment withdraws the new work and leaves the earlier approved plan in
-force; stopping a run, closing or abandoning a mission and `maxConcurrent`
-behave as before; a peer request still waits for its own approval on the card.
-A run that asked for no approval until a peer request put a plan in front of
-you has no approved task at all, so everything in it not already running waits
-with that card.
-
-`orchestration_task_reopen` puts new follow-up instructions in a completed
-task's spec and keeps its approval, as it always has: the reopened task starts
-without the new words going on the plan card, as what was approved and
-nothing else, and you are shown each reopen
-(see **What an approval fixes** above).
-
 ## What the run panel reads from the host
 
 Four facts the page needs and cannot work out. Each is derived from what the
-host already holds when it answers, like `heldByPlan`: none is stored, so none
+host already holds when it answers: none is stored, so none
 goes stale, and none is an agent's to set (a value sent in for one is not
 read). The fourth, whose move a failure is, has its own section below (**A
 failure, and whose move it is**).
@@ -1949,9 +1714,6 @@ still resolve it: today your answer to such a gate travels through the
 coordinator, which is the one that calls `orchestration_gate_resolve`. So
 `person` on that gate says whose decision it is, not that the host refuses
 everyone else. Only a peer-request gate is refused to every agent.
-
-A plan revision waiting for you is not a gate: it is `run.planApproval` with
-`status: "pending"`, and always yours.
 
 ```json
 {
@@ -2102,8 +1864,7 @@ agent's call reaches any of them:
   (`orchestration_task_reopen` on the socket; below, **What the page may
   offer for a failure that is the person's**);
 - their answer on the page to a decision the coordinator opened about the
-  task (below);
-- their approval of a plan the task was put back on.
+  task (below).
 
 The task finishing well (completed, and not with a failing verdict) also
 sets it to 0: that failure is over.
@@ -2259,8 +2020,7 @@ characters to a brief of about 7,400 and at most 824 to a notice.
 **A peer request** follows the same budget and its failure waits on the
 coordinator of the run it is in, never on the teammate that asked, who is
 told and decides nothing. The one repair is the same job again: it is not
-reopened, takes no message, and is replaced only by a new request the person
-approves. Its working time is still its own limit and carries across
+reopened, takes no message, and is replaced only by a new request. Its working time is still its own limit and carries across
 retries; once that is used the failure is the person's (`time_limit`).
 
 **Not done, and why.** The host does not itself restart a task whose worker
@@ -2413,14 +2173,13 @@ words them.
 
 - **Size.** Every task has a size: small (25 XP), medium (75 XP, the default)
   or large (150 XP). The lead gives it on `orchestration_task_create` or
-  `orchestration_task_revise`, and the person can change it on the plan card
-  (`orchestration_task_size`, browser only). It is part of the plan digest, so
-  an approval covers it. Resizing a task the person already approved puts it,
-  and the plan, back in front of them before any worker starts. Once the task
-  has any attempt, the size is locked. A
+  `orchestration_task_revise`, and the person can change it on the page
+  (`orchestration_task_size`, browser only). It is not part of what an
+  approval fixes, so a resize changes nothing else. Once the task has any
+  attempt, the size is locked. A
   task that started before sizes existed has none and earns nothing.
 - **Acceptance.** A worker reporting completed is not acceptance. The person
-  accepts a completed task on its plan card or on the agent's profile
+  accepts a completed task on its task card or on the agent's profile
   (`orchestration_task_accept`, browser only). A lead accepts through the agent
   tool `orchestration_task_accept` (hook action `task_accept` →
   `orchestration_task_accept_in_chat`). The host allows that only from the
@@ -2432,7 +2191,7 @@ words them.
 - **Who is calling.** Two callers, two credentials. The person holds the
   server token, which opens the browser's routes (`/ws`, `/file`, `/auth`):
   the socket acts as the person, so the person's own decisions (accepting a
-  result, approving a plan, sizing a task) are socket commands. An agent is
+  result, sizing a task, stopping one) are socket commands. An agent is
   one launch of one chat: each launch gets a fresh secret,
   `OCTIQ_CHAT_CAPABILITY`, and the MCP sends it as the
   `x-octiq-chat-capability` header on every hook call, to `127.0.0.1` on the
@@ -2445,7 +2204,7 @@ words them.
   chat, session and launch the capability belongs to. The capability dies
   with its process and is replaced on relaunch, and it opens none of the
   person's routes. The socket in turn refuses the lead-only commands
-  (`orchestration_task_accept_in_chat`, `orchestration_plan_approve_in_chat`),
+  (`orchestration_task_accept_in_chat`),
   so a lead's acceptance on record always came from that lead's chat.
   Nor does a request from this machine on its own: `GET /token` hands the
   token only to a Cloudflare Access sign-in (it used to answer any request

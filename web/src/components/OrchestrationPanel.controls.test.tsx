@@ -76,14 +76,11 @@ describe("a Start", () => {
     }));
   });
 
-  it("the host would refuse sends nothing when pressed, whether held by its reopen, the plan or a replacement", () => {
+  it("the host would refuse sends nothing when pressed, whether held by its reopen or a replacement", () => {
     const held = hostFacts.heldByReopen();
-    const plan = hostFacts.planAfterFailed();
-    delete plan.tasks[0].approvedAt;
-    plan.tasks[0].heldByPlan = true;
     const replaced = hostFacts.planAfterFailed();
     replaced.tasks[0].supersededBy = replaced.tasks[1].id;
-    for (const snapshot of [held, plan, replaced]) {
+    for (const snapshot of [held, replaced]) {
       const { start } = control(snapshot);
       expect(start.blocked).not.toBeNull();
       const onStart = vi.fn();

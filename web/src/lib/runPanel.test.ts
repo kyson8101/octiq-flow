@@ -74,16 +74,12 @@ describe("an opened task row's tabs", () => {
 });
 
 describe("run attention", () => {
-  it("counts a task blocked by a decision once, and a plan waiting as a decision", () => {
-    const a = run("a", "chat:main", { planApproval: { status: "pending", requestedAt: 1 } });
+  it("counts a task blocked by a decision once", () => {
+    const a = run("a", "chat:main");
     const tasks = [task("gated", "blocked"), task("stuck", "failed"), task("fine", "running")];
     const attention = runAttention(a, tasks, [], [gate("g", "gated")]);
-    expect(attention).toEqual({ decisions: 2, planOnly: false, failures: 0, blocked: 1, failed: 1, total: 3 });
-    expect(attentionLabel(attention)).toBe("2 to decide");
-    // The plan alone is an approval, said as one.
-    const alone = runAttention(a, tasks.slice(1), [], []);
-    expect(alone).toMatchObject({ decisions: 1, planOnly: true });
-    expect(attentionLabel(alone)).toBe("Approval needed");
+    expect(attention).toEqual({ decisions: 1, failures: 0, blocked: 1, failed: 1, total: 2 });
+    expect(attentionLabel(attention)).toBe("1 to decide");
   });
 
   it("counts as a decision only a gate that is the person's", () => {
@@ -92,7 +88,7 @@ describe("run attention", () => {
     for (const awaits of ["coordinator", "nobody", null] as const) {
       // Not a decision of the person's, and not a stuck task either: it is
       // waiting on a gate that is open.
-      expect(runAttention(a, tasks, [], [gate("g", "gated", awaits)]), String(awaits)).toEqual({ decisions: 0, planOnly: false, failures: 0, blocked: 0, failed: 0, total: 0 });
+      expect(runAttention(a, tasks, [], [gate("g", "gated", awaits)]), String(awaits)).toEqual({ decisions: 0, failures: 0, blocked: 0, failed: 0, total: 0 });
     }
     expect(runAttention(a, tasks, [], [gate("g", "gated", "person"), gate("h", undefined, "coordinator")]).decisions).toBe(1);
   });
@@ -100,7 +96,7 @@ describe("run attention", () => {
   it("owes nothing for a blocked task the coordinator replaced (feedback 6b0870f9)", () => {
     const a = run("a", "chat:main");
     const tasks = [task("old-review", "blocked", { supersededBy: "new-review" }), task("new-review", "pending")];
-    expect(runAttention(a, tasks, [], [])).toEqual({ decisions: 0, planOnly: false, failures: 0, blocked: 0, failed: 0, total: 0 });
+    expect(runAttention(a, tasks, [], [])).toEqual({ decisions: 0, failures: 0, blocked: 0, failed: 0, total: 0 });
     expect(attentionLabel(runAttention(a, tasks, [], []))).toBeNull();
     expect(runAttention(a, [task("old-review", "blocked")], [], []).blocked).toBe(1);
   });
@@ -126,27 +122,25 @@ describe("run attention", () => {
     expect(both).toMatchObject({ blocked: 2, failed: 1 });
     expect(attentionLabel(both)).toBe("1 failed");
     expect(attentionSpoken(both)).toBe("1 task failed, 1 task needs attention");
-    // A plan on a stopped run is no longer waiting on anyone.
-    const stopped = run("a", "chat:main", { status: "stopped", planApproval: { status: "pending", requestedAt: 1 } });
-    expect(runAttention(stopped, [], [], []).total).toBe(0);
-    // Nor is a failure in it: nothing can retry a stopped run.
+    // A failure in a stopped run waits on nobody: nothing can retry it.
+    const stopped = run("a", "chat:main", { status: "stopped" });
     expect(runAttention(stopped, [task("t", "failed")], [], []).total).toBe(0);
   });
 });
 
 describe("the top bar's Tasks button", () => {
   it("counts the column's tasks and the decisions waiting in it, across the chat's runs", () => {
-    const a = run("a", "chat:main", { planApproval: { status: "pending", requestedAt: 1 } });
+    const a = run("a", "chat:main");
     const b = run("b", "chat:main");
     const tasks = [task("one", "running"), task("two", "blocked"), task("three", "pending", { runId: "b" })];
     const gates = [gate("g", "two"), { ...gate("h"), runId: "b" }];
     expect(taskColumnCounts({ ...EMPTY_ORCHESTRATION, runs: [a, b], tasks, gates }))
-      .toEqual({ tasks: 3, decisions: 3 });
+      .toEqual({ tasks: 3, decisions: 2 });
   });
 
-  it("leaves archived runs out, and owes nothing for a settled gate or plan", () => {
-    const live = run("a", "chat:main", { planApproval: { status: "approved", requestedAt: 1 } });
-    const archived = run("b", "chat:main", { status: "completed", archivedAt: 2, planApproval: { status: "pending", requestedAt: 1 } });
+  it("leaves archived runs out, and owes nothing for a settled gate", () => {
+    const live = run("a", "chat:main");
+    const archived = run("b", "chat:main", { status: "completed", archivedAt: 2 });
     const tasks = [task("one", "completed"), task("old", "completed", { runId: "b" })];
     const gates = [{ ...gate("g"), status: "resolved" as const }, { ...gate("h"), runId: "b" }];
     expect(taskColumnCounts({ ...EMPTY_ORCHESTRATION, runs: [live, archived], tasks, gates }))
