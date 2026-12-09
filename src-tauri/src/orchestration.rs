@@ -161,15 +161,15 @@ pub struct Run {
     pub worker_defaults: Option<automation::WorkerDefaults>,
     /// Read from a ledger written before plan approval was removed
     /// (2026-12-09) and never written again: whether that run's plan was
-    /// still `pending`. `host_approve_pending_plans` approves its unapproved
-    /// tasks once, at load, and clears this.
+    /// still `pending`, or when it was approved. `host_approve_legacy_plans`
+    /// fixes its unapproved tasks once, at load, and clears this.
     #[serde(
         default,
         rename = "planApproval",
-        deserialize_with = "legacy_plan_pending",
+        deserialize_with = "legacy_plan",
         skip_serializing
     )]
-    legacy_plan_pending: bool,
+    legacy_plan: LegacyPlan,
     pub created_at: i64,
     pub updated_at: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -190,19 +190,40 @@ pub struct Run {
     pub mission_delivery: Vec<mission::MissionDelivery>,
 }
 
-/// Reads the `planApproval` an old ledger holds as one fact: it was still
-/// `pending`. Anything else, or nothing, is `false`; the rest of the record
-/// is dropped here, never kept.
-fn legacy_plan_pending<'de, D>(deserializer: D) -> Result<bool, D::Error>
+/// What an old ledger's `planApproval` is kept as: the two facts the
+/// migration needs. The rest of the record is dropped when it is read.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct LegacyPlan {
+    /// The plan was still waiting for the person.
+    pending: bool,
+    /// The person had approved it, and when (`decidedAt`, else the time of
+    /// the consent it kept).
+    approved_at: Option<i64>,
+}
+
+fn legacy_plan<'de, D>(deserializer: D) -> Result<LegacyPlan, D::Error>
 where
     D: serde::Deserializer<'de>,
 {
     let value = Option::<serde_json::Value>::deserialize(deserializer)?;
-    Ok(value
-        .as_ref()
-        .and_then(|plan| plan.get("status"))
-        .and_then(serde_json::Value::as_str)
-        == Some("pending"))
+    let Some(plan) = value.as_ref() else {
+        return Ok(LegacyPlan::default());
+    };
+    let status = plan.get("status").and_then(serde_json::Value::as_str);
+    Ok(LegacyPlan {
+        pending: status == Some("pending"),
+        approved_at: (status == Some("approved"))
+            .then(|| {
+                plan.get("decidedAt")
+                    .and_then(serde_json::Value::as_i64)
+                    .or_else(|| {
+                        plan.get("consent")
+                            .and_then(|consent| consent.get("at"))
+                            .and_then(serde_json::Value::as_i64)
+                    })
+            })
+            .flatten(),
+    })
 }
 
 /// A lead's change to a task that has not started. `None` keeps a field;
@@ -1189,7 +1210,7 @@ impl OrchestrationStore {
                     data.version = STORE_VERSION;
                     // A plan still pending when this ledger was written is
                     // approved by the host, once (see the function).
-                    recovered |= host_approve_pending_plans(&mut data);
+                    recovered |= host_approve_legacy_plans(&mut data);
                     recovered |= recover_interrupted_workers(&mut data);
                     recovered |= workspaces::recover_workspaces(&mut data);
                     recovered |= lifecycle::recover(&mut data);
@@ -1769,7 +1790,7 @@ impl OrchestrationStore {
             max_concurrent,
             workspace_mode,
             worker_defaults: None,
-            legacy_plan_pending: false,
+            legacy_plan: LegacyPlan::default(),
             created_at: now,
             updated_at: now,
             stopped_reason: None,
@@ -2069,6 +2090,7 @@ impl OrchestrationStore {
     /// Whether `old` may be replaced: a task of this coordinator's run that
     /// was blocked or failed, has no worker on it, and was not replaced yet.
     /// Asked before the replacement is created, so a refusal creates nothing.
+    #[cfg(test)]
     pub fn check_supersede(
         &self,
         actor_chat_key: &str,
@@ -2079,7 +2101,10 @@ impl OrchestrationStore {
         supersedable(&inner.data, actor_chat_key, run_id, old)
     }
 
-    /// Record that `new` replaces `old` (see `check_supersede`).
+    /// Record that `new` replaces `old` (see `check_supersede`). A task made
+    /// by `create_task_replacing` is linked in its own write; this is for a
+    /// replacement that already exists.
+    #[cfg(test)]
     pub fn supersede(&self, actor_chat_key: &str, old: &str, new: &str) -> Result<Task, String> {
         let task = self.mutate(|data| {
             let replacement = data
@@ -2088,34 +2113,7 @@ impl OrchestrationStore {
                 .ok_or("The replacing task does not exist.")?;
             let run_id = replacement.run_id.clone();
             supersedable(data, actor_chat_key, &run_id, old)?;
-            let now = now_ms();
-            retry::replaced(data, old, new);
-            let task = data.tasks.get_mut(old).expect("checked above");
-            task.superseded_by = Some(new.to_string());
-            task.updated_at = now;
-            let task = task.clone();
-            // A retry the host had scheduled for it is the old work starting
-            // again beside its replacement. It is taken back here, and no
-            // later start of the task is accepted (`reserve_attempt_for`).
-            let mut cancelled = false;
-            for attempt in data.attempts.values_mut().filter(|a| a.task_id == task.id) {
-                if attempt.execution.next_retry_at.take().is_some() {
-                    attempt.execution.retry_model = None;
-                    attempt.execution.current_operation =
-                        Some(format!("Retry cancelled: replaced by task {new}"));
-                    attempt.updated_at = now;
-                    cancelled = true;
-                }
-            }
-            // It was blocked only while that retry was owed (`execution::fail`).
-            if cancelled {
-                let task = data.tasks.get_mut(old).expect("checked above");
-                task.status = TaskStatus::Failed;
-                let task = task.clone();
-                recompute_run(data, &run_id);
-                return Ok(task);
-            }
-            Ok(task)
+            Ok(link_supersession(data, old, new, now_ms()))
         })?;
         announce(&task.run_id, "task_superseded");
         Ok(task)
@@ -2158,6 +2156,7 @@ impl OrchestrationStore {
     }
 
     #[allow(clippy::too_many_arguments)]
+    #[cfg(test)]
     pub(crate) fn create_task_with_effort(
         &self,
         actor_chat_key: &str,
@@ -2174,6 +2173,50 @@ impl OrchestrationStore {
         kind: TaskKind,
         effort_chosen: bool,
         worker_servers: Vec<String>,
+    ) -> Result<Task, String> {
+        self.create_task_replacing(
+            actor_chat_key,
+            run_id,
+            title,
+            spec,
+            depends_on,
+            parent_task_id,
+            worker,
+            assignee,
+            destination,
+            card,
+            size,
+            kind,
+            effort_chosen,
+            worker_servers,
+            None,
+        )
+    }
+
+    /// `create_task_with_effort`, and when `supersedes` names a blocked or
+    /// failed task, the replacement of it in the SAME write: the check that
+    /// it may be replaced, the link, and the retry budget it carries on. A
+    /// replacement that loses a race, or is refused, is never published, so
+    /// nothing can start it (the review of e671818a, H2). Lock order is
+    /// unchanged: this takes the ledger only.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn create_task_replacing(
+        &self,
+        actor_chat_key: &str,
+        run_id: String,
+        title: String,
+        spec: String,
+        depends_on: Vec<String>,
+        parent_task_id: Option<String>,
+        worker: Option<automation::WorkerSettings>,
+        assignee: Option<TaskAssignee>,
+        destination: Option<TaskDestination>,
+        card: Option<TaskCard>,
+        size: Option<TaskSize>,
+        kind: TaskKind,
+        effort_chosen: bool,
+        worker_servers: Vec<String>,
+        supersedes: Option<String>,
     ) -> Result<Task, String> {
         let title = required_text("task title", title, 240)?;
         let spec = required_text("task spec", spec, 40_000)?;
@@ -2242,6 +2285,9 @@ impl OrchestrationStore {
             }
             if worker.is_none() && run.worker_defaults.as_ref().is_some_and(|d| d.agent.is_none()) {
                 return Err("Choose a suitable worker for this task: provide worker.agent, worker.model, worker.access, and optional worker.effort.".into());
+            }
+            if let Some(old) = &supersedes {
+                supersedable(data, actor_chat_key, &run_id, old)?;
             }
             let deps: BTreeSet<_> = depends_on.iter().collect();
             if deps.len() != depends_on.len() {
@@ -2362,13 +2408,23 @@ impl OrchestrationStore {
                 }
             }
             data.tasks.insert(task.id.clone(), task);
+            if let Some(old) = &supersedes {
+                link_supersession(data, old, &created.id, now);
+            }
             if let Some(run) = data.runs.get_mut(&run_id) {
                 run.status = RunStatus::Running;
                 run.updated_at = now;
             }
-            Ok(created)
+            // `link_supersession` moved the budget to the replacement in the
+            // ledger; the caller is told what is stored.
+            Ok(data.tasks.get(&created.id).cloned().unwrap_or(created))
         })
-        .inspect(|_| announce(&run_id_for_event, "task_created"))
+        .inspect(|_| {
+            announce(&run_id_for_event, "task_created");
+            if supersedes.is_some() {
+                announce(&run_id_for_event, "task_superseded");
+            }
+        })
     }
 
     /// Hand a task nobody is working on to another of the lead's direct
@@ -2965,7 +3021,7 @@ impl OrchestrationStore {
         }
         .normalized()?;
 
-        let task = data
+        let mut task = data
             .tasks
             .get(&launch.task_id)
             .cloned()
@@ -3085,13 +3141,49 @@ impl OrchestrationStore {
         // that attempt's settings and is the person changing nothing.
         // Refused here, before anything is reserved or written.
         if let Some(approved) = &task.approved {
-            approval::keeps_to(
-                approved,
-                &task,
-                &worker,
-                &launch.base_branch,
-                workspaces::launch_mode(&run, &task, launch),
-            )?;
+            let mode = workspaces::launch_mode(&run, &task, launch);
+            if let Err(refused) =
+                approval::keeps_to(approved, &task, &worker, &launch.base_branch, mode)
+            {
+                // Only the person's own retry from the page, naming the
+                // attempt it retries, may run a task as something else than
+                // the host fixed it as (the review of e671818a, M1): the
+                // stale-retry and handoff fences above have already held.
+                // Their settings are approved here, in the write that
+                // reserves the attempt. A coordinator's or the host's
+                // start, and a page start that retries nothing, never
+                // drift, and a peer runs as its registered identity.
+                // Neither a stop nor the retry count is touched:
+                // `host_approve` writes neither.
+                if !matches!(by, StartedBy::Page { retry_of: Some(_) })
+                    || task.peer_request.is_some()
+                {
+                    return Err(refused);
+                }
+                let now = now_ms();
+                let mut asked = worker.clone();
+                asked.recovery = task.worker.as_ref().and_then(|w| w.recovery.clone());
+                if asked.recovery.is_some()
+                    && task.worker.as_ref().is_some_and(|w| w.agent != asked.agent)
+                {
+                    if let Some(policy) = &mut asked.recovery {
+                        policy.fallback_model = None;
+                    }
+                }
+                let stored = data
+                    .tasks
+                    .get_mut(&task.id)
+                    .expect("the task was read above");
+                stored.worker = Some(asked);
+                approval::host_approve(stored, run.worker_defaults.as_ref(), now);
+                if let Some(fixed) = stored.approved.as_mut() {
+                    fixed.workspace_mode = Some(mode);
+                    if !launch.base_branch.is_empty() {
+                        fixed.base_branch = Some(launch.base_branch.clone());
+                    }
+                }
+                task = stored.clone();
+            }
         }
         match task.approved.as_ref().and_then(|a| a.worker.as_ref()) {
             // The approved recovery policy, or none: never one the run's
@@ -4933,6 +5025,41 @@ fn root_allowed(workspace: &Workspace, chat_cwd: Option<&str>, root: &str) -> bo
             .any(|repo| root.starts_with(repo))
 }
 
+/// `new` replaces `old`: the retry budget goes on to `new`, `old` points at
+/// it, and a retry the host had scheduled for `old` is taken back. Cannot
+/// fail: what could refuse it is `supersedable`, asked before, under the
+/// same lock.
+fn link_supersession(data: &mut Stored, old: &str, new: &str, now: i64) -> Task {
+    let run_id = data.tasks.get(old).expect("checked above").run_id.clone();
+    retry::replaced(data, old, new);
+    let task = data.tasks.get_mut(old).expect("checked above");
+    task.superseded_by = Some(new.to_string());
+    task.updated_at = now;
+    let task = task.clone();
+    // A retry the host had scheduled for it is the old work starting
+    // again beside its replacement. It is taken back here, and no
+    // later start of the task is accepted (`reserve_attempt_for`).
+    let mut cancelled = false;
+    for attempt in data.attempts.values_mut().filter(|a| a.task_id == task.id) {
+        if attempt.execution.next_retry_at.take().is_some() {
+            attempt.execution.retry_model = None;
+            attempt.execution.current_operation =
+                Some(format!("Retry cancelled: replaced by task {new}"));
+            attempt.updated_at = now;
+            cancelled = true;
+        }
+    }
+    // It was blocked only while that retry was owed (`execution::fail`).
+    if cancelled {
+        let task = data.tasks.get_mut(old).expect("checked above");
+        task.status = TaskStatus::Failed;
+        let task = task.clone();
+        recompute_run(data, &run_id);
+        return task;
+    }
+    task
+}
+
 fn supersedable(
     data: &Stored,
     actor_chat_key: &str,
@@ -5014,23 +5141,32 @@ fn run_has_ended(run: &Run) -> bool {
 }
 
 /// Ledgers written before 2026-12-09 held a run's workers until the person
-/// approved a plan. The host approves every task as it is made now, so a plan
-/// still pending in a ledger on disk is approved here, once, at load: every
-/// task of an unfinished run that no approval covers is fixed as the run's
-/// settings have it, so it starts where the person never got to it.
+/// approved a plan. The host approves every task as it is made now, so what
+/// such a ledger says of a plan is turned into the same approval, once, at
+/// load:
 ///
-/// This is the same approval a new task gets (`approval::host_approve`) and
-/// it clears nothing: a task the person stopped stays stopped and keeps its
-/// retry count. A finished run is left as it was. The flag is read only to
-/// say "pending" (`legacy_plan_pending`) and is not written back, so the
-/// migration runs once.
-fn host_approve_pending_plans(data: &mut Stored) -> bool {
+/// - A plan still PENDING: every task of an unfinished run that no approval
+///   covers is fixed as the run's settings have it, so it starts where the
+///   person never got to it.
+/// - A plan the person had APPROVED: its tasks (not a manager's subtasks, not
+///   a cancelled one) take the time of that decision as `approved_at`, and
+///   `approval::backfill` then gives them the shape in effect, taken from the
+///   worker they have (the review of e671818a, M2). Without this a task of
+///   an old approved plan would have no fixed shape, and a coordinator's
+///   start could widen it. A finished task is covered too; it needs no start.
+///
+/// Both are the approval a new task gets (`approval::host_approve`, or the
+/// same record taken from the ledger) and clear nothing: a task the person
+/// stopped stays stopped and keeps its retry count. A finished run is left
+/// as it was. The record is read into `LegacyPlan` and is not written back,
+/// so the migration runs once.
+fn host_approve_legacy_plans(data: &mut Stored) -> bool {
     let now = now_ms();
     let mut changed = false;
     let pending: Vec<String> = data
         .runs
         .values()
-        .filter(|run| run.legacy_plan_pending && !run_has_ended(run) && run.archived_at.is_none())
+        .filter(|run| run.legacy_plan.pending && !run_has_ended(run) && run.archived_at.is_none())
         .map(|run| run.id.clone())
         .collect();
     for run_id in pending {
@@ -5052,9 +5188,28 @@ fn host_approve_pending_plans(data: &mut Stored) -> bool {
             }
         }
     }
+    let decided: BTreeMap<String, i64> = data
+        .runs
+        .values()
+        .filter_map(|run| Some((run.id.clone(), run.legacy_plan.approved_at?)))
+        .collect();
+    for task in data.tasks.values_mut() {
+        if let Some(&at) = decided.get(&task.run_id) {
+            if task.parent_task_id.is_none()
+                && task.approved_at.is_none()
+                && task.approved.is_none()
+                && task.status != TaskStatus::Cancelled
+            {
+                task.approved_at = Some(at);
+                changed = true;
+            }
+        }
+    }
+    // The shape each of them fixed, from the worker in effect now.
+    changed |= approval::backfill(data);
     for run in data.runs.values_mut() {
-        if run.legacy_plan_pending {
-            run.legacy_plan_pending = false;
+        if run.legacy_plan != LegacyPlan::default() {
+            run.legacy_plan = LegacyPlan::default();
             changed = true;
         }
     }

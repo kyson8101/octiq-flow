@@ -1934,9 +1934,10 @@ fn a_page_retry_on_a_task_never_handed_on_is_as_before() {
         .unwrap();
     finish_attempt(&store, one.clone(), WorkerOutcome::Blocked);
     // The host approved the task as made, with no worker chosen: the first
-    // start chose one, and a retry keeps to it (plan approval was removed,
-    // so a retry as something else is a change of the task).
-    let other = page(
+    // start chose one. The person's own retry may run it as something else:
+    // the host approves that in the same write (the review of e671818a,
+    // M1), and the next retry keeps to it.
+    let (_, _, two, _) = page(
         &WorkerLaunch {
             agent: ChatAgent::Claude,
             model: Some("opus".into()),
@@ -1945,9 +1946,16 @@ fn a_page_retry_on_a_task_never_handed_on_is_as_before() {
         },
         Some(&one.id),
     )
-    .unwrap_err();
-    assert!(other.contains("instead of"), "{other}");
-    let (_, _, two, _) = page(&launch_for(&first.id), Some(&one.id)).unwrap();
+    .unwrap();
+    let approved = task_now(&store, &first.id)
+        .approved
+        .unwrap()
+        .worker
+        .unwrap();
+    assert_eq!(
+        (approved.agent, approved.access),
+        (ChatAgent::Claude, Access::Full)
+    );
     let two = store
         .activate_attempt(&two.id, "/tmp".into(), "two".into(), true)
         .unwrap();

@@ -830,7 +830,7 @@ impl OrchestrationStore {
                     effort: None,
                     recovery: None,
                 }),
-                legacy_plan_pending: false,
+                legacy_plan: LegacyPlan::default(),
                 created_at: now,
                 updated_at: now,
                 stopped_reason: None,

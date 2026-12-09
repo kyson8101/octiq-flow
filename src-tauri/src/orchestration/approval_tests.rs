@@ -1425,6 +1425,12 @@ fn a_host_re_approval_on_reassign_keeps_the_stop_and_the_retry_count() {
     );
     assert_eq!(moved.retries_used, 1);
     assert!(moved.stopped.is_none());
+    // The handoff forgave nothing: the next start is the second retry.
+    let (_, _, next, _) = store
+        .reserve_attempt("chat:master", &host_launch(&store, &failed.id))
+        .unwrap();
+    assert_eq!(next.retry.and_then(|r| r.number), Some(2));
+    assert_eq!(task_now(&store, &failed.id).retries_used, 2);
 
     // Failed with its retries spent: the coordinator is refused; the
     // person's handoff is re-approved and still carries the spent count.
@@ -1467,6 +1473,14 @@ fn a_host_re_approval_on_reassign_keeps_the_stop_and_the_retry_count() {
         Some("agent_bo".to_string())
     );
     assert_eq!(by_person.retries_used, retry::RETRY_LIMIT);
+    // The person's handoff did not give the budget back: an agent's start
+    // of it is still refused until the person starts it themselves.
+    assert_eq!(
+        store
+            .reserve_attempt("chat:master", &host_launch(&store, &spent.id))
+            .unwrap_err(),
+        retry::RETRIES_USED
+    );
 }
 
 /// A ledger saved while a plan waited for the person loads with that plan's
@@ -1530,4 +1544,351 @@ fn an_old_ledger_with_a_pending_plan_is_host_approved_once_at_load() {
         serde_json::to_value(second.snapshot(None).unwrap()).unwrap(),
         once
     );
+}
+
+/// A ledger from the days a plan was decided: the tasks the person approved
+/// then have no approval of their own. Loading it gives each the shape of
+/// the worker in effect, so a Manual task still refuses a Full start; a
+/// stopped task stays stopped and a spent retry count stays spent; and a
+/// second load changes nothing. Lost, an upgrade would read every old task
+/// as unapproved, or approve it wider than the person did (review of
+/// e671818a; the deleted `loading_a_legacy_decided_plan_persists_approval_
+/// markers_and_approves_only_new_work` guarded the same load).
+#[test]
+fn loading_a_legacy_decided_plan_keeps_each_tasks_approval_stop_and_count() {
+    let disk = crate::test_dir::TestDir::new("legacy-decided-plan-ledger");
+    let path = disk.join("orchestrations.json");
+    let store = OrchestrationStore::load(path.clone());
+    let live = run(&store);
+    let manual = store
+        .create_task_for(
+            "chat:master",
+            live.id.clone(),
+            "Legacy task".into(),
+            "Inspect only".into(),
+            Vec::new(),
+            None,
+            Some(settings(Access::Manual)),
+            Some(dev()),
+            None,
+        )
+        .unwrap();
+    let stopped = task(&store, &live, Vec::new());
+    start_task(&store, &stopped.id);
+    store.stop_task(&stopped.id, None).unwrap();
+    let spent = task(&store, &live, Vec::new());
+    let attempt = start_task(&store, &spent.id);
+    finish_attempt(&store, attempt, WorkerOutcome::Failed);
+    store
+        .mutate(|data| {
+            data.tasks.get_mut(&spent.id).unwrap().retries_used = retry::RETRY_LIMIT;
+            Ok(())
+        })
+        .unwrap();
+
+    let ids = [&manual.id, &stopped.id, &spent.id];
+    let mut saved: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    saved["runs"][&live.id]["planApproval"] = json!({
+        "status": "approved", "requestedAt": 1, "decidedAt": 5000,
+        "revision": 0, "revisedAt": 1, "scope": "legacy",
+    });
+    for id in ids {
+        let task = saved["tasks"][id].as_object_mut().unwrap();
+        task.remove("approved");
+        task.remove("approvedAt");
+    }
+    fs::write(&path, serde_json::to_vec(&saved).unwrap()).unwrap();
+    drop(store);
+
+    let first = OrchestrationStore::load(path.clone());
+    for id in ids {
+        let task = task_now(&first, id);
+        assert_eq!(task.approved_at, Some(5000), "{id} keeps the decided time");
+        let approved = task.approved.expect("its shape is taken from the worker");
+        assert_eq!(approved.by, approval::FixedBy::Ledger);
+    }
+    assert!(task_now(&first, &stopped.id).stopped.is_some());
+    assert_eq!(
+        task_now(&first, &spent.id).retries_used,
+        retry::RETRY_LIMIT,
+        "a load does not give the budget back"
+    );
+    assert_eq!(
+        task_now(&first, &manual.id)
+            .approved
+            .unwrap()
+            .worker
+            .map(|w| w.access),
+        Some(Access::Manual)
+    );
+    let refused = first
+        .reserve_attempt(
+            "chat:master",
+            &WorkerLaunch {
+                access: Access::Full,
+                ..host_launch(&first, &manual.id)
+            },
+        )
+        .unwrap_err();
+    assert!(refused.contains("instead of"), "{refused}");
+    let on_disk: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert!(on_disk["runs"][&live.id].get("planApproval").is_none());
+    let once = serde_json::to_value(first.snapshot(None).unwrap()).unwrap();
+    drop(first);
+
+    let second = OrchestrationStore::load(path);
+    assert_eq!(
+        serde_json::to_value(second.snapshot(None).unwrap()).unwrap(),
+        once,
+        "a second load changes nothing"
+    );
+}
+
+/// A failure stays owed until a start pays for it. A reassign or an amend
+/// moves a failed task back to ready, and the review of e671818a found the
+/// failure forgotten then: every start after one went uncharged, so a task
+/// could run for ever. Each start after a change takes the next retry, and
+/// the one past the limit is refused. `change` is the door under test.
+fn changes_never_forgive_a_failure(change: impl Fn(&OrchestrationStore, &str, u32)) {
+    let store = OrchestrationStore::default();
+    let run = run(&store);
+    // Other work keeps the run going, so the failed task is not the run.
+    task(&store, &run, Vec::new());
+    let target = task(&store, &run, Vec::new());
+    let first = start_as_planned(&store, &target.id);
+    assert_eq!(first.retry, None, "a first start retries nothing");
+    finish_attempt(&store, first, WorkerOutcome::Failed);
+
+    for n in 1..=retry::RETRY_LIMIT {
+        change(&store, &target.id, n);
+        let (_, _, next, _) = store
+            .reserve_attempt("chat:master", &host_launch(&store, &target.id))
+            .unwrap();
+        let paid = next.retry.clone().expect("a start after a failure pays");
+        assert_eq!(paid.number, Some(n), "retry {n} is charged");
+        assert_eq!(task_now(&store, &target.id).retries_used, n);
+        let next = store
+            .activate_attempt(&next.id, "/tmp".into(), "test".into(), true)
+            .unwrap();
+        finish_attempt(&store, next, WorkerOutcome::Failed);
+    }
+
+    change(&store, &target.id, retry::RETRY_LIMIT + 1);
+    let refused = store
+        .reserve_attempt("chat:master", &host_launch(&store, &target.id))
+        .unwrap_err();
+    assert_eq!(refused, retry::RETRIES_USED);
+    assert_eq!(
+        task_now(&store, &target.id).retries_used,
+        retry::RETRY_LIMIT
+    );
+    assert_eq!(
+        attempts_of(&store, &target.id).len() as u32,
+        1 + retry::RETRY_LIMIT
+    );
+}
+
+#[test]
+fn an_amendment_after_a_failure_still_charges_the_next_start() {
+    changes_never_forgive_a_failure(|store, id, n| {
+        // Past the limit the amendment may itself be refused; the start
+        // is the fence either way.
+        let _ = store.revise_task_with_servers(
+            "chat:master",
+            id,
+            TaskRevision::default(),
+            Some(vec![format!("server-{n}")]),
+        );
+    });
+}
+
+#[test]
+fn a_reassignment_after_a_failure_still_charges_the_next_start() {
+    changes_never_forgive_a_failure(|store, id, n| {
+        let _ = store.reassign_task(
+            "chat:master",
+            id,
+            (
+                Some(settings(Access::Auto)),
+                Some(TaskAssignee {
+                    id: format!("dev-{n}"),
+                    name: format!("Dev {n}"),
+                }),
+                None,
+            ),
+            "Take over the failed task".into(),
+        );
+    });
+}
+
+/// A blocked attempt is owed the same way.
+#[test]
+fn a_reassignment_after_a_blocked_attempt_still_charges_the_next_start() {
+    let store = OrchestrationStore::default();
+    let run = run(&store);
+    task(&store, &run, Vec::new());
+    let target = task(&store, &run, Vec::new());
+    let first = start_as_planned(&store, &target.id);
+    finish_attempt(&store, first, WorkerOutcome::Blocked);
+    store
+        .reassign_task(
+            "chat:master",
+            &target.id,
+            (Some(settings(Access::Auto)), Some(dev()), None),
+            "Dev takes it".into(),
+        )
+        .unwrap();
+    let (_, _, next, _) = store
+        .reserve_attempt("chat:master", &host_launch(&store, &target.id))
+        .unwrap();
+    assert_eq!(next.retry.and_then(|r| r.number), Some(1));
+    assert_eq!(task_now(&store, &target.id).retries_used, 1);
+}
+
+fn replacing(
+    store: &OrchestrationStore,
+    run: &Run,
+    title: &str,
+    old: &str,
+) -> Result<Task, String> {
+    store.create_task_replacing(
+        "chat:master",
+        run.id.clone(),
+        title.into(),
+        "Replace it".into(),
+        Vec::new(),
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        TaskKind::default(),
+        false,
+        Vec::new(),
+        Some(old.to_string()),
+    )
+}
+
+/// The replacement of a failed task carries the old task's count, so the
+/// limit holds across the replacement: its own failure is charged on the
+/// next start, and the one past the limit is refused.
+#[test]
+fn a_replacement_carries_the_count_and_its_own_failure_is_charged() {
+    let store = OrchestrationStore::default();
+    let run = run(&store);
+    task(&store, &run, Vec::new());
+    let old = task(&store, &run, Vec::new());
+    for _ in 0..2 {
+        let attempt = start_as_planned(&store, &old.id);
+        finish_attempt(&store, attempt, WorkerOutcome::Failed);
+    }
+    assert_eq!(task_now(&store, &old.id).retries_used, 1);
+    let new = replacing(&store, &run, "Another way", &old.id).unwrap();
+    assert_eq!(
+        task_now(&store, &old.id).superseded_by.as_deref(),
+        Some(new.id.as_str())
+    );
+    assert_eq!(new.retries_used, 2, "the replaced failure is charged to it");
+    let first = start_as_planned(&store, &new.id);
+    assert_eq!(first.retry, None, "its first start retries nothing");
+    finish_attempt(&store, first, WorkerOutcome::Failed);
+    let refused = store
+        .reserve_attempt("chat:master", &host_launch(&store, &new.id))
+        .unwrap_err();
+    assert_eq!(refused, retry::RETRIES_USED);
+}
+
+/// Two overlapping replacements of one task: the loser is refused inside the
+/// one mutation that would have made it, so no task is created for it and
+/// nothing startable and uncharged is left behind (review probe on
+/// e671818a). A replacement of a task the person stopped is never made
+/// either.
+#[test]
+fn a_losing_replacement_is_never_created_or_startable() {
+    let store = OrchestrationStore::default();
+    let run = run(&store);
+    task(&store, &run, Vec::new());
+    let old = task(&store, &run, Vec::new());
+    let first = start_as_planned(&store, &old.id);
+    finish_attempt(&store, first, WorkerOutcome::Failed);
+    let winner = replacing(&store, &run, "First", &old.id).unwrap();
+    let before = store.snapshot(None).unwrap().tasks.len();
+    let refused = replacing(&store, &run, "Second", &old.id).unwrap_err();
+    assert!(refused.contains("already replaced"), "{refused}");
+    let after = store.snapshot(None).unwrap();
+    assert_eq!(after.tasks.len(), before, "the loser made no task");
+    assert!(!after.tasks.iter().any(|t| t.title == "Second"));
+    assert_eq!(
+        task_now(&store, &old.id).superseded_by.as_deref(),
+        Some(winner.id.as_str())
+    );
+
+    let stopped = task(&store, &run, Vec::new());
+    start_task(&store, &stopped.id);
+    store.stop_task(&stopped.id, None).unwrap();
+    let count = store.snapshot(None).unwrap().tasks.len();
+    assert!(replacing(&store, &run, "Third", &stopped.id).is_err());
+    assert_eq!(store.snapshot(None).unwrap().tasks.len(), count);
+}
+
+/// The person's own Start from the page may change what runs: the new
+/// settings are approved by the host in the same step as the reservation,
+/// and the person's start gives the budget back as it always did. A
+/// coordinator's or the host's start with other settings is still refused.
+#[test]
+fn the_persons_page_retry_may_change_settings_and_nobody_elses_may() {
+    let store = OrchestrationStore::default();
+    let run = run(&store);
+    task(&store, &run, Vec::new());
+    let target = task(&store, &run, Vec::new());
+    let first = start_as_planned(&store, &target.id);
+    let old_id = first.id.clone();
+    finish_attempt(&store, first, WorkerOutcome::Failed);
+    let widened = WorkerLaunch {
+        access: Access::Full,
+        ..launch_for(&target.id)
+    };
+    let access_of = |store: &OrchestrationStore| {
+        task_now(store, &target.id)
+            .approved
+            .and_then(|a| a.worker)
+            .map(|w| w.access)
+    };
+    let was = access_of(&store);
+
+    for by in [StartedBy::Coordinator, StartedBy::Recovery(&old_id)] {
+        let refused = store
+            .reserve_attempt_for("chat:master", &widened, by)
+            .unwrap_err();
+        assert!(refused.contains("instead of"), "{by:?}: {refused}");
+    }
+    assert_eq!(access_of(&store), was);
+
+    // A page start that retries nothing is not the person changing the
+    // task either. (The handoff fence for a retry from before a handoff
+    // is `a_start_from_before_a_handoff_cannot_run_or_record_the_replaced_
+    // settings`, which still passes.)
+    assert!(store
+        .reserve_attempt_for("chat:master", &widened, StartedBy::Page { retry_of: None },)
+        .is_err());
+    assert_eq!(access_of(&store), was);
+
+    store
+        .mutate(|data| {
+            data.tasks.get_mut(&target.id).unwrap().retries_used = retry::RETRY_LIMIT;
+            Ok(())
+        })
+        .unwrap();
+    let (_, _, taken, _) = store
+        .reserve_attempt_for(
+            "chat:master",
+            &widened,
+            StartedBy::Page {
+                retry_of: Some(&old_id),
+            },
+        )
+        .unwrap();
+    assert_eq!(access_of(&store), Some(Access::Full));
+    assert_eq!(taken.retry.map(|r| r.by), Some(retry::RetryBy::Person));
 }

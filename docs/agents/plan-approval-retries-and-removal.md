@@ -11,9 +11,12 @@ or without `workerServers`, and its worker can start. There is no plan card,
 no auto-plan switch and no approve or reject command. `FixedBy::Plan` is kept
 only so an old ledger loads. An old ledger's `auto_plan_chats` and
 `auto_plan_notices` are ignored on read, and a run whose `planApproval` was
-still pending is read into `Run::legacy_plan_pending`: on load
-`host_approve_pending_plans` approves the unapproved, unfinished tasks of
-every such run that has not ended, once, and clears the flag.
+still pending, or already decided, is read into `Run::legacy_plan`: on load
+`host_approve_legacy_plans` approves the unapproved, unfinished tasks of
+every pending run that has not ended, once; for a decided plan it keeps the
+time the person approved (`approved_at`) and fills each task's approved shape
+from the worker in effect (`approval::backfill`, `FixedBy::Ledger`); a stop
+and a spent retry count are kept; and it clears `legacy_plan`.
 
 - **The host's approval never clears `Task::stopped` and never resets
   `Task::retries_used`.** `host_approve` is the single writer and touches
@@ -130,6 +133,32 @@ failure is a task that failed, one its worker reported blocked with no
 decision open, or one that completed with a failing verdict; a task the
 person stopped did not fail. So:
 
+- **A failure is owed until a start pays for it, and it is read from the
+  latest attempt, never only from the task's status.** A reassign or an
+  amendment moves a failed or blocked task back to ready, and a status-only
+  reading forgot the failure: every start after one went uncharged
+  (review of e671818a, H1). `retry::counted` reads a ready or pending task
+  whose latest attempt failed (or was blocked with no open decision) as still
+  in failure, so the next start retries it, takes `attempt.retry` and
+  `retries_used`, and is refused at the limit. Every path that changes status
+  after a failure is covered by that one reading: reassign, amend, gate
+  answers, `make_ready`/`recompute_run`, reopen, the host's retry scheduling,
+  a peer attempt's cancel and a replacement. A guard test for such a path
+  makes the next reservation and checks `attempt.retry` and the refusal at
+  the limit; it does not stop at the status.
+- **A replacement is one mutation.** `create_task_replacing` checks that the
+  old task can be replaced, creates the new one, links it (`link_supersession`,
+  which carries the retry count) and publishes it under one ledger lock, so a
+  losing replacement is never created or startable. Lock order is unchanged:
+  roster, then ledger, and no chat lock under the ledger.
+- **Only the person's retry may change settings.** A start from the page that
+  names the attempt it retries (`StartedBy::Page { retry_of: Some(_) }`) may
+  run the task as something else: the host approves the new settings in the
+  same write that reserves the attempt, with the stale-retry and handoff
+  fences held. It clears neither `stopped` nor `retries_used` on its own (the
+  person's start gives the budget back as it always did). A coordinator's or
+  the host's start, and a page start that retries nothing, are still held to
+  what was approved.
 - **The budget is counted at the one door, and at a replacement.**
   `Task::retries_used` goes up in `reserve_attempt_for`, with the
   reservation, for every start of a task in failure that is not the person's

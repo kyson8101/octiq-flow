@@ -1420,10 +1420,11 @@ and no automatic-approval switch.
   servers or replace it, and a new owner for a task in failure is held to
   its retry budget.
 - **An old ledger.** A ledger written before the removal may hold a run whose
-  plan was still pending. On load the host approves each unapproved,
-  unfinished task of such a run that has not ended, once, as the run's
-  settings have it (`host_approve_pending_plans`); a stopped task stays
-  stopped. The ledger's old automatic-approval settings are ignored.
+  plan was still pending or already decided. On load the host approves each
+  unapproved, unfinished task of a pending run that has not ended, once, as
+  the run's settings have it (`host_approve_legacy_plans`), and gives a
+  decided plan's tasks the shape of their worker; a stopped task stays
+  stopped and a spent retry count stays spent. The ledger's old automatic-approval settings are ignored.
 
 To change a task that has not started, the lead uses
 `orchestration_task_revise`. It can edit a task, re-route it through the same

@@ -1800,12 +1800,11 @@ pub fn dispatch(svc: &Services, cmd: &str, args: Value) -> Result<Value, String>
                 effort,
             )?;
             // A replacement for a blocked or failed task (feedback 6b0870f9).
-            // Checked first, so a refusal creates no task.
+            // The check, the link and the retry budget it carries on are one
+            // write with the task's creation, so a refused or losing
+            // replacement is never published and nothing can start it.
             let supersedes: Option<String> = arg(&args, "supersedes")?;
-            if let Some(old) = &supersedes {
-                svc.orchestrations.check_supersede(&actor, &run_id, old)?;
-            }
-            let created = svc.orchestrations.create_task_with_effort(
+            let created = svc.orchestrations.create_task_replacing(
                 &actor,
                 run_id,
                 arg(&args, "title")?,
@@ -1820,10 +1819,8 @@ pub fn dispatch(svc: &Services, cmd: &str, args: Value) -> Result<Value, String>
                 arg::<Option<crate::orchestration::TaskKind>>(&args, "kind")?.unwrap_or_default(),
                 effort_chosen,
                 arg::<Option<Vec<String>>>(&args, "workerServers")?.unwrap_or_default(),
+                supersedes,
             );
-            if let (Ok(task), Some(old)) = (&created, &supersedes) {
-                svc.orchestrations.supersede(&actor, old, &task.id)?;
-            }
             to_value(created)
         }
         // A lead changes or withdraws a task that has not started. Owner and destination go through the same routing as
