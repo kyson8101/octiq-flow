@@ -1081,9 +1081,9 @@ const ORCHESTRATION_RUN_CREATE = {
 
 /** A task's extra MCP servers, validated by the host as an agent's are
  *  (`team::checked_server_names`). */
-const TASK_WORKER_SERVERS = { type: "array", maxItems: 12, items: { type: "string", minLength: 1, maxLength: 64, pattern: "^[A-Za-z0-9_. -]+$" }, description: "Agents mode, Claude and Codex workers: names of the person's own MCP servers (from worker_servers_available) this task's worker gets beside OctiqFlow's tools, Playwright and its registered agent's own. Name one only when the task needs it: each adds its tools to every model call that worker makes. Shown on the plan card and fixed by the person's approval. A manager's subtask takes its parent's and names none." };
+const TASK_WORKER_SERVERS = { type: "array", maxItems: 12, items: { type: "string", minLength: 1, maxLength: 64, pattern: "^[A-Za-z0-9_. -]+$" }, description: "Agents mode, Claude and Codex workers: names of the person's own MCP servers (from worker_servers_available) this task's worker gets beside OctiqFlow's tools, Playwright and its registered agent's own. Name one only when the task needs it: each adds its tools to every model call that worker makes. The host fixes the list as named. A manager's subtask takes its parent's and names none." };
 
-const ASSIGNED_EFFORT = { type: "string", description: "Optional effort for an assigned task, above or below the registered default; choose by size and risk. Must suit the registered provider/model and match worker.effort if both are given. Antigravity accepts only the effort encoded in its Gemini model id; otherwise omit. Shown on the plan card and fixed by approval. A reassignment keeps a lead choice if valid; otherwise pass a new effort on reassign." };
+const ASSIGNED_EFFORT = { type: "string", description: "Optional effort for an assigned task, above or below the registered default; choose by size and risk. Must suit the registered provider/model and match worker.effort if both are given. Antigravity accepts only the effort encoded in its Gemini model id; otherwise omit. The host fixes it as named. A reassignment keeps a lead choice if valid; otherwise pass a new effort on reassign." };
 const ASSIGNED_WORKER = { type: "object", description: "With an assignee only effort and recovery are read; all other fields are ignored.", properties: WORKER_SETTINGS_PROPERTIES };
 
 const ORCHESTRATION_TASK_CREATE = {
@@ -1100,16 +1100,16 @@ const ORCHESTRATION_TASK_CREATE = {
       title: { type: "string", description: "Short task label." },
       spec: { type: "string", description: "Bounded worker assignment with outcome and checks." },
       dependsOn: { type: "array", items: { type: "string" }, description: "Task IDs that must complete first. Defaults to none." },
-      parentTaskId: { type: "string", description: "Optional decomposition parent; not an execution dependency. From the run's coordinator it is a label and nothing more: the task is new work, waits on the plan card and is approved by the person on its own. Only a manager's split of its own task goes by its parent's approval." },
+      parentTaskId: { type: "string", description: "Optional decomposition parent; not an execution dependency. From the run's coordinator it is a label and nothing more: the task is new work and the host fixes it on its own. Only a manager's split of its own task goes by its parent." },
       worker: { type: "object", description: "The main agent's selection for this task, used by automatic dispatch. Required when workerDefaults has no agent and no assignee is given. Explain the choice briefly in spec.", properties: WORKER_SETTINGS_PROPERTIES },
       effort: ASSIGNED_EFFORT,
       assignee: { type: "string", description: "Agents mode only: the id of one of your direct reports, as listed in your brief. The host fixes that agent's provider, model and access; effort defaults to the registration unless you pass effort (or worker.effort). Other worker fields are ignored except recovery. A worker that manages agents splits its own task by passing its task id as parentTaskId." },
       project: { type: "string", description: "Where the task runs: a registered project's id or name, from orchestration_destinations. Required in the cross-project lead conversation unless the assignee works in only one project. Omit to use the run's own checkout (or the parent task's destination for a subtask)." },
       repository: { type: "string", description: "A repository registered on that project: its path or folder name, from orchestration_destinations. Required when the project has more than one. An unregistered path is refused; the host never falls back to another checkout." },
-      problem: { type: "string", description: "The plan card: the problem this task solves, in one short sentence (at most 300 characters). Shown to the person when they review the plan." },
-      goal: { type: "string", description: "The plan card: the approach or outcome, in one short sentence (at most 300 characters)." },
-      acceptance: { type: "array", items: { type: "string" }, maxItems: 5, description: "The plan card: 2–5 checkable acceptance criteria, one line each (at most 240 characters). Criteria, not results; the plan card is fixed once the person approves it (before that, change it with orchestration_task_revise)." },
-      kind: { type: "string", enum: ["work", "check", "review", "acceptance"], description: "What the task is for. \"work\" (the default) produces something. \"check\", \"review\" and \"acceptance\" judge something: their worker must settle completed with verdict pass or fail (a completed report without one is refused), and only a pass releases the tasks that depend on them. Use one for every task whose result gates later work, such as a code review, a test run or an acceptance check. Shown on the plan card and counted as acceptance coverage." },
+      problem: { type: "string", description: "The problem this task solves, in one short sentence (at most 300 characters). Shown on the task." },
+      goal: { type: "string", description: "The approach or outcome, in one short sentence (at most 300 characters)." },
+      acceptance: { type: "array", items: { type: "string" }, maxItems: 5, description: "2–5 checkable acceptance criteria, one line each (at most 240 characters). Criteria, not results; change them before the task starts with orchestration_task_revise." },
+      kind: { type: "string", enum: ["work", "check", "review", "acceptance"], description: "What the task is for. \"work\" (the default) produces something. \"check\", \"review\" and \"acceptance\" judge something: their worker must settle completed with verdict pass or fail (a completed report without one is refused), and only a pass releases the tasks that depend on them. Use one for every task whose result gates later work, such as a code review, a test run or an acceptance check. Shown on the task and counted as acceptance coverage." },
       size: { type: "string", enum: ["small", "medium", "large"], description: "Agents mode: what the task is worth when its result is accepted — small 25 XP, medium 75 XP (the default), large 150 XP. Judge by scope and risk, not effort spent. Fixed once the task starts." },
       supersedes: { type: "string", description: "The ID of a blocked or failed task in this run that this new task replaces. Its history is kept, but it stops counting as blocked and the board shows it as replaced by this task. Use it whenever you start over with a new task instead of retrying the old one." },
       workerServers: TASK_WORKER_SERVERS,
@@ -1121,9 +1121,10 @@ const ORCHESTRATION_TASK_CREATE = {
 const ORCHESTRATION_TASK_REVISE = {
   name: "orchestration_task_revise",
   description:
-    "Agents mode: change a task of YOUR plan while it still waits for the person's approval, or withdraw it from the plan. " +
-    "This is how a requested change becomes the new plan revision they see before approving. Only the fields you pass change; " +
-    "owner and destination are routed exactly as orchestration_task_create routes them. An approved task is fixed but for its workerServers: add a new task instead.",
+    "Agents mode: change a task of YOUR run that has not started yet, or withdraw it. " +
+    "Only the fields you pass change; owner and destination are routed exactly as orchestration_task_create routes them, " +
+    "and the host fixes the task as changed. A task that has started cannot be revised: add a new task instead " +
+    "(workerServers alone may still be amended).",
   inputSchema: {
     type: "object",
     properties: {
@@ -1131,18 +1132,18 @@ const ORCHESTRATION_TASK_REVISE = {
       title: { type: "string" },
       spec: { type: "string" },
       dependsOn: { type: "array", items: { type: "string" }, description: "Replaces the task's dependencies: task IDs of this plan." },
-      kind: { type: "string", enum: ["work", "check", "review", "acceptance"], description: "What the task is for. \"work\" (the default) produces something. \"check\", \"review\" and \"acceptance\" judge something: their worker must settle completed with verdict pass or fail (a completed report without one is refused), and only a pass releases the tasks that depend on them. Use one for every task whose result gates later work, such as a code review, a test run or an acceptance check. Shown on the plan card and counted as acceptance coverage." },
+      kind: { type: "string", enum: ["work", "check", "review", "acceptance"], description: "What the task is for. \"work\" (the default) produces something. \"check\", \"review\" and \"acceptance\" judge something: their worker must settle completed with verdict pass or fail (a completed report without one is refused), and only a pass releases the tasks that depend on them. Use one for every task whose result gates later work, such as a code review, a test run or an acceptance check. Shown on the task and counted as acceptance coverage." },
       worker: { type: "object", properties: WORKER_SETTINGS_PROPERTIES },
       effort: ASSIGNED_EFFORT,
       assignee: { type: "string", description: "Another of your direct reports." },
       project: { type: "string", description: "A new destination project, from orchestration_destinations." },
       repository: { type: "string", description: "A new destination repository on that project." },
-      problem: { type: "string", description: "The plan card's problem, one short sentence." },
-      goal: { type: "string", description: "The plan card's goal, one short sentence." },
-      acceptance: { type: "array", items: { type: "string" }, maxItems: 5, description: "Replaces the plan card's acceptance criteria." },
+      problem: { type: "string", description: "The task's problem, one short sentence." },
+      goal: { type: "string", description: "The task's goal, one short sentence." },
+      acceptance: { type: "array", items: { type: "string" }, maxItems: 5, description: "Replaces the task's acceptance criteria." },
       size: { type: "string", enum: ["small", "medium", "large"], description: "Agents mode: what the task is worth when its result is accepted — small 25 XP, medium 75 XP (the default), large 150 XP. Judge by scope and risk, not effort spent. Fixed once the task starts." },
       withdraw: { type: "boolean", description: "Take this task out of the plan. Refused while another task depends on it." },
-      workerServers: { ...TASK_WORKER_SERVERS, description: TASK_WORKER_SERVERS.description + " Replaces the list; [] clears it. The one change an approved task takes: pass taskId and workerServers alone, and the task goes back on the plan card for the person, while nobody starts it." },
+      workerServers: { ...TASK_WORKER_SERVERS, description: TASK_WORKER_SERVERS.description + " Replaces the list; [] clears it. A task that has started takes only this change: pass taskId and workerServers alone; the host fixes the new list and the next attempt starts with it." },
     },
     required: ["taskId"],
   },
@@ -1154,8 +1155,8 @@ const ORCHESTRATION_TASK_REASSIGN = {
     "Agents mode: hand a task nobody is working on to another of YOUR direct reports, for example a designated backup taking over " +
     "from the primary when the person asks or the primary is unavailable. The host routes the new owner exactly as a new task " +
     "(direct reports only, same destination), keeps the task's card, dependencies and any workspace a settled attempt left, and " +
-    "records the handoff. The new owner changes what the person approved, so the task waits for their approval again; nobody, " +
-    "the old owner included, starts it meanwhile. Refused while an attempt is still running: stop it first.",
+    "records the handoff. The host fixes the task as handed over and the new owner starts it; a task the person stopped " +
+    "stays stopped and is refused. Refused while an attempt is still running: stop it first.",
   inputSchema: {
     type: "object",
     properties: {
@@ -1166,28 +1167,6 @@ const ORCHESTRATION_TASK_REASSIGN = {
       reason: { type: "string", description: "Why it changes hands, in one line, e.g. \"The person asked Tofu to take over from Mango.\"" },
     },
     required: ["taskId", "assignee", "reason"],
-  },
-};
-
-const ORCHESTRATION_PLAN_APPROVE = {
-  name: "orchestration_plan_approve",
-  description:
-    "Agents mode: approve your plan because the person just told you to in THIS chat, in the message you are answering. " +
-    "Call it only when that message is a plain approval of the plan card shown in the chat, such as \"approve this plan\" or " +
-    "\"approve plan <handle>\". The host reads the person's message itself; you pass only which plan and the revision you " +
-    "showed them (planApproval.revision from orchestration_snapshot). It refuses a message that asks for any change, is a " +
-    "question or conditional, names another plan, or leaves the plan ambiguous; a plan that changed since they saw it; and " +
-    "any turn that is a notification, a gate answer or a host message. A refusal means nothing was approved: tell the person " +
-    "why in one line. The person may instead reject the card; the host sends one continuation naming the revision, tasks and " +
-    "optional reason. That is a decision record, not an instruction to re-plan. Plan approval never covers deploys, restarts, " +
-    "gates or permission prompts.",
-  inputSchema: {
-    type: "object",
-    properties: {
-      runId: { type: "string" },
-      revision: { type: "integer", minimum: 0, description: "The plan revision on the person's screen: run.planApproval.revision." },
-    },
-    required: ["runId", "revision"],
   },
 };
 
@@ -1218,7 +1197,7 @@ const WORKER_SERVERS_AVAILABLE = {
     "the person's Claude settings), codex for Codex workers (the servers Codex lists as enabled), and claudeError or codexError when a list " +
     "cannot be read. Every worker already has OctiqFlow's tools, Playwright and whatever its registered agent names, so those are not listed. " +
     "Name a server on a task only when the task needs it: each one adds its tools to every model call that worker makes, which costs tokens " +
-    "on every call. The person sees the list on the plan card and approves it. Workers and room seats are refused.",
+    "on every call. The host fixes the list as named. Workers and room seats are refused.",
   inputSchema: { type: "object", properties: {}, additionalProperties: false },
   annotations: {
     title: "List MCP servers for workers",
@@ -1237,9 +1216,7 @@ const ORCHESTRATION_SNAPSHOT = {
     "left out and long text is clipped; pass taskId for one task in full. This is the source of truth; never " +
     "infer task state from chat prose. nativeDecisions identifies observed safety cards and continuation viability; " +
     "absence is not proof of approval. services reports registered local listener reachability and checkedAt, " +
-    "independent of task completion; verify application health before use. heldByPlan true on a task means a start " +
-    "of it is refused for now: the plan card is waiting for the person and their approval does not cover that " +
-    "task, or one it depends on; tasks they have already approved keep starting and say false. heldByReopen means " +
+    "independent of task completion; verify application health before use. heldByReopen means " +
     "the task was reopened and the notice of that is not confirmed as saved to disk in the coordinator's chat yet " +
     "(it may already show there): the host writes and confirms it, and the task starts then. A peer request's worker is shown its " +
     "own task only, in full, and is refused another runId or taskId.",
@@ -1264,8 +1241,8 @@ const ORCHESTRATION_WORKER_START = {
     "baseBranch must be the ones it was approved with: read them from the task's `approved` in " +
     "orchestration_snapshot with taskId (the fallback model of its approved recovery policy " +
     "passes too). A start that asks for anything else is refused before an attempt is made, and " +
-    "names what differs; a change goes back to the person on the plan card, through " +
-    "orchestration_task_reassign or a new task. A task that was replaced does not start again, " +
+    "names what differs; a change goes through " +
+    "orchestration_task_reassign, orchestration_task_revise or a new task. A task that was replaced does not start again, " +
     "and one whose worker the person stopped is started again only by them. A task has 2 " +
     "automatic retries after a failure (retriesUsed and retryLimit on the task; the host's own " +
     "recoveries and a replacement count). After that a start is refused and the person decides: " +
@@ -1385,7 +1362,7 @@ const ORCHESTRATION_MESSAGE_SEND = {
     "idle (delivered between turns), unsupported " +
     "(this provider can only be stopped by ending the attempt) or failed. " +
     "This is coordination, not task completion. Refused for the worker of a peer-request " +
-    "task: that is one approved job, and anything more is a new request.",
+    "task: that is one job fixed as asked, and anything more is a new request.",
   inputSchema: {
     type: "object",
     properties: {
@@ -1494,10 +1471,8 @@ const ORCHESTRATION_PEER_REQUEST = {
     "Agents mode: ask a teammate on your own team to DO one bounded piece of work and hand " +
     "back a defined result. For a worker on a running task, and for a registered lead in its " +
     "own agents-mode chat. It records ONE task assigned to that teammate, marked with who " +
-    "asked, and nothing starts: the task waits on the plan card for the person's approval " +
-    "like any task added to a plan. A worker's request joins its own run; a lead chat's " +
-    "joins the run that chat coordinates, which the host opens when it has none. Once " +
-    "approved, the teammate runs as its own registered agent (provider, model, effort, " +
+    "asked, and the host fixes it as asked and starts it at once. A worker's request joins its own run; a lead chat's " +
+    "joins the run that chat coordinates, which the host opens when it has none. The teammate runs as its own registered agent (provider, model, effort, " +
     "access) under the destination's normal workspace policy. Its report comes back to you " +
     "(a lead as the run's coordinator; a worker in the answer to a later host call while its " +
     "attempt runs) and stays on the task in orchestration_snapshot (peerRequest.requestedBy, " +
@@ -1545,13 +1520,13 @@ const ORCHESTRATION_RUN_STOP = {
 const WORKSPACE_TOOLS = [
   { name: "orchestration_automation_configure", description: "Enable host dispatch with workerDefaults={access:'auto'} using the main agent's per-task worker selections, or pause ready-wave dispatch with workerDefaults=null. Transient provider recovery uses each task's recovery policy; worker-reported failures and blocks still need explicit retries. The defaults reach only tasks the person has not approved yet: an approved task runs with the worker and recovery policy that were in effect when it was approved. Coordinator only.",
     inputSchema: { type: "object", properties: { runId: { type: "string" }, workerDefaults: WORKER_DEFAULTS_SCHEMA }, required: ["runId", "workerDefaults"] } },
-  { name: "orchestration_dispatch_ready", description: "Immediately dispatch the configured run's full ready wave up to its capacity. Repeated calls do not duplicate active workers. The scheduler also does this automatically. While a plan revision waits for the person, the wave is the ready tasks they have already approved: a task they have not approved, and whatever depends on it, is left out and shows heldByPlan in orchestration_snapshot.",
+  { name: "orchestration_dispatch_ready", description: "Immediately dispatch the configured run's full ready wave up to its capacity. Repeated calls do not duplicate active workers. The scheduler also does this automatically.",
     inputSchema: { type: "object", properties: { runId: { type: "string" } }, required: ["runId"] } },
   { name: "orchestration_workspace_refresh", description: "Refresh Git and remote delivery evidence for a task: exact commit, dirty state, push, PR/review, and merge. Requires GitHub CLI for PR evidence. Worker completion alone is not delivery.",
     inputSchema: { type: "object", properties: { taskId: { type: "string" } }, required: ["taskId"] } },
   { name: "orchestration_mission_refresh", description: "Ask Git where each of a mission's worktrees stands: merged into its base branch (by PR, or already in the remote base), and released by the project's release check. Records it on the run. Closing a mission is the person's, from the run panel; never claim one is merged or released from anything but this.",
     inputSchema: { type: "object", properties: { runId: { type: "string" } }, required: ["runId"] } },
-  { name: "orchestration_task_reopen", description: "Reopen a completed task for review fixes in its retained workspace. The next attempt gets a new ID. It keeps the person's approval, so it starts without a new plan card and only as what was approved: the same worker, assignee, destination and base branch. Only its instructions change, and the person is shown each reopen in your chat, where they can read the new instructions and stop the task. Merged, cleaned, abandoned workspaces and already-started dependants prevent reopening. A peer request is never reopened: its follow-up is a new orchestration_peer_request, which the person approves.",
+  { name: "orchestration_task_reopen", description: "Reopen a completed task for review fixes in its retained workspace. The next attempt gets a new ID. It keeps what the host fixed for the task, so it starts at once and only as that: the same worker, assignee, destination and base branch. Only its instructions change, and the person is shown each reopen in your chat, where they can read the new instructions and stop the task. Merged, cleaned, abandoned workspaces and already-started dependants prevent reopening. A peer request is never reopened: its follow-up is a new orchestration_peer_request.",
     inputSchema: { type: "object", properties: { taskId: { type: "string" }, spec: { type: "string" } }, required: ["taskId", "spec"] } },
   { name: "orchestration_task_accept", description: "Agents mode: accept a report's completed task after you have checked its result against the task's acceptance criteria. This is what pays the assignee the task's XP, once per task. Only the run's lead, or the manager who split a subtask, may accept; never your own task. Pass the completed attempt you reviewed; if it is no longer the current one, review again. A worker saying it finished is not acceptance.",
     inputSchema: { type: "object", properties: { taskId: { type: "string" }, attemptId: { type: "string", description: "The completed attempt whose result you reviewed." } }, required: ["taskId", "attemptId"] } },
@@ -1587,7 +1562,6 @@ const ORCHESTRATION_TOOLS = [
   ORCHESTRATION_TASK_CREATE,
   ORCHESTRATION_TASK_REVISE,
   ORCHESTRATION_TASK_REASSIGN,
-  ORCHESTRATION_PLAN_APPROVE,
   ORCHESTRATION_DESTINATIONS,
   ORCHESTRATION_SNAPSHOT,
   ORCHESTRATION_WORKER_START,
@@ -1776,7 +1750,7 @@ const BASE_SERVER_INSTRUCTIONS =
   "Use task_status for multi-step work and plan or active-step changes. Report the objective and steps only; OctiqFlow checks git. " +
   "Run a command that takes minutes under octiq-job: job_register says how. " +
   "Use orchestration only for explicitly requested multi-agent work or DAGs, or delegation in an agents-mode brief. The master creates one run and a shallow DAG, starts the full ready wave before waiting, and trusts orchestration_snapshot. Astra is reserved for orchestrators. Fable is costly: prefer Sol/Opus/Sonnet for ad-hoc workers; registered Fable assignees run on Fable. A worker settles its exact attempt with orchestration_worker_report. " +
-  "A teammate in your agents-mode brief is a peer, not a report: use orchestration_peer_ask for questions or orchestration_peer_request for one bounded job, approved on the plan card before starting. " +
+  "A teammate in your agents-mode brief is a peer, not a report: use orchestration_peer_ask for questions or orchestration_peer_request for one bounded job, started at once as asked. " +
   "For agent, policy or team changes, read agent_list, then propose with agent_register, agent_update, agent_delete, agent_policy_update, team_create or team_update; the person approves on a card. " +
   "When this chat's access level stops work the person asked for, use request_access with the least level that lets it through; the person decides on a card. " +
   "Request batch cleanup with orchestration_workspace_cleanup_request (finished runs by runIds); the person approves one card. " +

@@ -97,7 +97,7 @@ test("a peer request names a teammate, the work and its result, and never who is
     for await (const chunk of req) body += chunk;
     requests.push({ url: req.url, capability: req.headers["x-octiq-chat-capability"], body: JSON.parse(body) });
     res.writeHead(200, { "Content-Type": "application/json" });
-    res.end(JSON.stringify({ result: { taskId: "task_1", status: "awaiting_approval" } }));
+    res.end(JSON.stringify({ result: { taskId: "task_1", status: "recorded" } }));
   });
   await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
   t.after(() => new Promise(resolve => server.close(resolve)));
@@ -125,7 +125,7 @@ test("a peer request names a teammate, the work and its result, and never who is
   for (const name of ["requester", "requestedBy", "agent", "chatKey", "attemptId", "runId"]) {
     assert.ok(!(name in tool.inputSchema.properties), `${name} is not an argument`);
   }
-  assert.match(tool.description, /waits on the plan card for the person's approval/);
+  assert.match(tool.description, /the host fixes it as asked and starts it at once/);
   assert.match(tool.description, /Nobody's reportsTo\s+changes/);
   assert.match(tool.description, /2 requests per worker attempt, 3 open at once per lead chat/);
   // The question tool says it is no longer a worker's alone, and sends work here.
@@ -142,7 +142,7 @@ test("a peer request names a teammate, the work and its result, and never who is
   const args = { peer: "NAS OPS", title: "Report volume usage", request: "Read each volume's usage.", output: "One line per volume.", maxMinutes: 20, chatKey: "chat:someone-else" };
   const answer = await call(root, env, "tools/call", { name: "orchestration_peer_request", arguments: args });
   assert.ok(!answer.isError, JSON.stringify(answer));
-  assert.equal(JSON.parse(answer.content[0].text).status, "awaiting_approval");
+  assert.equal(JSON.parse(answer.content[0].text).status, "recorded");
   assert.equal(requests.length, 1);
   assert.equal(requests[0].url, "/hook/orchestration");
   assert.equal(requests[0].capability, "secret-one");

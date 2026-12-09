@@ -83,29 +83,6 @@ export type RunStatus = "planning" | "running" | "waiting" | "completed" | "fail
 export type TaskStatus = "pending" | "ready" | "running" | "blocked" | "completed" | "failed" | "cancelled";
 type AttemptStatus = "preparing" | "running" | "blocked" | "completed" | "failed" | "cancelled";
 
-/** Agents mode: the lead's plan and the person's answer to it. `revision`
- *  moves on every change to what an approval would cover; an approval names
- *  the revision it saw and the host refuses any other. */
-export type PlanApproval = {
-  status: "pending" | "approved" | "rejected";
-  requestedAt: number;
-  decidedAt?: number;
-  revision?: number;
-  revisedAt?: number;
-  /** How the last approval was given. `words` is the person's own message
-   *  when they approved in chat. */
-  consent?: {
-    via: "button" | "conversation" | "standing"; enabledAt?: number; includeFull?: boolean; revision: number; at: number; turnId?: string; words?: string;
-    /** A button approval: which card, and how long it had shown the revision. */
-    surface?: "chat" | "panel" | "unknown"; shownMs?: number;
-  };
-  rejection?: {
-    by: "person"; revision: number; at: number; reason?: string; taskIds: string[];
-    restoredTaskIds?: string[];
-    surface: "chat" | "panel" | "unknown"; shownMs?: number;
-  };
-};
-
 export type OrchestrationRun = {
   id: string;
   objective: string;
@@ -116,9 +93,6 @@ export type OrchestrationRun = {
   maxConcurrent: number;
   workspaceMode?: WorkspaceMode;
   workerDefaults?: WorkerDefaults | null;
-  /** Agents mode: the lead's plan waits for the person before workers start. */
-  planApproval?: PlanApproval;
-  autoPlan?: { enabled: true; includeFull: boolean; held?: { reason: "access" | "peerRequest"; taskIds: string[] } };
   createdAt: number;
   updatedAt: number;
   stoppedReason?: string;
@@ -171,11 +145,12 @@ export type OrchestrationTask = {
   destination?: TaskDestination;
   /** The person's own MCP servers, by name, this task's worker gets beside
    *  OctiqFlow's tools, the browser and its agent's own. Named by the lead,
-   *  shown on the plan card, fixed by the approval. Absent: none. */
+   *  shown on the task card, fixed when the host approves it. Absent: none. */
   workerServers?: string[];
-  /** Agents mode: when the person approved it. Absent: not yet approved. */
+  /** Agents mode: when the host approved it (every task, the moment it is
+   *  created or changed). Absent: not yet approved. */
   approvedAt?: number;
-  /** The standard plan card: one line of problem, one of goal, and a few
+  /** The standard task card: one line of problem, one of goal, and a few
    *  checkable acceptance criteria. Fixed once the task is created. Absent on
    *  tasks from leads that did not give one. */
   card?: { problem: string; goal: string; acceptance: string[] };
@@ -186,22 +161,13 @@ export type OrchestrationTask = {
   acceptance?: TaskAcceptance;
   workspace?: TaskWorkspace;
   /** The branch and directory planned for it before it starts. Kept after
-   *  launch as the record of what was approved; `workspace` is what exists. */
+   *  launch as the record of what was planned; `workspace` is what exists. */
   workspaceProposal?: WorkspaceProposal;
-  /** Host-derived approval choices; absent on older hosts. Read through
-   *  workspaceChoice.ts, including the approved choice after a decision. */
-  workspaceChoice?: {
-    advised: "worktree" | "checkout";
-    chosen?: "worktree" | "checkout";
-    options: ("worktree" | "checkout")[];
-    onlyCheckoutBecause?: string;
-  };
   dependsOn: string[];
   parentTaskId?: string;
   /** Set by the host on a subtask its parent's own manager split off: the
-   *  attempt that split it. Only such a subtask goes by its parent's
-   *  approval. A task the coordinator made under a parent has none, and is
-   *  ordinary new work: on the plan card and approved on its own. */
+   *  attempt that split it. A task the coordinator made under a parent has
+   *  none, and is ordinary new work. */
   splitBy?: string;
   status: TaskStatus;
   slotWait?: { reason: "agent" | "host"; agentId?: string; ahead: number; running?: number; limit?: number };
@@ -219,12 +185,6 @@ export type OrchestrationTask = {
   handoffs?: { from?: { id: string; name: string }; to: { id: string; name: string }; reason: string; at: number }[];
   /** The task the coordinator created to replace this blocked or failed one. */
   supersededBy?: string;
-  /** A start of it would be refused because the person has not approved
-   *  it. The host says `true` or `false` of every task of a run that has a
-   *  plan approval, finished ones included, and leaves the key out only for
-   *  a run with none. Absent on a host that does not say at all: the run's
-   *  own approval is then all the page has (`taskHeldByPlan`). */
-  heldByPlan?: boolean;
   /** A start of it would be refused because it was reopened and the notice
    *  of that is not confirmed on disk in the coordinator's chat. The host
    *  sends the key only while it holds, and only as `true`. */
@@ -251,7 +211,7 @@ export type OrchestrationTask = {
   reopens?: TaskReopenRecord[];
   /** The person stopped this task's worker from the page
    *  (`orchestration_task_stop`). While it is set only the person starts the
-   *  task again: their Start, or their approval of a plan it is put back on. */
+   *  task again: their Start. */
   stopped?: { at: number; attemptId: string; reason?: string };
   /** Set on a task a teammate asked for (orchestration/peer_request.rs): who
    *  asked, the result they expect back, and `maxMinutes` of working time
@@ -295,22 +255,6 @@ export function isPeerRequestGate(
   tasks: readonly Pick<OrchestrationTask, "id" | "peerRequest">[],
 ): boolean {
   return !!gate.taskId && tasks.some((task) => task.id === gate.taskId && !!task.peerRequest);
-}
-
-/** Whether a start of this task would be refused because the person has not
- *  approved it. The task's own `heldByPlan` says, when the host sends it; a
- *  task that carries none, in a run where another task does, is not held.
- *  Only when no task of the run carries it (a host that does not say) is the
- *  run's own approval read instead, which is what the page did before and
- *  calls every unstarted task of a run with a pending plan held. */
-export function taskHeldByPlan(
-  task: Pick<OrchestrationTask, "runId" | "heldByPlan">,
-  run: Pick<OrchestrationRun, "planApproval"> | undefined,
-  tasks: readonly Pick<OrchestrationTask, "runId" | "heldByPlan">[],
-): boolean {
-  if (typeof task.heldByPlan === "boolean") return task.heldByPlan;
-  if (tasks.some((other) => other.runId === task.runId && typeof other.heldByPlan === "boolean")) return false;
-  return run?.planApproval?.status === "pending";
 }
 
 export function isStuck(task: Pick<OrchestrationTask, "status" | "supersededBy" | "stopped">): boolean {
@@ -495,16 +439,16 @@ export function gateDoor(
  *  failure in it is somebody's move. It is drawn failed only when a failure
  *  waits on the person, and running while its coordinator is on one. A host
  *  that does not say whose move a failure is leaves the status as it is. */
-export function shownRunStatus(run: Pick<OrchestrationRun, "id" | "status" | "planApproval">, tasks: readonly (Failing & Pick<OrchestrationTask, "runId" | "status" | "supersededBy" | "heldByPlan" | "heldByReopen" | "stopped">)[]): RunStatus | "queued" {
+export function shownRunStatus(run: Pick<OrchestrationRun, "id" | "status">, tasks: readonly (Failing & Pick<OrchestrationTask, "runId" | "status" | "supersededBy" | "heldByReopen" | "stopped">)[]): RunStatus | "queued" {
   const own = tasks.filter((task) => task.runId === run.id);
   const moves = own.map(failureMove);
   // Keep a run whose unfinished work is all waiting for capacity neutral,
   // including when the host still calls the run failed. Holds lead.
   if (["planning", "running", "waiting", "failed", "completed"].includes(run.status)
-    && run.planApproval?.status !== "pending" && !moves.includes("person") && !moves.includes("coordinator")
+    && !moves.includes("person") && !moves.includes("coordinator")
     && moves.includes("queued")
     && own.every((task) => task.supersededBy || isSettled(task) || task.status === "cancelled"
-      || (failureMove(task) === "queued" && !task.heldByPlan && !task.heldByReopen && !task.stopped))) return "queued";
+      || (failureMove(task) === "queued" && !task.heldByReopen && !task.stopped))) return "queued";
   if (run.status !== "failed" && run.status !== "completed") return run.status;
   if (moves.includes("person")) return "failed";
   return moves.includes("coordinator") || moves.includes("queued") ? "running" : run.status;

@@ -121,17 +121,6 @@ pub(super) fn answer_codex_server_request(
     }
 }
 
-// A late native answer belongs only to the turn that requested it. Keep
-// this on the session, since successful Codex full stops carry no denials.
-pub(super) fn latch_codex_refusal(
-    session: &Arc<Mutex<ChatSession>>,
-    target: Option<&CodexRefusalTarget>,
-) {
-    if let (Ok(mut guard), Some(target)) = (session.lock(), target) {
-        guard.latch_codex_refusal(target);
-    }
-}
-
 pub(super) fn answer_codex_approval(
     session: &Arc<Mutex<ChatSession>>,
     key: &str,
@@ -140,7 +129,6 @@ pub(super) fn answer_codex_approval(
     method: &str,
     params: Value,
 ) {
-    let target = session.lock().ok().map(|s| s.codex_refusal_target(&params));
     let command = params.get("command").and_then(Value::as_str);
     let grant_root = params.get("grantRoot").and_then(Value::as_str);
     let reason = params.get("reason").and_then(Value::as_str);
@@ -183,7 +171,6 @@ pub(super) fn answer_codex_approval(
         ..Default::default()
     };
     let Some(rt) = rt else {
-        latch_codex_refusal(session, target.as_ref());
         write_codex_response(session, &request_id, json!({ "decision": "decline" }));
         return;
     };
@@ -197,9 +184,6 @@ pub(super) fn answer_codex_approval(
         } else {
             "decline"
         };
-        if decision == "decline" {
-            latch_codex_refusal(&session, target.as_ref());
-        }
         note_permission_outcome(&key, call.as_deref(), &answer);
         write_codex_response(&session, &request_id, json!({ "decision": decision }));
     });

@@ -1768,9 +1768,6 @@ const ORCHESTRATION_HOOK_ACTIONS: &[(&str, &str)] = &[
     // and held to its automatic retries. NOT the socket's
     // `orchestration_task_reassign`, which is the person's own.
     ("task_reassign", "orchestration_task_reassign_in_chat"),
-    // NOT the browser's `orchestration_plan_approve`: this one approves
-    // only on the person's own message, which the host reads itself.
-    ("plan_approve", "orchestration_plan_approve_in_chat"),
     ("destinations", "orchestration_destinations"),
     // Read-only: the names of the person's MCP servers a coordinator may
     // name on a task. A worker is refused by its durable identity.
@@ -1794,8 +1791,8 @@ const ORCHESTRATION_HOOK_ACTIONS: &[(&str, &str)] = &[
     // lead's own chat. Read-only advice, answered as that teammate; no
     // handoff and no gate.
     ("peer_ask", "orchestration_peer_ask"),
-    // One bounded piece of work for a teammate: a task that waits on the
-    // plan card for the person, like any task added to a plan.
+    // One bounded piece of work for a teammate: a task the host fixes as
+    // asked and starts at once.
     ("peer_request", "orchestration_peer_request"),
     ("service_register", "orchestration_service_register"),
     ("workspace_refresh", "orchestration_workspace_refresh"),
@@ -1868,9 +1865,6 @@ async fn orchestration_handler(
         Value::Object(args) => args,
         _ => return invalid("Orchestration arguments must be an object."),
     };
-    if args.contains_key("workspaceChoices") {
-        return invalid("Workspace choices belong only to the person's plan card.");
-    }
     args.insert("actorChatKey".into(), Value::String(actor.clone()));
     if command == "orchestration_run_create" {
         args.insert("withBrief".into(), Value::Bool(true));
@@ -2770,7 +2764,6 @@ async fn job_handler(
 const CHAT_ONLY_COMMANDS: &[&str] = &[
     "orchestration_workspace_cleanup_request",
     "orchestration_task_accept_in_chat",
-    "orchestration_plan_approve_in_chat",
     // Both record a coordinator as their author: a settled attempt's
     // confirmer, a relay's sender. Only that coordinator's capability says so.
     "orchestration_report_confirm",

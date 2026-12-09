@@ -479,9 +479,8 @@ struct ChatSession {
     user_turn_id: Option<String>,
     /// The id of the message the turn in flight is answering — set by every
     /// write to the agent and by every launch with a prompt, including host
-    /// notifications, and never cleared by an acknowledgement. What
-    /// `ChatManager::person_turn` reads to know WHOSE words the agent is
-    /// acting on.
+    /// notifications, and never cleared by an acknowledgement. What a
+    /// completion's wrap-up reads to know which turn the agent is on.
     answering: Option<String>,
     child: Child,
     stdin: Option<ChildStdin>,
@@ -519,9 +518,6 @@ struct ChatSession {
     /// A Stop was pressed and no turn has opened since its own: what the
     /// agent still says about that turn offers nothing to ask next.
     turn_stopped: bool,
-    auto_plan_refused: bool,
-    auto_plan_turn: AutoPlanTurn,
-    auto_plan_attribution: AutoPlanAttribution,
     /// The removal of the registered agent whose conversation this is, once
     /// one has looked at this process (`LeavingMark::working`). Set under
     /// this session's lock, which every prompt is written under.
@@ -718,249 +714,6 @@ enum CutOff {
     Ended,
 }
 
-/// Stop makes an untagged full stop unattributable, even when the host read
-/// idle: any number of autonomous init/result pairs may already be in stdout.
-/// No discard count or observed init can prove that this backlog is drained.
-///
-/// This latch lives under the session's writer lock. A post-Stop Claude write
-/// gets a fresh native UUID; only its isReplay echo with the exact payload can
-/// open the barrier. Claude replays a prompt after its init and all previous
-/// turns' results (claude-replay-uuid.jsonl:7,16,19,21,29; the second
-/// identical prompt was written before the first result). Thus no earlier A, A',
-/// or duplicate-content prompt can unlock it. The following clean full stop
-/// belongs to that prompt. A missing/rewritten UUID fails closed. Codex uses
-/// the matching turn/start request's response and that native turn's completion
-/// instead. Observe these before normalization, without changing event shapes.
-///
-/// Every further host write replaces the target until an attributable clean
-/// end clears the latch; every Stop resets it. CutOff::Owed still discards its
-/// one cut-off result and moves the queue exactly as before: this latch never
-/// counts results or changes send/start/queue/Stop behavior. Recovery in the
-/// same PID waits for a clean end behind the provider barrier, which need not
-/// be the first real turn's end. Providers without a barrier stay latched until
-/// a new process. Approval never reads session state under the ledger.
-#[derive(Debug, Default)]
-enum AutoPlanAttribution {
-    #[default]
-    Ready,
-    Unattributed,
-    Claude {
-        uuid: String,
-        content: Value,
-        echoed: bool,
-    },
-    Codex {
-        request_id: Value,
-        turn_id: Option<String>,
-        completed: bool,
-    },
-}
-
-impl AutoPlanAttribution {
-    fn prompt(&mut self, agent: ChatAgent, native_codex: bool, payload: &mut Value) {
-        if matches!(self, Self::Ready) {
-            return;
-        }
-        *self = if native_codex {
-            Self::Codex {
-                request_id: payload["id"].clone(),
-                turn_id: None,
-                completed: false,
-            }
-        } else if agent == ChatAgent::Claude {
-            let uuid = uuid::Uuid::new_v4().to_string();
-            payload["uuid"] = json!(uuid);
-            Self::Claude {
-                uuid,
-                content: replay_content(&payload["message"]["content"]),
-                echoed: false,
-            }
-        } else {
-            Self::Unattributed
-        };
-    }
-
-    fn observe(&mut self, event: &Value) {
-        match self {
-            Self::Claude {
-                uuid,
-                content,
-                echoed,
-            } => {
-                if event["type"] == "user"
-                    && event["isReplay"] == true
-                    && event["isSynthetic"] != true
-                    && event.get("parent_tool_use_id").is_none_or(Value::is_null)
-                    && event["uuid"].as_str() == Some(uuid.as_str())
-                    && replay_content(&event["message"]["content"]) == *content
-                {
-                    *echoed = true;
-                }
-            }
-            Self::Codex {
-                request_id,
-                turn_id,
-                completed,
-            } => {
-                if event.get("id") == Some(request_id) {
-                    if let Some(id) = crate::codex_app_server::turn_id_from_response(event) {
-                        *turn_id = Some(id.to_string());
-                    }
-                }
-                if event["method"] == "turn/completed" {
-                    *completed = turn_id.as_deref().is_some_and(|id| {
-                        event.pointer("/params/turn/id").and_then(Value::as_str) == Some(id)
-                    });
-                }
-            }
-            _ => (),
-        }
-    }
-
-    fn attributable(&self) -> bool {
-        matches!(
-            self,
-            Self::Ready
-                | Self::Claude { echoed: true, .. }
-                | Self::Codex {
-                    completed: true,
-                    ..
-                }
-        )
-    }
-}
-
-/// Refusals belong to a written prompt/native turn, never the host's idle
-/// clock. A buffered older full stop may change that clock while this target
-/// is still running. Keep native declines until the matching start response
-/// binds its id; declines for other ids cannot veto this target's clean end.
-#[derive(Debug)]
-struct AutoPlanTurn {
-    write_id: uuid::Uuid,
-    request_id: Option<Value>,
-    native_id: Option<String>,
-    declined: HashSet<String>,
-    /// Pi tool calls of this turn parked on the person's card. The turn
-    /// cannot end cleanly with one of them unanswered.
-    open_asks: usize,
-}
-
-impl Default for AutoPlanTurn {
-    fn default() -> Self {
-        Self {
-            write_id: uuid::Uuid::new_v4(),
-            request_id: None,
-            native_id: None,
-            declined: HashSet::new(),
-            open_asks: 0,
-        }
-    }
-}
-
-/// Where one Pi tool call stood when it reached the gate: the launch, the
-/// prompt write and the turn sequence it belongs to. Its answer counts for
-/// plan auto-approval only while all three are still the session's, so a late
-/// answer from an older turn neither latches nor clears the current one.
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct PiCallTurn {
-    launch_id: String,
-    write_id: uuid::Uuid,
-    sequence: u64,
-    asked: bool,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-struct CodexRefusalTarget {
-    write_id: uuid::Uuid,
-    native_id: Option<String>,
-}
-
-impl AutoPlanTurn {
-    fn prompt(&mut self, native_codex: bool, payload: &Value) {
-        *self = Self {
-            request_id: native_codex.then(|| payload["id"].clone()),
-            ..Self::default()
-        };
-    }
-
-    fn observe_codex(&mut self, event: &Value) {
-        if self
-            .request_id
-            .as_ref()
-            .is_some_and(|id| event.get("id") == Some(id))
-        {
-            if let Some(id) = crate::codex_app_server::turn_id_from_response(event) {
-                self.native_id = Some(id.to_owned());
-            }
-        }
-    }
-
-    fn refused(&self) -> bool {
-        self.native_id.as_ref().map_or_else(
-            // Until the matching start response arrives we cannot rule out
-            // this native refusal. Missing/out-of-order correlation is closed.
-            || !self.declined.is_empty(),
-            |id| self.declined.contains(id),
-        )
-    }
-}
-
-impl ChatSession {
-    fn codex_refusal_target(&self, params: &Value) -> CodexRefusalTarget {
-        let child_thread = params["threadId"].as_str().is_some_and(|id| {
-            self.codex
-                .as_ref()
-                .is_none_or(|codex| id != codex.thread_id)
-        });
-        CodexRefusalTarget {
-            write_id: self.auto_plan_turn.write_id,
-            // Child turn ids cannot identify the parent's turn. Conservatively
-            // bind its work to this parent write, even before correlation. A
-            // missing id uses the same written target, never active_turn_id
-            // that an old buffered event can overwrite/clear.
-            native_id: if child_thread {
-                self.auto_plan_turn.native_id.clone()
-            } else {
-                params["turnId"]
-                    .as_str()
-                    .map(str::to_owned)
-                    .or_else(|| self.auto_plan_turn.native_id.clone())
-            },
-        }
-    }
-
-    fn codex_target_is_current(&self, target: &CodexRefusalTarget) -> bool {
-        self.auto_plan_turn.write_id == target.write_id
-            && !target
-                .native_id
-                .as_ref()
-                .zip(self.auto_plan_turn.native_id.as_ref())
-                .is_some_and(|(target, current)| target != current)
-    }
-
-    fn latch_codex_refusal(&mut self, target: &CodexRefusalTarget) {
-        if self.auto_plan_turn.write_id != target.write_id {
-            return;
-        }
-        if let Some(id) = &target.native_id {
-            self.auto_plan_turn.declined.insert(id.clone());
-        } else {
-            self.auto_plan_refused = true;
-        }
-    }
-}
-
-/// Claude replays a single text block as a string; images/multiple blocks
-/// retain their array representation. Compare the actual provider payload.
-fn replay_content(content: &Value) -> Value {
-    if let Some(blocks) = content.as_array() {
-        if blocks.len() == 1 && blocks[0]["type"] == "text" {
-            return blocks[0]["text"].clone();
-        }
-    }
-    content.clone()
-}
-
 #[derive(Debug)]
 struct CodexAppSession {
     thread_id: String,
@@ -996,24 +749,12 @@ impl ChatSession {
         if self.cut_off == CutOff::No {
             self.turn_stopped = false;
         }
-        self.auto_plan_refused = false;
         self.busy = true;
         self.last_active = Instant::now();
     }
 
     /// The agent reached its own full stop. The clock starts now.
     fn turn_ended(&mut self) {
-        // Clearing an unanswered current confirmation is a refusal too. An
-        // older buffered end can cancel its card while a newer target runs.
-        let cancelled: Vec<_> = self
-            .codex
-            .as_ref()
-            .into_iter()
-            .flat_map(|codex| codex.elicitations.values().map(|p| p.target.clone()))
-            .collect();
-        for target in cancelled {
-            self.latch_codex_refusal(&target);
-        }
         if let Some(codex) = self.codex.as_mut() {
             codex.elicitations.clear();
             codex.mcp_calls.clear();
@@ -1361,15 +1102,14 @@ pub struct ChatManager {
     /// asynchronous. Retain the child until the worker reaper observes exit.
     ending_workers: Mutex<HashMap<String, Arc<Mutex<ChatSession>>>>,
     /// Latest real launch per key, retained after a natural one-shot exit.
-    /// Updated under the session table in grant_capability. A buffered clean
-    /// full stop can then distinguish that exit from a replacement launch.
-    auto_plan_launches: Mutex<HashMap<String, String>>,
-    /// Leaf map: its guard is never held while acquiring any other lock.
-    /// Evidence carries the atomic itself, so ledger commit takes no chat lock.
+    /// Updated under the session table in grant_capability. A provider event
+    /// that learns a native session id (`record_provider_event`) counts only
+    /// while its launch is this one.
+    current_launches: Mutex<HashMap<String, String>>,
+    /// Leaf map: its guard is never held while acquiring any other lock. A
+    /// reader holds the atomic itself, so it checks a Stop without any chat
+    /// lock.
     stop_epochs: Mutex<HashMap<String, Arc<std::sync::atomic::AtomicU64>>>,
-    /// Leaf map, like stop_epochs. Every real prompt start advances this
-    /// under its own writer lock, before any bytes can reach the provider.
-    turn_sequences: Mutex<HashMap<String, Arc<std::sync::atomic::AtomicU64>>>,
     /// How each running agent was last started — see `StartContext`. Keyed by
     /// process key, so each chat resumes independently.
     starts: Mutex<HashMap<String, StartContext>>,
@@ -1395,9 +1135,6 @@ pub struct ChatManager {
     /// queue while they could not be written (`record_unsent`), as (chat,
     /// turn id): written once the profile folder is back (`settle_unsent`).
     unsent: Mutex<Vec<(String, String)>>,
-    /// What the person sent, as the browser handed it over — see
-    /// `TurnEvidence`. Newest last, bounded.
-    evidence: Mutex<VecDeque<TurnEvidence>>,
     /// Each running agent's hook credential — see `LaunchCapability`. Keyed
     /// by process key.
     capabilities: Mutex<HashMap<String, LaunchCapability>>,
@@ -1519,29 +1256,6 @@ fn mint_capability() -> String {
     )
 }
 
-/// One message as the person sent it: their words BEFORE the host dressed
-/// them for the agent (a lead's roster refresh, a model handoff), and the
-/// plans their screen showed at that moment. Recorded only on the browser's
-/// send and start commands, so nothing an agent, a notification or a gate
-/// answer produces can ever have any.
-#[derive(Clone, Debug)]
-struct TurnEvidence {
-    chat_key: String,
-    turn_id: String,
-    text: String,
-    /// What each part saw: one list per coalesced send, never merged.
-    parts_seen: Vec<Vec<crate::orchestration::SeenPlan>>,
-}
-
-/// Enough for every chat's queue to hold a few messages each.
-const EVIDENCE_KEPT: usize = 256;
-
-/// Turn ids the host gives a person's own message. Notifications, receipts
-/// and host continuations never carry one.
-fn is_person_turn_id(turn_id: &str) -> bool {
-    turn_id.starts_with("user-") || turn_id.starts_with("octiq-user-")
-}
-
 impl ChatManager {
     fn native_write(&self, key: &str) -> Arc<Mutex<()>> {
         let mut writes = self.native_writes.lock().unwrap_or_else(|e| e.into_inner());
@@ -1565,36 +1279,18 @@ impl ChatManager {
             .clone()
     }
 
-    fn turn_sequence(&self, key: &str) -> Arc<std::sync::atomic::AtomicU64> {
-        self.turn_sequences
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .entry(key.into())
-            .or_default()
-            .clone()
-    }
-
-    /// Observing an autonomous turn vetoes earlier clean ends, but never
-    /// restores launch evidence a Stop revoked. Its own clean end qualifies
-    /// only if evidence is still intact since the last real host prompt.
-    fn note_observed_turn(&self, key: &str) {
-        self.turn_sequence(key)
-            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-    }
-
     /// Called only before a real host prompt write, under the own writer's
-    /// lock. Enqueue and observed agent output are not prompt writes.
-    /// Persistent processes regain launch evidence after Stop here, never
-    /// while consuming a buffered init or the cut-off full stop.
-    fn start_auto_plan_turn(&self, key: &str, session: &ChatSession) {
-        self.note_observed_turn(key);
+    /// lock. Persistent processes regain their launch here after a Stop took
+    /// it (`revoke_launch`), never while consuming a buffered init or the
+    /// cut-off full stop.
+    fn regrant_launch(&self, key: &str, session: &ChatSession) {
         if provider_for(session.agent)
             .capabilities()
             .input
             .accepts_stdin()
         {
             let mut launches = self
-                .auto_plan_launches
+                .current_launches
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
             // A stale writer cannot replace a newer process's identity.
@@ -1604,16 +1300,16 @@ impl ChatManager {
         }
     }
 
-    /// No chat lock is needed to veto a staged approval. The leaf map guard
-    /// is gone before touching the atomic or the separate leaf launches map.
-    /// Natural reaping alone keeps both epoch and launch evidence unchanged.
-    fn revoke_auto_plan(&self, key: &str) {
+    /// A Stop or a replacement launch: forget the launch and advance the
+    /// epoch, with no chat lock. The leaf map guard is gone before touching
+    /// the atomic. Natural reaping alone keeps both unchanged.
+    fn revoke_launch(&self, key: &str) {
         let epoch = self.stop_epoch(key);
-        self.auto_plan_launches
+        self.current_launches
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(key);
-        // Capture reads epoch THEN launch. Remove launch BEFORE advancing
+        // A reader captures epoch THEN launch. Remove launch BEFORE advancing
         // epoch, so an old writer can never capture the post-Stop epoch
         // together with a still-valid launch and bless already stopped work.
         epoch.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -1682,13 +1378,9 @@ impl ChatManager {
         chat_key: &str,
         launch_id: &str,
     ) -> String {
-        self.revoke_auto_plan(session_key);
-        // A new launch starts a fresh writer (including a one-shot resume),
-        // before it can execute its command-line prompt. The table is held.
-        self.turn_sequence(session_key)
-            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.revoke_launch(session_key);
         let secret = mint_capability();
-        if let Ok(mut launches) = self.auto_plan_launches.lock() {
+        if let Ok(mut launches) = self.current_launches.lock() {
             launches.insert(session_key.into(), launch_id.into());
         }
         if let Ok(mut capabilities) = self.capabilities.lock() {
@@ -1703,97 +1395,6 @@ impl ChatManager {
             );
         }
         secret
-    }
-
-    /// Keep the person's own words for a message the browser is sending. A
-    /// retried send of the same turn keeps what was first recorded.
-    pub(crate) fn note_person_turn(
-        &self,
-        chat_key: &str,
-        turn_id: &str,
-        text: &str,
-        seen_plans: Vec<crate::orchestration::SeenPlan>,
-    ) {
-        if !is_person_turn_id(turn_id) {
-            return;
-        }
-        let Ok(mut kept) = self.evidence.lock() else {
-            return;
-        };
-        if kept
-            .iter()
-            .any(|item| item.chat_key == chat_key && item.turn_id == turn_id)
-        {
-            return;
-        }
-        kept.push_back(TurnEvidence {
-            chat_key: chat_key.into(),
-            turn_id: turn_id.into(),
-            text: text.into(),
-            parts_seen: vec![seen_plans],
-        });
-        while kept.len() > EVIDENCE_KEPT {
-            kept.pop_front();
-        }
-    }
-
-    /// A follow-up joined a queued message (`QueuedTurn::append`): the
-    /// person's words and what they saw join its evidence the same way, so
-    /// the unit is judged whole — "approve" then "but change X" is one turn.
-    fn join_person_turn(&self, chat_key: &str, target: &str, source: &str) {
-        let Ok(mut kept) = self.evidence.lock() else {
-            return;
-        };
-        let find = |kept: &VecDeque<TurnEvidence>, id: &str| {
-            kept.iter()
-                .position(|item| item.chat_key == chat_key && item.turn_id == id)
-        };
-        let later = match find(&kept, source) {
-            Some(at) => kept.remove(at),
-            None => None,
-        };
-        let Some(at) = find(&kept, target) else {
-            return;
-        };
-        let joined = &mut kept[at];
-        match later {
-            Some(later) => {
-                joined.text.push('\n');
-                joined.text.push_str(&later.text);
-                joined.parts_seen.extend(later.parts_seen);
-            }
-            // A part the host never saw the person's words for makes the
-            // whole unit unreadable as consent, and it saw no plan.
-            None => {
-                joined.text.push_str("\n\u{fffd}");
-                joined.parts_seen.push(Vec::new());
-            }
-        }
-    }
-
-    /// The message this chat's agent is answering right now, if the person
-    /// typed it. `None` while idle, and for any turn the host started itself.
-    pub(crate) fn person_turn(&self, chat_key: &str) -> Option<crate::orchestration::PersonTurn> {
-        let turn_id = {
-            let sessions = self.sessions.lock().ok()?;
-            let session = sessions.get(chat_key)?.lock().ok()?;
-            if !session.busy {
-                return None;
-            }
-            session.answering.clone()?
-        };
-        if !is_person_turn_id(&turn_id) {
-            return None;
-        }
-        let kept = self.evidence.lock().ok()?;
-        let item = kept
-            .iter()
-            .find(|item| item.chat_key == chat_key && item.turn_id == turn_id)?;
-        Some(crate::orchestration::PersonTurn {
-            turn_id,
-            text: item.text.clone(),
-            parts_seen: item.parts_seen.clone(),
-        })
     }
 
     pub(crate) fn with_saved_questions(path: std::path::PathBuf) -> Self {
@@ -2066,65 +1667,6 @@ impl ChatManager {
 
     fn start_context(&self, session_key: &str) -> Option<StartContext> {
         self.starts.lock().ok()?.get(session_key).cloned()
-    }
-
-    /// A Pi tool call reached the gate. Takes the session lock for an instant
-    /// (no ledger, no await). `asked` marks a call that will park on the
-    /// person's card. None for a launch that is not the running one: nothing
-    /// of the current turn can depend on it.
-    pub(crate) fn pi_call_begin(
-        &self,
-        session_key: &str,
-        launch_id: Option<&str>,
-        asked: bool,
-    ) -> Option<PiCallTurn> {
-        let session = self.sessions.lock().ok()?.get(session_key).cloned()?;
-        let mut session = session.lock().ok()?;
-        if launch_id.is_some_and(|id| id != session.launch_id) {
-            return None;
-        }
-        if asked {
-            session.auto_plan_turn.open_asks += 1;
-        }
-        Some(PiCallTurn {
-            launch_id: session.launch_id.clone(),
-            write_id: session.auto_plan_turn.write_id,
-            sequence: self
-                .turn_sequence(session_key)
-                .load(std::sync::atomic::Ordering::SeqCst),
-            asked,
-        })
-    }
-
-    /// The gate answered. A refusal (the host's rule, an impostor, the
-    /// person's Deny, a card nobody answered) latches the current turn; an
-    /// allow changes nothing. An answer for another launch, prompt or turn
-    /// touches nothing.
-    pub(crate) fn pi_call_end(&self, session_key: &str, call: &PiCallTurn, refused: bool) {
-        let Some(session) = self
-            .sessions
-            .lock()
-            .ok()
-            .and_then(|s| s.get(session_key).cloned())
-        else {
-            return;
-        };
-        let mut session = session.lock().unwrap_or_else(|e| e.into_inner());
-        let current = session.launch_id == call.launch_id
-            && session.auto_plan_turn.write_id == call.write_id
-            && self
-                .turn_sequence(session_key)
-                .load(std::sync::atomic::Ordering::SeqCst)
-                == call.sequence;
-        if !current {
-            return;
-        }
-        if call.asked {
-            session.auto_plan_turn.open_asks = session.auto_plan_turn.open_asks.saturating_sub(1);
-        }
-        if refused {
-            session.auto_plan_refused = true;
-        }
     }
 
     /// The folders a chat works in, the working directory first: where a Pi
@@ -3272,8 +2814,8 @@ enum WrapUpEnded {
     },
 }
 
-/// Turn ids the host gives a wrap-up. Not a person's own (`is_person_turn_id`,
-/// `QueuedTurn::is_ordinary_person_turn`), so the queue never folds a message
+/// Turn ids the host gives a wrap-up. Not a person's own
+/// (`QueuedTurn::is_ordinary_person_turn`), so the queue never folds a message
 /// into the wrap-up or the wrap-up into a message: each stays its own turn,
 /// with its own ✕.
 pub(crate) const COMPLETION_TURN_PREFIX: &str = "octiq-complete-";
@@ -5104,9 +4646,6 @@ fn start_session_with_recovery(
         cut_off: CutOff::No,
         stop_unanswered: false,
         turn_stopped: false,
-        auto_plan_refused: false,
-        auto_plan_turn: AutoPlanTurn::default(),
-        auto_plan_attribution: AutoPlanAttribution::Ready,
         leaving: None,
         first_turn_held: mcp_ready.is_some() && writes_first_prompt,
     }));
@@ -5210,7 +4749,6 @@ fn start_session_with_recovery(
             let mut usage_meter = crate::agent_usage::Meter::default();
             let mut denied_actions = DeniedActions::default();
             let mut pi_turn = PiTurn::default();
-            let mut auto_plan_refused = false;
             let prelude = app_server_prelude
                 .into_iter()
                 .map(|message| Ok(message.to_string()));
@@ -5293,10 +4831,6 @@ fn start_session_with_recovery(
                                 })
                             {
                                 continue;
-                            }
-                            if let Ok(mut session) = asking.lock() {
-                                session.auto_plan_attribution.observe(&event);
-                                session.auto_plan_turn.observe_codex(&event);
                             }
                             if let Some(turn_id) =
                                 crate::codex_app_server::turn_id_from_response(&event)
@@ -5463,9 +4997,6 @@ fn start_session_with_recovery(
                             {
                                 eprintln!("chat: cannot record background work: {error}");
                             }
-                            if !transport.is_app_server() {
-                                session.auto_plan_attribution.observe(&event);
-                            }
                             // A turn nobody wrote for: Claude woke itself when
                             // its background work finished. Until this, the
                             // session read idle through the whole turn, so
@@ -5474,7 +5005,6 @@ fn start_session_with_recovery(
                             // clock had run since the previous full stop,
                             // ended the worker mid-report (feedback 4c7f5647).
                             if observed.turn_opened && !session.busy {
-                                reading.note_observed_turn(&session_key);
                                 session.turn_started();
                             }
                         }
@@ -5487,7 +5017,6 @@ fn start_session_with_recovery(
                                 .map(|(name, input)| (name.as_str(), input));
                             let refused = event.get("subtype").and_then(Value::as_str)
                                 == Some("permission_denied");
-                            auto_plan_refused |= refused;
                             let owner = refused
                                 .then(|| reading.orchestrations.refusal_owner(&key))
                                 .flatten();
@@ -5598,7 +5127,6 @@ fn start_session_with_recovery(
                         // Set only by the full stop of a completion's wrap-up
                         // turn, and acted on once that full stop is recorded.
                         let mut wrap_up = None;
-                        let mut auto_plan_end = None;
                         let finished_turn = observed.turn_finished;
                         if observed.turn_finished {
                             native_recovery_turn = false;
@@ -5620,19 +5148,8 @@ fn start_session_with_recovery(
                             let clean = ended_cleanly(stream_provider.kind(), &event, went_badly);
                             if let Ok(mut s) = asking.lock() {
                                 reading.questions.detach_launch(&s.launch_id);
-                                ((wrap_up, refused), auto_plan_end) = end_turn_for_auto_plan(
-                                    &reading,
-                                    &session_key,
-                                    &key,
-                                    &mut s,
-                                    clean,
-                                    auto_plan_refused
-                                        || event
-                                            .get("permission_denials")
-                                            .and_then(Value::as_array)
-                                            .is_some_and(|denials| !denials.is_empty()),
-                                );
-                                auto_plan_refused = false;
+                                (wrap_up, refused) =
+                                    end_turn_locked(&reading, &session_key, &key, &mut s, clean);
                             }
                             if let Some(why) = refused {
                                 // Nothing behind it can go either, and words
@@ -5740,15 +5257,6 @@ fn start_session_with_recovery(
                         );
                         // After the full stop is in the transcript and on the
                         // bus: the tick is the last thing said about the turn.
-                        // All chat locks are released before auto approval takes
-                        // the ledger; Stop can veto through the captured epoch.
-                        if let Some(ended) = auto_plan_end {
-                            if let Err(error) =
-                                reading.orchestrations.auto_approve_at_turn_end(ended)
-                            {
-                                eprintln!("orchestration: automatic plan approval failed: {error}");
-                            }
-                        }
                         if let Some(ended) = wrap_up {
                             settle_wrap_up(&reading, &session_key, &asking, ended);
                         }
@@ -6269,7 +5777,7 @@ fn record_provider_event(
         // advancing epoch, so a post-Stop epoch cannot bless an old launch.
         let seen = epoch.load(std::sync::atomic::Ordering::SeqCst);
         if session.cut_off == CutOff::Ended
-            || manager.auto_plan_launches.lock().ok()?.get(session_key) != Some(&session.launch_id)
+            || manager.current_launches.lock().ok()?.get(session_key) != Some(&session.launch_id)
         {
             return None;
         }
@@ -6355,7 +5863,7 @@ fn write_user_message_locked(
     // And the invariant of `Leaving`, for the same reason: a registered
     // agent that is being removed, or was, is not given another turn.
     session.not_leaving()?;
-    let mut payload = if let Some(codex) = session.codex.as_mut() {
+    let payload = if let Some(codex) = session.codex.as_mut() {
         let id = codex.request_id("turn");
         let text = if codex.has_octiq_mcp {
             routed_prompt(ChatAgent::Codex, text)
@@ -6389,13 +5897,7 @@ fn write_user_message_locked(
         .stdin
         .as_ref()
         .ok_or("this chat does not take more input")?;
-    session
-        .auto_plan_attribution
-        .prompt(session.agent, session.codex.is_some(), &mut payload);
-    session
-        .auto_plan_turn
-        .prompt(session.codex.is_some(), &payload);
-    manager.start_auto_plan_turn(session_key, session);
+    manager.regrant_launch(session_key, session);
     let stdin = session.stdin.as_mut().expect("stdin checked above");
     writeln!(stdin, "{payload}").map_err(|e| e.to_string())?;
     stdin.flush().map_err(|e| e.to_string())?;
@@ -6412,109 +5914,6 @@ fn write_user_message_locked(
 /// not reached its full stop. Every caller checks first and queues instead,
 /// so nobody is meant to read this.
 const STILL_STOPPING: &str = "this chat is still stopping its last turn";
-
-/// Captured under the own writer's existing session lock. After that lock
-/// is released, approval reads ONLY these atomics. Stop and every next turn
-/// veto the old full stop, even if that next turn never changes the plan.
-pub(crate) struct CleanTurnEnd {
-    pub(crate) chat_key: String,
-    launch_id: String,
-    stop_epoch: Arc<std::sync::atomic::AtomicU64>,
-    epoch: u64,
-    turn_sequence: Arc<std::sync::atomic::AtomicU64>,
-    sequence: u64,
-}
-
-pub(crate) const AUTO_PLAN_REVOKED: &str = "automatic plan approval was revoked";
-
-impl CleanTurnEnd {
-    /// The first ledger snapshot may use only evidence with no later turn
-    /// and no intervening Stop. No chat or leaf-map lock is acquired here.
-    pub(crate) fn unchanged(&self) -> bool {
-        self.turn_sequence.load(std::sync::atomic::Ordering::SeqCst) == self.sequence
-            && self.stop_epoch.load(std::sync::atomic::Ordering::SeqCst) == self.epoch
-    }
-
-    /// Linearization point after the staged write, immediately before rename.
-    /// Bracket the epoch CAS with sequence checks. As the sequence only grows,
-    /// equal checks prove no turn crossed that CAS; an earlier Stop or turn
-    /// wins, and a later one does not undo an already committed decision.
-    pub(crate) fn decide(&self) -> bool {
-        debug_assert!(!self.launch_id.is_empty());
-        self.turn_sequence.load(std::sync::atomic::Ordering::SeqCst) == self.sequence
-            && self
-                .stop_epoch
-                .compare_exchange(
-                    self.epoch,
-                    self.epoch,
-                    std::sync::atomic::Ordering::SeqCst,
-                    std::sync::atomic::Ordering::SeqCst,
-                )
-                .is_ok()
-            && self.turn_sequence.load(std::sync::atomic::Ordering::SeqCst) == self.sequence
-    }
-}
-
-fn end_turn_for_auto_plan(
-    manager: &ChatManager,
-    session_key: &str,
-    stream_key: &str,
-    session: &mut ChatSession,
-    clean: bool,
-    refused: bool,
-) -> ((Option<WrapUpEnded>, Option<String>), Option<CleanTurnEnd>) {
-    // Check BEFORE end_turn_locked clears the Stop marker. A host notification
-    // is a normal turn here; a room seat's process key is never its chat key.
-    let eligible = clean
-        && !refused
-        && !session.auto_plan_refused
-        && !session.auto_plan_turn.refused()
-        && session.auto_plan_turn.open_asks == 0
-        && !session.codex.as_ref().is_some_and(|codex| {
-            codex.elicitations.values().any(|p| session.codex_target_is_current(&p.target))
-        })
-        && session.auto_plan_attribution.attributable()
-        // An earlier buffered result may have marked the host idle. Positive
-        // native correlation still proves this prompt's end; Ready alone
-        // needs busy so a duplicate full stop cannot create more evidence.
-        && (session.busy || !matches!(session.auto_plan_attribution, AutoPlanAttribution::Ready))
-        && session.cut_off == CutOff::No
-        && session_key == stream_key;
-    // Both maps are leaves. The epoch is captured before checking the
-    // launch, so a concurrent replacement/removal cannot bless old evidence
-    // with its new epoch. A naturally reaped one-shot may still own stdout.
-    let stop_epoch = manager.stop_epoch(session_key);
-    let epoch = stop_epoch.load(std::sync::atomic::Ordering::SeqCst);
-    let turn_sequence = manager.turn_sequence(session_key);
-    let sequence = turn_sequence.load(std::sync::atomic::Ordering::SeqCst);
-    let current_launch = manager
-        .auto_plan_launches
-        .lock()
-        .is_ok_and(|launches| launches.get(session_key) == Some(&session.launch_id));
-    let successful_exit = session
-        .child
-        .try_wait()
-        .is_ok_and(|exit| exit.is_none_or(|status| status.success()));
-    let ended = (eligible && current_launch && successful_exit).then(|| CleanTurnEnd {
-        chat_key: stream_key.into(),
-        launch_id: session.launch_id.clone(),
-        stop_epoch,
-        epoch,
-        turn_sequence,
-        sequence,
-    });
-    if eligible {
-        session.auto_plan_attribution = AutoPlanAttribution::Ready;
-    } else if session.auto_plan_attribution.attributable()
-        && !matches!(session.auto_plan_attribution, AutoPlanAttribution::Ready)
-    {
-        // The correlated turn ended unsuccessfully/refused. Its echo or native
-        // completion cannot be reused to bless a later autonomous full stop.
-        session.auto_plan_attribution = AutoPlanAttribution::Unattributed;
-    }
-    let result = end_turn_locked(manager, session_key, stream_key, session, clean);
-    (result, ended)
-}
 
 /// A turn reached its full stop: end it, decide a completion whose wrap-up
 /// it was, and hand over the next queued message, all under the session lock
@@ -6648,7 +6047,7 @@ fn grace_ran_out_with(
                 .unwrap_or_else(|e| e.into_inner())
                 .insert(session_key.to_string());
         }
-        manager.revoke_auto_plan(session_key);
+        manager.revoke_launch(session_key);
         sessions.remove(session_key);
         drop(sessions);
         stop_process(manager, session_key, &mut guard);
@@ -7563,7 +6962,6 @@ fn queue_waiting_turn(
     record_durable_user_turn_with_append(stream_key, turn_id, text, images, append_to);
     record_delivery(stream_key, Some(turn_id), "queued");
     if let QueueTurnResult::Appended { target, source } = outcome {
-        manager.join_person_turn(stream_key, &target, &source);
         record_appended_turn(stream_key, &target, &source);
     }
     Ok(())
@@ -7695,7 +7093,7 @@ pub fn chat_start_queued_impl(
         .lock()
         .map_err(|e| e.to_string())?
         .insert(session_key.clone());
-    manager.revoke_auto_plan(&session_key);
+    manager.revoke_launch(&session_key);
     guard.cut_off = CutOff::Ended;
     sessions.remove(&session_key);
     guard.stdin.take();
@@ -8154,7 +7552,7 @@ fn close_completed(
                     Unticked::Unsaved(why) => could_not_mark_done(&why),
                 })?;
             drop(running);
-            manager.revoke_auto_plan(key);
+            manager.revoke_launch(key);
             sessions.remove(key);
             // Said here, so nothing a later start says can come before it.
             announce_index_change(id, false);
@@ -8403,10 +7801,12 @@ mod question_delivery_tests;
 #[cfg(test)]
 mod completion_tests;
 
+/// Stop against a launch: its epoch, its revoked launch, the queue it keeps.
+#[cfg(test)]
+mod stop_launch_tests;
+
 /// A registered agent's own conversation and its removal (review of
 /// 931b5f0, H4): a prompt and a removal never both go through.
 #[cfg(test)]
 mod leaving_tests;
 
-#[cfg(test)]
-mod auto_plan_tests;

@@ -8,7 +8,6 @@ pub(super) struct Pending {
     _cancel: tokio::sync::oneshot::Sender<()>,
     item_id: Option<String>,
     started: Instant,
-    pub(super) target: CodexRefusalTarget,
 }
 
 // A native cancel result has no reason field. Carry the host's actual reason
@@ -17,10 +16,8 @@ fn unanswered(
     guard: &mut ChatSession,
     key: &str,
     item_id: Option<String>,
-    target: &CodexRefusalTarget,
     reason: &str,
 ) {
-    guard.latch_codex_refusal(target);
     let text = format!("MCP confirmation was not answered: {reason}. No approval was given; this was not a user cancellation.");
     let Some(codex) = guard.codex.as_mut() else {
         return;
@@ -135,7 +132,6 @@ pub(super) fn resolved(session: &Arc<Mutex<ChatSession>>, key: &str, request_id:
                 &mut guard,
                 key,
                 pending.item_id,
-                &pending.target,
                 &format!(
                     "Codex closed the confirmation after {} ms before the host received an answer",
                     pending.started.elapsed().as_millis()
@@ -152,7 +148,7 @@ pub(super) fn answer(
     request_id: Value,
     params: Value,
 ) {
-    let (tool, item_id, target) = session
+    let (tool, item_id) = session
         .lock()
         .ok()
         .map(|guard| {
@@ -166,12 +162,10 @@ pub(super) fn answer(
                     .or_else(|| call.and_then(|(_, item)| item["tool"].as_str()))
                     .map(str::to_owned),
                 call.map(|(id, _)| id.to_owned()),
-                Some(guard.codex_refusal_target(&params)),
             )
         })
         .unwrap_or_default();
     if !confirmation(&params) {
-        latch_codex_refusal(session, target.as_ref());
         // Explicitly report the supported boundary instead of a misleading
         // generic "user rejected" resulting from an unknown-method error.
         emit_status(ChatAgent::Codex, ChatStatus {
@@ -182,7 +176,6 @@ pub(super) fn answer(
         return;
     }
     let Some(rt) = rt else {
-        latch_codex_refusal(session, target.as_ref());
         write_codex_response(session, &request_id, response("cancel"));
         return;
     };
@@ -196,9 +189,6 @@ pub(super) fn answer(
         write_codex_response(session, &request_id, response("cancel"));
         return;
     }
-    // Even missing attribution is evidence only. Bind an unknown request to
-    // the current write rather than changing its permission flow.
-    let target = target.unwrap_or_else(|| guard.codex_refusal_target(&Value::Null));
     let Some(codex) = guard.codex.as_mut() else {
         return;
     };
@@ -208,7 +198,6 @@ pub(super) fn answer(
             _cancel: tx,
             item_id: item_id.clone(),
             started: Instant::now(),
-            target,
         },
     );
     drop(guard);
@@ -252,24 +241,17 @@ pub(super) fn answer(
         let Some(codex) = guard.codex.as_mut() else {
             return;
         };
-        let Some(pending) = codex.elicitations.remove(&request_id.to_string()) else {
+        if codex.elicitations.remove(&request_id.to_string()).is_none() {
             return;
-        };
-        // Claiming the pending request controls routing, as before auto-plan.
-        // Attribution affects only evidence; it cannot hide a card, discard
-        // its answer or suppress the existing cancellation diagnostics.
-        let target = &pending.target;
+        }
         if answer.decision != "allow" && answer.reason != crate::permission::DENIED {
-            unanswered(&mut guard, &key, item_id, target, &answer.reason);
+            unanswered(&mut guard, &key, item_id, &answer.reason);
         }
         let action = match answer.decision {
             "allow" => "accept",
             "deny" if answer.reason == crate::permission::DENIED => "decline",
             _ => "cancel",
         };
-        if action != "accept" {
-            guard.latch_codex_refusal(target);
-        }
         if let Some(stdin) = guard.stdin.as_mut() {
             let _ = write_json_line(
                 stdin,
@@ -307,7 +289,6 @@ mod tests {
                 .as_mut()
                 .unwrap()
                 .active_turn_id = Some("turn-1".into());
-            session.lock().unwrap().auto_plan_turn.native_id = Some("turn-1".into());
             Self {
                 svc,
                 key,
@@ -408,8 +389,6 @@ mod tests {
         params
     }
 
-    // Person-facing routing must not depend on auto-plan evidence. This chat
-    // has no standing consent; the same fixture also ran on 4497b0a.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn child_thread_confirmation_preserves_card_and_answer_routing() {
         for (thread, turn) in [
@@ -597,10 +576,6 @@ mod tests {
                 json!({ "id": id, "result": expected })
             );
             assert!(chat.cards().is_empty());
-            assert_eq!(
-                chat.session.lock().unwrap().auto_plan_turn.refused(),
-                expected == response("decline")
-            );
         }
     }
 
@@ -641,10 +616,6 @@ mod tests {
             } else {
                 assert_eq!(chat.written().await["result"], response("cancel"));
             }
-            assert!(
-                chat.session.lock().unwrap().auto_plan_turn.refused(),
-                "{kind}"
-            );
         }
     }
 
@@ -709,22 +680,14 @@ mod tests {
                 // or cancellation; unsupported/no-runtime remain cancel.
                 write_codex_response(&chat.session, &json!(99), json!({"barrier":true}));
                 assert_eq!(chat.written().await["id"], 99);
-                let guard = chat.session.lock().unwrap();
-                assert_eq!(guard.auto_plan_turn.refused(), thread == "child-thread");
             }
         }
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn child_decline_without_parent_correlation_stays_closed_after_response() {
+    async fn a_confirmation_without_parent_correlation_still_gets_its_card_and_decline() {
         for child in [false, true] {
             let mut chat = Chat::new();
-            {
-                let mut guard = chat.session.lock().unwrap();
-                guard
-                    .auto_plan_turn
-                    .prompt(true, &json!({"id":"parent-start"}));
-            }
             let mut params = approval();
             if child {
                 params["threadId"] = json!("child-thread");
@@ -742,76 +705,37 @@ mod tests {
                 false,
             ));
             assert_eq!(chat.written().await["result"], response("decline"));
-            let mut guard = chat.session.lock().unwrap();
-            assert!(guard.auto_plan_refused);
-            guard.auto_plan_turn.observe_codex(
-                &json!({"id":"parent-start", "result":{"turn":{"id":"parent-turn"}}}),
-            );
-            assert!(
-                guard.auto_plan_refused,
-                "later correlation cannot clear an unknown decline"
-            );
         }
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn late_confirmation_answer_or_resolution_cannot_latch_a_new_write() {
+    async fn a_late_confirmation_answer_or_resolution_is_still_routed_after_a_new_write() {
         for thread in ["thread-1", "child-thread"] {
             for resolution in [false, true] {
-                for already_refused in [false, true] {
-                    let mut chat = Chat::new();
-                    let mut params = approval();
-                    params["threadId"] = json!(thread);
-                    chat.ask(json!(91), params, true);
-                    let card = chat.card().await;
-                    // Keep the old pending request across a new real write.
-                    // Routing still answers it; only evidence ignores it.
-                    {
-                        let mut guard = chat.session.lock().unwrap();
-                        guard
-                            .auto_plan_turn
-                            .prompt(true, &json!({"id":"new-request"}));
-                        guard.auto_plan_turn.observe_codex(
-                            &json!({"id":"new-request", "result":{"turn":{"id":"new-turn"}}}),
-                        );
-                        guard.turn_started();
-                        if already_refused {
-                            let target = guard.codex_refusal_target(&json!({"turnId":"new-turn"}));
-                            guard.latch_codex_refusal(&target);
-                        }
-                    }
-                    if resolution {
-                        resolved(&chat.session, &chat.key, &json!(91));
-                        assert_eq!(chat.written().await["method"], "turn/steer");
-                    } else {
-                        assert!(crate::permission::decide(
-                            card["id"].as_str().unwrap(),
-                            crate::permission::Decision::Deny,
-                            false,
-                        ));
-                        assert_eq!(
-                            chat.written().await,
-                            json!({"id":91, "result":response("decline")})
-                        );
-                    }
-                    chat.cleared().await;
-                    let guard = chat.session.lock().unwrap();
-                    assert!(!guard.auto_plan_refused);
-                    assert_eq!(guard.auto_plan_turn.refused(), already_refused);
-                    assert_eq!(guard.auto_plan_turn.native_id.as_deref(), Some("new-turn"));
+                let mut chat = Chat::new();
+                let mut params = approval();
+                params["threadId"] = json!(thread);
+                chat.ask(json!(91), params, true);
+                let card = chat.card().await;
+                // Keep the old pending request across a new real write.
+                chat.session.lock().unwrap().turn_started();
+                if resolution {
+                    resolved(&chat.session, &chat.key, &json!(91));
+                    assert_eq!(chat.written().await["method"], "turn/steer");
+                } else {
+                    assert!(crate::permission::decide(
+                        card["id"].as_str().unwrap(),
+                        crate::permission::Decision::Deny,
+                        false,
+                    ));
+                    assert_eq!(
+                        chat.written().await,
+                        json!({"id":91, "result":response("decline")})
+                    );
                 }
+                chat.cleared().await;
             }
         }
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn clearing_current_confirmation_at_buffered_end_preserves_its_refusal() {
-        let chat = Chat::new();
-        chat.ask(json!(92), approval(), true);
-        chat.card().await;
-        chat.session.lock().unwrap().turn_ended();
-        chat.cleared().await;
-        assert!(chat.session.lock().unwrap().auto_plan_turn.refused());
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

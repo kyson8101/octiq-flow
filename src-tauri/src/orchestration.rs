@@ -29,14 +29,12 @@ pub mod approval;
 #[cfg(test)]
 mod approval_tests;
 mod archive;
-pub mod auto_plan;
 pub mod automation;
 pub mod batches;
 pub mod bridge;
 pub mod brief;
 pub mod cleanup_request;
 mod cold;
-pub mod consent;
 mod criteria;
 pub mod destination;
 #[cfg(test)]
@@ -85,7 +83,7 @@ thread_local! {
     /// Whole writes of a ledger file made on this thread.
     pub(crate) static LEDGER_SAVES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
-pub use workspaces::{WorkspaceChoice, WriterBeside};
+pub use workspaces::WriterBeside;
 
 /// 5: finished runs' records may be in files of their own (`cold.rs`). A
 /// build that reads at most 4 refuses the ledger instead of loading it
@@ -161,13 +159,17 @@ pub struct Run {
     pub workspace_mode: WorkspaceMode,
     #[serde(default)]
     pub worker_defaults: Option<automation::WorkerDefaults>,
-    /// Agents mode: the lead's plan waits for the person, and no worker
-    /// starts on a task they have not approved. Absent on every other run.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub plan_approval: Option<PlanApproval>,
-    /// Derived on reads only; standing consent itself lives in the ledger.
-    #[serde(default, skip_deserializing, skip_serializing_if = "Option::is_none")]
-    pub auto_plan: Option<auto_plan::AutoPlan>,
+    /// Read from a ledger written before plan approval was removed
+    /// (2026-12-09) and never written again: whether that run's plan was
+    /// still `pending`. `host_approve_pending_plans` approves its unapproved
+    /// tasks once, at load, and clears this.
+    #[serde(
+        default,
+        rename = "planApproval",
+        deserialize_with = "legacy_plan_pending",
+        skip_serializing
+    )]
+    legacy_plan_pending: bool,
     pub created_at: i64,
     pub updated_at: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -188,143 +190,23 @@ pub struct Run {
     pub mission_delivery: Vec<mission::MissionDelivery>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum PlanStatus {
-    Pending,
-    Approved,
-    Rejected,
+/// Reads the `planApproval` an old ledger holds as one fact: it was still
+/// `pending`. Anything else, or nothing, is `false`; the rest of the record
+/// is dropped here, never kept.
+fn legacy_plan_pending<'de, D>(deserializer: D) -> Result<bool, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = Option::<serde_json::Value>::deserialize(deserializer)?;
+    Ok(value
+        .as_ref()
+        .and_then(|plan| plan.get("status"))
+        .and_then(serde_json::Value::as_str)
+        == Some("pending"))
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PlanApproval {
-    pub status: PlanStatus,
-    pub requested_at: i64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub decided_at: Option<i64>,
-    /// Which version of the plan is on screen. It moves on EVERY change to
-    /// what an approval would cover — a task added, revised or withdrawn, an
-    /// owner, a destination, a planned branch — because `mutate` recomputes
-    /// `scope` after each write (see `refresh_plan_revisions`). An approval
-    /// names the revision it saw, and a different one is refused.
-    #[serde(default)]
-    pub revision: u32,
-    /// When `revision` last moved.
-    #[serde(default)]
-    pub revised_at: i64,
-    /// Digest of the displayed scope `revision` stands for. Persisted so a
-    /// restart does not move every revision; the browser ignores it.
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub scope: String,
-    /// How the last approval was given, and the person's words when it was
-    /// given in chat. The evidence an approval rests on, kept with it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub consent: Option<PlanConsent>,
-    /// The person's most recent rejection from a plan card. Kept separately
-    /// from `consent`, which remains the evidence for the last approval when
-    /// a later amendment is rejected.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub rejection: Option<PlanRejection>,
-    /// Chat turns that have already approved a revision of this plan. One
-    /// message approves once: a replay or a retry never approves again.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub consent_turns: Vec<String>,
-}
-
-impl PlanApproval {
-    fn pending(now: i64) -> Self {
-        Self {
-            status: PlanStatus::Pending,
-            requested_at: now,
-            decided_at: None,
-            revision: 0,
-            revised_at: now,
-            scope: String::new(),
-            consent: None,
-            rejection: None,
-            consent_turns: Vec::new(),
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ConsentVia {
-    /// The Approve button on a plan card.
-    Button,
-    /// The person said so in the lead's chat, and the host checked it.
-    Conversation,
-    /// The person's persisted per-chat consent, checked at a clean turn end.
-    Standing,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PlanConsent {
-    pub via: ConsentVia,
-    /// The plan revision this approval covers.
-    pub revision: u32,
-    pub at: i64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub enabled_at: Option<i64>,
-    /// Whether standing consent also covered Full access tasks at decision.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub include_full: Option<bool>,
-    /// The person's own message, by its turn id and words.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub turn_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub words: Option<String>,
-    /// A button approval: which card was clicked ("chat" at the end of the
-    /// lead's chat, "panel" in the run panel) and how long that revision had
-    /// been on it. Evidence of what was actually shown, not only that a
-    /// click arrived (feedback 713786e9).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub surface: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub shown_ms: Option<u64>,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PlanRejection {
-    /// A person-only browser command is the sole writer of this record.
-    pub by: String,
-    pub revision: u32,
-    pub at: i64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reason: Option<String>,
-    /// The exact top-level tasks in the rejected revision.
-    pub task_ids: Vec<String>,
-    /// Tasks in that revision which had an earlier approved state restored
-    /// instead of being withdrawn.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub restored_task_ids: Vec<String>,
-    pub surface: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub shown_ms: Option<u64>,
-}
-
-/// Where a plan card was clicked, and how long it had shown the revision.
-#[derive(Clone, Debug)]
-pub struct CardView {
-    pub surface: String,
-    /// Since this revision appeared on the card, by opening or by a change.
-    pub shown_ms: Option<u64>,
-    /// Since this revision REPLACED another one on the same card; None when
-    /// the card opened on it.
-    pub updated_ms: Option<u64>,
-}
-
-/// A revision that replaced another on the card less than this long before
-/// Approve was clicked had only just replaced the one the person was reading.
-/// The card holds its button this long after a change; the host refuses
-/// anything quicker.
-pub const PLAN_SETTLE_MS: u64 = 1_500;
-
-/// A lead's change to a task of a plan still waiting for approval. `None`
-/// keeps a field; `route` is the host-resolved worker, owner and destination.
+/// A lead's change to a task that has not started. `None` keeps a field;
+/// `route` is the host-resolved worker, owner and destination.
 #[derive(Clone, Debug, Default)]
 pub struct TaskRevision {
     /// Whether the lead explicitly chose the routed worker effort.
@@ -342,38 +224,6 @@ pub struct TaskRevision {
     )>,
     pub withdraw: bool,
     pub size: Option<TaskSize>,
-}
-
-/// A plan the browser had on screen when the person sent a message.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SeenPlan {
-    pub run_id: String,
-    pub revision: u32,
-}
-
-/// The message a chat's agent is answering right now, as the HOST knows it:
-/// typed by the person in the browser, never text an agent passed along.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PersonTurn {
-    pub turn_id: String,
-    /// The whole turn, every coalesced follow-up included.
-    pub text: String,
-    /// The plans on screen when each part of it was sent, one list per part:
-    /// coalesced follow-ups keep their own. Every part must have seen the
-    /// plan at the revision approved — a later look never vouches for an
-    /// earlier part.
-    pub parts_seen: Vec<Vec<SeenPlan>>,
-}
-
-impl Run {
-    /// The plan is with the person. What that holds is decided per task
-    /// (`held_by_plan`): only work they have not approved.
-    pub fn awaiting_plan_approval(&self) -> bool {
-        self.plan_approval
-            .as_ref()
-            .is_some_and(|plan| plan.status == PlanStatus::Pending)
-    }
 }
 
 /// Who a task was handed to in agents mode. A copy, not a reference: the
@@ -431,32 +281,25 @@ pub struct Task {
     pub destination: Option<TaskDestination>,
     /// The person's own MCP servers, by name, this task's worker gets beside
     /// OctiqFlow's tools, the browser and its registered agent's own
-    /// (`TeamAgent::worker_servers`). Set by the run's coordinator on the plan
-    /// (`orchestration_task_create` / `_revise`), shown on the plan card and
-    /// fixed by the approval (`Approved::worker_servers`); a launch reads it
+    /// (`TeamAgent::worker_servers`). Set by the run's coordinator on the task
+    /// (`orchestration_task_create` / `_revise`) and fixed by the host as
+    /// named (`Approved::worker_servers`); a launch reads it
     /// from its attempt's reservation, never from here. Empty: none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub worker_servers: Vec<String>,
-    /// Agents mode: when the person approved this task as part of the plan.
-    /// A coordinator task added after approval has none until they approve
-    /// again, so new or re-routed work never rides an earlier approval.
+    /// When the host approved this task: at creation, and again at every
+    /// change to what it runs as (reassignment, servers, size). Written by
+    /// `approval::host_approve` and nowhere else, and never clears
+    /// `stopped` or `retries_used`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approved_at: Option<i64>,
     /// What that approval fixed: the worker, the assignee, the destination
     /// the base branch and workspace mode, as they were in effect when it was given
     /// (`approval.rs`). Every start is compared with it and none writes it.
-    /// Cleared with `approved_at`, and taken again by the next approval. A
-    /// manager's subtask has one from its split.
+    /// Taken again by the next change to the task. A manager's subtask has
+    /// one from its split.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approved: Option<approval::Approved>,
-    #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
-    pub workspace_choice: Option<workspaces::WorkspaceChoiceFact>,
-    /// The state the person approved before a resize or reassignment put this
-    /// task back in front of them. Approving the amendment discards it;
-    /// rejecting the amendment restores it. Persisted because the decision
-    /// may arrive after a host restart.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    approval_rollback: Option<TaskApprovalRollback>,
     /// The task in the plan's standard shape: one line of problem, one line
     /// of goal, and a few checkable acceptance criteria. Given by the lead
     /// when it creates the task and fixed from then on, like the destination.
@@ -476,8 +319,8 @@ pub struct Task {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace: Option<TaskWorkspace>,
     /// The branch and directory the host will allocate, planned read-only
-    /// when the task is created so the person approves them by name. Kept
-    /// after launch as the record of what was approved; `workspace` is what
+    /// when the task is created, so the person sees them by name. Kept
+    /// after launch as the record of what was fixed; `workspace` is what
     /// actually exists.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace_proposal: Option<WorkspaceProposal>,
@@ -521,8 +364,9 @@ pub struct Task {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reopens: Vec<TaskReopen>,
     /// The person stopped this task's worker from the page (`stop_task`).
-    /// While it is set only the person starts the task again: their Start,
-    /// or their approval of a plan it is put back on. Both clear it.
+    /// While it is set only the person starts the task again: their Start
+    /// or Continue on the page clears it. A host approval (`host_approve`)
+    /// never does, whatever changed the task.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stopped: Option<TaskStop>,
     /// Set on a task a teammate asked for (`peer_request.rs`): who asked,
@@ -530,18 +374,6 @@ pub struct Task {
     /// creation; it is what makes the task a peer request.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub peer_request: Option<peer_request::PeerRequest>,
-    /// Whether a start of this task would be refused because the plan is
-    /// with the person and their approval does not cover it, or a task it
-    /// depends on (`held_by_plan`). Derived for each read in `snapshot`;
-    /// never stored, so it cannot go stale.
-    ///
-    /// Said outright, `true` or `false`, of every task of a run that has a
-    /// plan approval, finished ones included, and left out only for a run
-    /// with none. A reader must be able to tell "not held" from "this host
-    /// does not say": a page sent nothing for an approved task beside a
-    /// pending plan read it as held (review of 931b5f0, M1).
-    #[serde(default, skip_deserializing, skip_serializing_if = "Option::is_none")]
-    pub held_by_plan: Option<bool>,
     /// A start of this task would be refused because it was reopened and
     /// the notice of that is not confirmed on disk in the coordinator's chat
     /// (`TaskReopen::notice_delivered`). Derived for each read in
@@ -579,7 +411,7 @@ pub struct Task {
     /// The task's failure and whose move it is: the coordinator's while
     /// retries remain, the person's once they have to decide, nobody's for
     /// a failure that is history (`retry::Failure`). Derived for each read
-    /// in `snapshot`, like `held_by_plan`: never stored, never an agent's
+    /// in `snapshot`, like `retrying`: never stored, never an agent's
     /// to set, and said of every task that failed, was reported blocked
     /// with no decision open, or completed with a failing verdict.
     #[serde(default, skip_deserializing, skip_serializing_if = "Option::is_none")]
@@ -588,69 +420,6 @@ pub struct Task {
     pub slot_wait: Option<scheduling::SlotWait>,
     pub created_at: i64,
     pub updated_at: i64,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct TaskApprovalRollback {
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    effort_chosen: bool,
-    approved_at: i64,
-    /// Absent on a rollback kept from before approvals fixed a shape; the
-    /// restored task then takes one from the ledger (`approval::backfill`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    approved: Option<approval::Approved>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    worker: Option<automation::WorkerSettings>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    assignee: Option<TaskAssignee>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    destination: Option<TaskDestination>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    worker_servers: Vec<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    size: Option<TaskSize>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    workspace_proposal: Option<WorkspaceProposal>,
-    status: TaskStatus,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    result: Option<String>,
-    handoffs_len: usize,
-}
-
-impl TaskApprovalRollback {
-    fn capture(task: &Task) -> Option<Self> {
-        Some(Self {
-            effort_chosen: task.effort_chosen,
-            approved_at: task.approved_at?,
-            approved: task.approved.clone(),
-            worker: task.worker.clone(),
-            assignee: task.assignee.clone(),
-            destination: task.destination.clone(),
-            worker_servers: task.worker_servers.clone(),
-            size: task.size,
-            workspace_proposal: task.workspace_proposal.clone(),
-            status: task.status,
-            result: task.result.clone(),
-            handoffs_len: task.handoffs.len(),
-        })
-    }
-
-    fn restore(self, task: &mut Task, now: i64) {
-        task.effort_chosen = self.effort_chosen;
-        task.approved_at = Some(self.approved_at);
-        task.approved = self.approved;
-        task.worker = self.worker;
-        task.assignee = self.assignee;
-        task.destination = self.destination;
-        task.worker_servers = self.worker_servers;
-        task.size = self.size;
-        task.workspace_proposal = self.workspace_proposal;
-        task.status = self.status;
-        task.result = self.result;
-        task.handoffs.truncate(self.handoffs_len);
-        task.updated_at = now;
-    }
 }
 
 /// What a task is for (feedback ee0a43b0). `Work` produces something; a
@@ -1061,11 +830,8 @@ pub struct Snapshot {
 struct Stored {
     #[serde(default = "store_version")]
     version: u32,
-    #[serde(default)]
-    auto_plan_chats: BTreeMap<String, auto_plan::AutoPlanSetting>,
-    /// Durable outbox: an approval must eventually appear in its chat record.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    auto_plan_notices: BTreeMap<String, auto_plan::Notice>,
+    // `auto_plan_chats` and `auto_plan_notices` of a ledger written before
+    // 2026-12-09 are ignored on read and not written back.
     #[serde(default)]
     runs: BTreeMap<String, Run>,
     #[serde(default)]
@@ -1139,8 +905,6 @@ impl Default for Stored {
     fn default() -> Self {
         Self {
             version: STORE_VERSION,
-            auto_plan_chats: BTreeMap::new(),
-            auto_plan_notices: BTreeMap::new(),
             runs: BTreeMap::new(),
             tasks: BTreeMap::new(),
             attempts: BTreeMap::new(),
@@ -1226,7 +990,6 @@ pub struct OrchestrationStore {
     worker_chats: RwLock<WorkerChats>,
     workspace_ops: Mutex<()>,
     cleanup_requests: Mutex<BTreeMap<String, cleanup_request::Pending>>,
-    auto_plan_delivery: Mutex<()>,
     scheduling_last: Mutex<Option<serde_json::Value>>,
     /// Coordinator chats whose transcript gave no receipt for a reopen's
     /// notice: how often in a row, and when it is next worth asking
@@ -1245,10 +1008,6 @@ impl OrchestrationStore {
             .workspace_ops
             .try_lock()
             .map_err(|_| "reopen delivery is busy")?;
-        let _auto_plan = self
-            .auto_plan_delivery
-            .try_lock()
-            .map_err(|_| "auto-plan delivery is busy")?;
         let inner = self
             .inner
             .try_lock()
@@ -1258,14 +1017,6 @@ impl OrchestrationStore {
         }
         let same =
             |chat: &str| crate::transcript::key_record_claim(chat).as_deref() == Some(record);
-        if inner
-            .data
-            .auto_plan_notices
-            .values()
-            .any(|notice| notice.targets_record(record))
-        {
-            return Err("chat record still owes an auto-plan approval notice".into());
-        }
         if inner.data.tasks.values().any(|task| {
             task.reopens.iter().any(|reopen| !reopen.notice_delivered)
                 && inner
@@ -1317,8 +1068,8 @@ pub enum StartedBy<'a> {
     /// still the approved one. It changes nothing an approval fixed. The page sends
     /// the settings of the attempt it retries, and a start that asks for
     /// another provider, model, effort, access or base branch is refused
-    /// like anyone's: a click on a row is not a new approval, and a changed
-    /// shape goes back to the plan card.
+    /// like anyone's: a click on a row does not change what the host fixed,
+    /// and a changed shape goes through a reassignment or a new task.
     Page { retry_of: Option<&'a str> },
 }
 
@@ -1363,12 +1114,11 @@ pub enum ReopenedBy {
 pub enum ReassignedBy {
     /// The run's coordinator, an agent: refused for a task the person
     /// stopped (`STOPPED_NOT_REASSIGNED`) and held to the task's automatic
-    /// retries (`retry.rs`), because the plan card it goes back to may be
-    /// approved with nobody asked (standing approval) and that approval
-    /// clears the stop and the count.
+    /// retries (`retry.rs`). The host re-fixes the task as handed over
+    /// (`approval::host_approve`), and that never clears the stop or the
+    /// count: only the person's Start does.
     Coordinator,
-    /// The person, on the page: their decision about the task, which they
-    /// then approve on the plan card like any change of hands.
+    /// The person, on the page: their own decision about the task.
     Person,
 }
 
@@ -1408,7 +1158,6 @@ impl Default for OrchestrationStore {
             worker_chats: RwLock::default(),
             workspace_ops: Mutex::new(()),
             cleanup_requests: Mutex::default(),
-            auto_plan_delivery: Mutex::new(()),
             scheduling_last: Mutex::new(None),
             reopen_waits: Mutex::default(),
             listed_chats: Mutex::default(),
@@ -1438,7 +1187,9 @@ impl OrchestrationStore {
                     let as_read = cold_disk.as_read(&data);
                     recovered = data.version != STORE_VERSION;
                     data.version = STORE_VERSION;
-                    recovered |= backfill_legacy_plan_approvals(&mut data);
+                    // A plan still pending when this ledger was written is
+                    // approved by the host, once (see the function).
+                    recovered |= host_approve_pending_plans(&mut data);
                     recovered |= recover_interrupted_workers(&mut data);
                     recovered |= workspaces::recover_workspaces(&mut data);
                     recovered |= lifecycle::recover(&mut data);
@@ -1447,7 +1198,6 @@ impl OrchestrationStore {
                     // acceptance they carry.
                     recovered |= levels::backfill_acceptances(&mut data);
                     recovered |= retention::prune_finished_runs(&mut data);
-                    recovered |= refresh_plan_revisions(&mut data);
                     recovered |= levels::stamp_scoring_since(&mut data, now_ms());
                     recovered |= correct_finished_run_statuses(&mut data);
                     // A recovery that changed a cold run's records has its
@@ -1487,7 +1237,6 @@ impl OrchestrationStore {
             cold: Mutex::new(cold_disk),
             workspace_ops: Mutex::new(()),
             cleanup_requests: Mutex::default(),
-            auto_plan_delivery: Mutex::new(()),
             scheduling_last: Mutex::new(None),
             reopen_waits: Mutex::default(),
             listed_chats: Mutex::default(),
@@ -1651,18 +1400,11 @@ impl OrchestrationStore {
             return Err(error.clone());
         }
         let mut next = inner.data.clone();
-        // Old ledgers can have a decided approval without per-task markers.
-        // Repair that state before applying the next mutation so a newly
-        // inserted task can never be mistaken for part of the old decision.
-        backfill_legacy_plan_approvals(&mut next);
-        // And an approval without the shape it fixed: taken now, before the
+        // An approval without the shape it fixed: taken now, before the
         // change, so a start in this very write is compared with it.
         approval::backfill(&mut next);
         let result = change(&mut next)?;
         levels::stamp_scoring_since(&mut next, now_ms());
-        // In the same write as the change, so no reader ever sees a plan
-        // whose scope moved under an unchanged revision.
-        refresh_plan_revisions(&mut next);
         // Before the save, and kept until a save goes through: a cold run
         // whose records this changed gets its file written again, whatever
         // its `updated_at` says, by this save or the one that settles it.
@@ -2027,8 +1769,7 @@ impl OrchestrationStore {
             max_concurrent,
             workspace_mode,
             worker_defaults: None,
-            plan_approval: None,
-            auto_plan: None,
+            legacy_plan_pending: false,
             created_at: now,
             updated_at: now,
             stopped_reason: None,
@@ -2260,278 +2001,6 @@ impl OrchestrationStore {
             }))
     }
 
-    /// Agents mode: hold this run's workers until the person approves.
-    pub fn require_plan_approval(&self, run_id: &str) -> Result<Run, String> {
-        self.mutate(|data| {
-            let run = data.runs.get_mut(run_id).ok_or("The run does not exist.")?;
-            run.plan_approval = Some(PlanApproval::pending(now_ms()));
-            Ok(run.clone())
-        })
-        .inspect(|run| announce(&run.id, "plan_pending"))
-    }
-
-    /// The person approves the lead's plan with the button on its card; the
-    /// scheduler starts the ready wave on its next pass.
-    ///
-    /// `seen` is the plan the person was looking at: the ids of the tasks
-    /// awaiting approval, and `revision` the version of it on screen. When
-    /// the lead added or changed anything in the meantime, the approval is
-    /// refused rather than stretched over work nobody reviewed. The browser
-    /// goes through `approve_plan_from_card`, which requires both.
-    #[cfg(test)]
-    pub fn approve_plan(
-        &self,
-        actor_chat_key: &str,
-        run_id: &str,
-        seen: Option<&[String]>,
-        revision: Option<u32>,
-    ) -> Result<Run, String> {
-        self.mutate(|data| {
-            let consent = PlanConsent {
-                via: ConsentVia::Button,
-                enabled_at: None,
-                include_full: None,
-                revision: 0,
-                at: now_ms(),
-                turn_id: None,
-                words: None,
-                surface: None,
-                shown_ms: None,
-            };
-            approve_in(data, actor_chat_key, run_id, seen, revision, consent)
-        })
-        .inspect(|run| announce_plan_decision(run))
-    }
-
-    /// The Approve button on a plan card, as the browser sends it. Unlike
-    /// `approve_plan`, the tasks and the revision on screen are required: a
-    /// click that cannot say what it saw approves nothing. A revision shown
-    /// for less than `PLAN_SETTLE_MS` had only just replaced the one being
-    /// read, and is refused rather than approved unseen.
-    #[cfg(test)]
-    pub fn approve_plan_from_card(
-        &self,
-        actor_chat_key: &str,
-        run_id: &str,
-        seen: Option<&[String]>,
-        revision: Option<u32>,
-        view: CardView,
-    ) -> Result<Run, String> {
-        self.approve_plan_from_card_with_choices(actor_chat_key, run_id, seen, revision, view, None)
-    }
-
-    pub fn approve_plan_from_card_with_choices(
-        &self,
-        actor_chat_key: &str,
-        run_id: &str,
-        seen: Option<&[String]>,
-        revision: Option<u32>,
-        view: CardView,
-        workspace_choices: Option<&BTreeMap<String, workspaces::WorkspaceChoice>>,
-    ) -> Result<Run, String> {
-        let (Some(seen), Some(revision)) = (seen, revision) else {
-            return Err("This page did not say which version of the plan you approved. Reload OctiqFlow, look the plan over, then approve.".into());
-        };
-        if view.updated_ms.is_some_and(|ms| ms < PLAN_SETTLE_MS) {
-            return Err(
-                "The plan changed a moment before your click. Look it over again, then approve."
-                    .into(),
-            );
-        }
-        let surface = match view.surface.as_str() {
-            "chat" | "panel" => view.surface,
-            _ => "unknown".into(),
-        };
-        self.mutate(|data| {
-            let consent = PlanConsent {
-                via: ConsentVia::Button,
-                enabled_at: None,
-                include_full: None,
-                revision: 0,
-                at: now_ms(),
-                turn_id: None,
-                words: None,
-                surface: Some(surface),
-                shown_ms: view.shown_ms,
-            };
-            decide_plan_in(
-                data,
-                actor_chat_key,
-                run_id,
-                Some(seen),
-                Some(revision),
-                PlanDecision::Approve(consent, workspace_choices.cloned().unwrap_or_default()),
-            )
-        })
-        .inspect(|run| announce_plan_decision(run))
-    }
-
-    /// The Reject button on a plan card. It has the same evidence boundary as
-    /// Approve: the browser must name the exact task set and revision it drew,
-    /// and a just-replaced revision cannot be rejected by a stray click.
-    pub fn reject_plan_from_card(
-        &self,
-        actor_chat_key: &str,
-        run_id: &str,
-        seen: Option<&[String]>,
-        revision: Option<u32>,
-        reason: Option<String>,
-        view: CardView,
-    ) -> Result<Run, String> {
-        let (Some(seen), Some(revision)) = (seen, revision) else {
-            return Err("This page did not say which version of the plan you rejected. Reload OctiqFlow, look the plan over, then reject it.".into());
-        };
-        if view.updated_ms.is_some_and(|ms| ms < PLAN_SETTLE_MS) {
-            return Err(
-                "The plan changed a moment before your click. Look it over again, then reject it."
-                    .into(),
-            );
-        }
-        let reason = reason
-            .map(|reason| reason.trim().to_string())
-            .filter(|reason| !reason.is_empty())
-            .map(|reason| required_text("plan rejection reason", reason, 500))
-            .transpose()?;
-        let surface = match view.surface.as_str() {
-            "chat" | "panel" => view.surface,
-            _ => "unknown".into(),
-        };
-        self.mutate(|data| {
-            decide_plan_in(
-                data,
-                actor_chat_key,
-                run_id,
-                Some(seen),
-                Some(revision),
-                PlanDecision::Reject {
-                    reason,
-                    surface,
-                    shown_ms: view.shown_ms,
-                },
-            )
-        })
-        .inspect(|run| announce_plan_decision(run))
-    }
-
-    /// The lead approves its plan because the person just told it to, in the
-    /// message it is answering. Nothing the lead says counts: the host reads
-    /// that message itself (`turn`, from `ChatManager::person_turn`) and
-    /// approves only when all of this holds —
-    ///
-    /// - the whole message is a plain approval (`consent::read`);
-    /// - it names one plan: by handle, or "this plan" when only one waits and
-    ///   only one was on screen;
-    /// - that plan was on the person's screen when they sent it, at the very
-    ///   revision the lead names and the ledger holds now;
-    /// - the message has not approved a revision of this plan before.
-    ///
-    /// Then it is the button's approval, with the person's words kept as its
-    /// evidence.
-    pub fn approve_plan_in_conversation(
-        &self,
-        actor_chat_key: &str,
-        run_id: &str,
-        revision: u32,
-        turn: &PersonTurn,
-    ) -> Result<Run, String> {
-        let said = consent::read(&turn.text)?;
-        self.mutate(|data| {
-            let run = coordinator(data, run_id, actor_chat_key)?;
-            let handle = consent::plan_handle(run_id);
-            // Every plan waiting in this chat, and every plan the person saw.
-            let waiting: Vec<&Run> = data
-                .runs
-                .values()
-                .filter(|run| run.coordinator_chat_key == actor_chat_key)
-                .filter(|run| run.awaiting_plan_approval() && !run_has_ended(run))
-                .collect();
-            let shown: BTreeSet<&str> = turn
-                .parts_seen
-                .iter()
-                .flatten()
-                .map(|seen| seen.run_id.as_str())
-                .collect();
-            match said.handle.as_deref() {
-                Some(named) if named != handle => {
-                    return Err(format!(
-                        "The person approved plan {named}, not this one (plan {handle}). Nothing was approved."
-                    ));
-                }
-                Some(_) => {
-                    let alike = waiting
-                        .iter()
-                        .filter(|other| consent::plan_handle(&other.id) == handle)
-                        .count();
-                    if alike > 1 {
-                        return Err(format!("Two waiting plans go by {handle}. Ask the person to approve with the button on the plan card."));
-                    }
-                }
-                None if waiting.len() > 1 || shown.len() > 1 => {
-                    return Err(format!(
-                        "More than one plan is waiting, and the person did not say which. Ask them to name it, for example \"approve plan {handle}\". Nothing was approved."
-                    ));
-                }
-                None => {}
-            }
-            let plan = run
-                .plan_approval
-                .as_ref()
-                .ok_or("This run has no plan waiting for approval.")?;
-            // What each part of the message saw of THIS plan.
-            let saw: Vec<Option<u32>> = turn
-                .parts_seen
-                .iter()
-                .map(|part| {
-                    part.iter()
-                        .find(|seen| seen.run_id == run_id)
-                        .map(|seen| seen.revision)
-                })
-                .collect();
-                if plan.status != PlanStatus::Pending {
-                return match plan.status {
-                    PlanStatus::Approved => Ok(run.clone()),
-                    PlanStatus::Rejected => Err(
-                        "The person rejected this plan; nothing was approved".into(),
-                    ),
-                    PlanStatus::Pending => unreachable!(),
-                };
-            }
-            if saw.is_empty() || saw.iter().any(Option::is_none) {
-                return Err("This plan was not on the person's screen when they sent that message, so it cannot be their approval. Show them the plan; they can approve it in chat or on its card.".into());
-            }
-            if plan.consent_turns.iter().any(|id| *id == turn.turn_id) {
-                return Err("That message already approved an earlier version of this plan. The plan has changed since; the person approves the new version with a new message.".into());
-            }
-            let saw: Vec<u32> = saw.into_iter().flatten().collect();
-            if revision != plan.revision {
-                return Err(format!(
-                    "You named revision {revision}, but the plan is at revision {}. Re-read orchestration_snapshot; nothing was approved.",
-                    plan.revision
-                ));
-            }
-            if saw.iter().any(|seen| *seen != plan.revision) {
-                return Err(format!(
-                    "The plan changed after the person's message: they saw revision {}, and it is now revision {}. Show them the current plan and let them approve it again.",
-                    saw.iter().min().copied().unwrap_or_default(),
-                    plan.revision
-                ));
-            }
-            let consent = PlanConsent {
-                via: ConsentVia::Conversation,
-                enabled_at: None,
-                include_full: None,
-                revision,
-                at: now_ms(),
-                turn_id: Some(turn.turn_id.clone()),
-                words: Some(turn.text.trim().chars().take(200).collect()),
-                surface: None,
-                shown_ms: None,
-            };
-            approve_in(data, actor_chat_key, run_id, None, Some(revision), consent)
-        })
-        .inspect(|run| announce_plan_decision(run))
-    }
-
     #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     pub fn create_task_for(
@@ -2561,11 +2030,10 @@ impl OrchestrationStore {
         )
     }
 
-    /// Create a task with the plan card it was given. The card goes in with
-    /// the task, in the same write: nothing that reads the store, and no
-    /// browser told `task_created`, ever sees the task without it. There is
-    /// no setter afterwards — the card is part of the plan the person
-    /// approves, so it is fixed once the task exists.
+    /// Create a task with the card it was given. The card goes in with the
+    /// task, in the same write: nothing that reads the store, and no browser
+    /// told `task_created`, ever sees the task without it. There is no
+    /// setter afterwards: the card is fixed once the task exists.
     #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     pub fn create_carded_task(
@@ -2717,7 +2185,6 @@ impl OrchestrationStore {
         // The manager's attempt, when this is its split of its own task.
         let mut split_by: Option<String> = None;
         let mut created_under: Option<String> = None;
-        let mut reopened_plan = false;
         // The workspace plan is read from Git before the store is locked and
         // goes in with the task, so the plan the person sees names a branch.
         let id = format!("task_{}", compact_id());
@@ -2767,9 +2234,6 @@ impl OrchestrationStore {
                     data.runs.get(&run_id).ok_or("The run does not exist.")?
                 }
             };
-            if created_under.is_none() {
-                servers_need_plan_card(run, &worker_servers)?;
-            }
             if run.archived_at.is_some() {
                 return Err("This run is archived. Restore it before adding work.".into());
             }
@@ -2811,9 +2275,9 @@ impl OrchestrationStore {
                     .get(dependency)
                     .is_some_and(releases_dependants)
             });
-            // A manager's split takes its parent's APPROVED list: what the
-            // person approved for the work being split, never the parent's
-            // value of the moment.
+            // A manager's split takes its parent's APPROVED list: what was
+            // approved for the work being split, never the parent's value of
+            // the moment.
             let worker_servers = match &created_under {
                 Some(parent) => data
                     .tasks
@@ -2835,7 +2299,6 @@ impl OrchestrationStore {
                 worker_servers,
                 approved_at: None,
                 approved: None,
-                approval_rollback: None,
                 card,
                 size: Some(size.unwrap_or_default()),
                 acceptance: None,
@@ -2858,8 +2321,6 @@ impl OrchestrationStore {
                 reopens: Vec::new(),
                 stopped: None,
                 peer_request: None,
-                workspace_choice: None,
-                held_by_plan: None,
                 held_by_reopen: false,
                 retries_used: 0,
                 retry_limit: None,
@@ -2872,9 +2333,9 @@ impl OrchestrationStore {
             if created_under.is_none() {
                 servers_fit_worker(run, &task)?;
             }
-            // A manager's subtask is never on the plan card, so no approval
-            // will fix what it runs as. The split does: the worker the host
-            // routed it to, its assignee and its destination.
+            // The host fixes what the task runs as the moment it exists: the
+            // worker it routed it to, its assignee, its destination and its
+            // servers. A manager's split goes by its parent's approval.
             if split_by.is_some() {
                 task.approved = Some(approval::Approved::of(
                     run.worker_defaults.as_ref(),
@@ -2882,6 +2343,8 @@ impl OrchestrationStore {
                     approval::FixedBy::Split,
                     now,
                 ));
+            } else {
+                approval::host_approve(&mut task, run.worker_defaults.as_ref(), now);
             }
             let created = task.clone();
             // Anything still waiting on the manager's task waits for its
@@ -2902,30 +2365,10 @@ impl OrchestrationStore {
             if let Some(run) = data.runs.get_mut(&run_id) {
                 run.status = RunStatus::Running;
                 run.updated_at = now;
-                // Agents mode: the lead adding work after the person approved
-                // puts the plan back in front of them. A manager's split is
-                // exempt: only the top plan needs the person.
-                if created_under.is_none() {
-                    if let Some(plan) = run
-                        .plan_approval
-                        .as_mut()
-                        .filter(|plan| plan.status != PlanStatus::Pending)
-                    {
-                        plan.status = PlanStatus::Pending;
-                        plan.requested_at = now;
-                        plan.decided_at = None;
-                        reopened_plan = true;
-                    }
-                }
             }
             Ok(created)
         })
-        .inspect(|_| {
-            announce(&run_id_for_event, "task_created");
-            if reopened_plan {
-                announce(&run_id_for_event, "plan_pending");
-            }
-        })
+        .inspect(|_| announce(&run_id_for_event, "task_created"))
     }
 
     /// Hand a task nobody is working on to another of the lead's direct
@@ -2936,8 +2379,11 @@ impl OrchestrationStore {
     /// holds: only a direct report of the lead, in a project the task may run
     /// in. The task keeps its id, card, dependencies, destination and any
     /// workspace a settled attempt left, so a retry resumes that work. The
-    /// new owner changes what the person approved, so the task waits for the
-    /// person again and nobody, the old owner included, starts it meanwhile.
+    /// new owner changes what the task runs as, so the host fixes the
+    /// approval again at once (`approval::host_approve`): the new worker is
+    /// the one `reserve_attempt_for` compares a start with. That approval
+    /// clears nothing: a task the person stopped stays stopped and a retry
+    /// count stays where it was.
     /// A task with a live attempt is refused: two writers in one checkout is
     /// exactly what a handoff must not create.
     #[cfg(test)]
@@ -3005,7 +2451,6 @@ impl OrchestrationStore {
             })
         };
         let mut run_id = String::new();
-        let mut reopened = false;
         let task = self.mutate(|data| {
             let task = data.tasks.get(task_id).ok_or("The task does not exist.")?;
             let run = coordinator(data, &task.run_id, actor_chat_key)?;
@@ -3035,19 +2480,19 @@ impl OrchestrationStore {
                 return Err("Only a task nobody is working on and that has not finished can change hands.".into());
             }
             if by == ReassignedBy::Coordinator {
-                // The person stopped it, so only they start it again. A new
-                // owner puts it back on the plan card, and an approval there
-                // (a standing one too) clears the stop: the same work would
-                // start again with nobody asked. Refused as a replacement is
+                // The person stopped it, so only they start it again. The
+                // host's re-approval below never clears a stop, but a new
+                // owner would be a way round it: the same work, started by a
+                // worker nobody asked. Refused as a replacement is
                 // (`supersedable`). A stopped task did not fail
                 // (`retry::counted` says nothing of it), so the budget below
                 // would not hold it either.
                 if task.stopped.is_some() {
                     return Err(STOPPED_NOT_REASSIGNED.into());
                 }
-                // A new owner for a task in failure is a way to retry it, and
-                // the approval it goes back to gives the retries back: held to
-                // the budget as a reopen and a replacement are.
+                // A new owner for a task in failure is a way to retry it, so
+                // it is held to the same budget a reopen and a replacement
+                // are. The re-approval does not give the retries back.
                 retry::allows(data, task, retry::counted(data, task))?;
             }
             if task.assignee.as_ref().is_some_and(|a| a.id == assignee.id) {
@@ -3059,10 +2504,11 @@ impl OrchestrationStore {
                     .is_some_and(releases_dependants)
             });
             let now = now_ms();
+            let defaults = data
+                .runs
+                .get(&run_id)
+                .and_then(|run| run.worker_defaults.clone());
             let task = data.tasks.get_mut(task_id).ok_or("The task does not exist.")?;
-            if task.approval_rollback.is_none() {
-                task.approval_rollback = TaskApprovalRollback::capture(task);
-            }
             task.handoffs.push(TaskHandoff {
                 from: task.assignee.clone(),
                 to: assignee.clone(),
@@ -3080,37 +2526,25 @@ impl OrchestrationStore {
             if let Some(proposal) = proposal {
                 task.workspace_proposal = Some(proposal);
             }
-            task.approved_at = None;
-            task.approved = None;
+            // The host fixes the new route. `stopped` and `retries_used` are
+            // not touched: see `approval::host_approve`.
+            approval::host_approve(task, defaults.as_ref(), now);
             task.status = if ready { TaskStatus::Ready } else { TaskStatus::Pending };
             task.updated_at = now;
             let task = task.clone();
             if let Some(run) = data.runs.get_mut(&run_id) {
                 run.updated_at = now;
-                if let Some(plan) = run
-                    .plan_approval
-                    .as_mut()
-                    .filter(|plan| plan.status != PlanStatus::Pending)
-                {
-                    plan.status = PlanStatus::Pending;
-                    plan.requested_at = now;
-                    plan.decided_at = None;
-                    reopened = true;
-                }
             }
             Ok(task)
         })?;
         announce(&run_id, "task_reassigned");
-        if reopened {
-            announce(&run_id, "plan_pending");
-        }
         Ok(task)
     }
 
-    /// The lead changes, or withdraws, a task of a plan the person has not
-    /// approved yet — how "change X" becomes a new revision they can see
-    /// before approving. An approved task is fixed: new work is a new task,
-    /// which puts the plan back in front of the person.
+    /// The lead changes, or withdraws, a task that has not started. The
+    /// host fixes the approval again as it is changed (`approval::host_approve`),
+    /// so what a start is compared with is what the lead last wrote. A task
+    /// that has started is fixed: new work is a new task.
     #[cfg(test)]
     pub fn revise_task(
         &self,
@@ -3123,12 +2557,9 @@ impl OrchestrationStore {
 
     /// `revise_task`, and a new list of the extra MCP servers the task's
     /// worker gets (`Task::worker_servers`) when `servers` is `Some`. On a
-    /// task of a pending plan it is one more field of the revision. On a
-    /// task the person already approved, a call that changes the list and
-    /// nothing else puts that task back on the plan card, the way a resize
-    /// or a reassignment does (`amend_servers_in`): what it runs with is
-    /// theirs to approve again, and rejecting it restores what they had
-    /// approved.
+    /// task that has not started it is one more field of the revision. A
+    /// call that changes the list and nothing else goes to `amend_servers`,
+    /// which also reaches a task that failed or is blocked.
     pub(crate) fn revise_task_with_servers(
         &self,
         actor_chat_key: &str,
@@ -3196,11 +2627,15 @@ impl OrchestrationStore {
             let task = data.tasks.get(task_id).ok_or("The task does not exist.")?;
             let run = coordinator(data, &task.run_id, actor_chat_key)?;
             run_id = run.id.clone();
-            if !run.awaiting_plan_approval() || run_has_ended(run) {
-                return Err("Only a plan still waiting for the person's approval can be revised. Add a new task instead; the plan goes back to them.".into());
+            if run_has_ended(run) {
+                return Err("This run has ended.".into());
             }
-            if approval_parent(task).is_some() || task.approved_at.is_some() {
-                return Err("This task is already approved and fixed. Add a new task instead.".into());
+            if approval_parent(task).is_some() {
+                return Err("This is a manager's subtask and goes by the task it was split from. Add a new task instead.".into());
+            }
+            batches::require_no_batch(data, task_id)?;
+            if route.is_some() && !revision.withdraw && task.stopped.is_some() {
+                return Err(STOPPED_NOT_REASSIGNED.into());
             }
             if task.active_attempt_id.is_some()
                 || !matches!(task.status, TaskStatus::Pending | TaskStatus::Ready)
@@ -3261,10 +2696,14 @@ impl OrchestrationStore {
                 .clone()
                 .unwrap_or_else(|| task.depends_on.clone());
             let now_ready = ready(data, &next_deps);
+            let defaults = data
+                .runs
+                .get(&run_id)
+                .and_then(|run| run.worker_defaults.clone());
             let task = data.tasks.get_mut(task_id).ok_or("The task does not exist.")?;
             if revision.withdraw {
                 task.status = TaskStatus::Cancelled;
-                task.result = Some("Withdrawn from the plan before approval.".into());
+                task.result = Some("Withdrawn by the lead before it started.".into());
             } else {
                 if let Some(title) = title {
                     task.title = title;
@@ -3299,6 +2738,9 @@ impl OrchestrationStore {
                 } else {
                     TaskStatus::Pending
                 };
+                // The host fixes what the changed task runs as. `stopped`
+                // and `retries_used` are not touched.
+                approval::host_approve(task, defaults.as_ref(), now);
             }
             task.updated_at = now;
             let revised = task.clone();
@@ -3317,13 +2759,13 @@ impl OrchestrationStore {
     }
 
     /// The coordinator names other extra MCP servers for one task's worker,
-    /// and changes nothing else (`revise_task_with_servers`). On a task of a
-    /// pending plan that is an ordinary revision. On a task the person has
-    /// approved it is a change to what they approved: the task goes back on
-    /// the plan card with what they had approved kept for a rejection
-    /// (`TaskApprovalRollback`), and nobody starts it meanwhile, exactly as
-    /// a resize (`set_task_size`) or a reassignment does. A list equal to the
-    /// one it has changes nothing.
+    /// and changes nothing else (`revise_task_with_servers`). The host fixes
+    /// the approval again with the new list (`approval::host_approve`), so
+    /// the next start is compared with it. That approval clears nothing: a
+    /// stopped task is refused (`STOPPED_NOT_AMENDED`), a task in failure is
+    /// held to its retry budget (`retry::allows`), and neither the stop nor
+    /// the count is reset by the amendment. A list equal to the one it has
+    /// changes nothing.
     fn amend_servers(
         &self,
         actor_chat_key: &str,
@@ -3331,7 +2773,6 @@ impl OrchestrationStore {
         servers: Vec<String>,
     ) -> Result<Task, String> {
         let mut run_id = String::new();
-        let mut reopened = false;
         let task = self.mutate(|data| {
             let task = data.tasks.get(task_id).ok_or("The task does not exist.")?;
             let run = coordinator(data, &task.run_id, actor_chat_key)?;
@@ -3350,57 +2791,39 @@ impl OrchestrationStore {
                 return Err(peer_request::PEERS_SERVERS.into());
             }
             if approval_parent(task).is_some() {
-                return Err("This is a manager's subtask: it gets the MCP servers the person approved for the task it was split from.".into());
+                return Err("This is a manager's subtask: it gets the MCP servers of the task it was split from.".into());
             }
-            servers_need_plan_card(run, &servers)?;
-            // The person stopped it, so only they start it again. Other
-            // servers would put it back on the plan card, and an approval
-            // there would start the same work with nobody asked: refused as a
-            // replacement is (`supersedable`). A stopped task did not fail
-            // (`retry::counted` says nothing of it), so the budget below
-            // would not hold it either.
+            // The person stopped it, so only they start it again. The host's
+            // re-approval below never clears a stop, but other servers would
+            // be a way round it: the same work started with a setup nobody
+            // asked for. Refused as a replacement is (`supersedable`). A
+            // stopped task did not fail (`retry::counted` says nothing of
+            // it), so the budget below would not hold it either.
             if task.stopped.is_some() {
                 return Err(STOPPED_NOT_AMENDED.into());
             }
             // Other servers for a task in failure are a way to retry it: held
-            // to the budget as a reopen and a replacement are, so a trip back
-            // to the plan card cannot get round it.
+            // to the budget as a reopen and a replacement are. The
+            // re-approval does not give a retry back.
             retry::allows(data, task, retry::counted(data, task))?;
-            let approved = task.approved_at.is_some();
-            // Approved, or back on the plan card with an approval a rejection
-            // would restore (an earlier servers amend, a reassignment or a
-            // resize): the same guards hold, and the list can be corrected
-            // again before the person decides. Only an approved task has an
-            // approval to take away.
-            if approved || task.approval_rollback.is_some() {
-                batches::require_no_batch(data, task_id)?;
-                if let Some(active) = task
-                    .active_attempt_id
-                    .as_deref()
-                    .and_then(|id| data.attempts.get(id))
-                {
-                    if matches!(
-                        active.status,
-                        AttemptStatus::Preparing | AttemptStatus::Running
-                    ) {
-                        return Err("A worker is still on this task, with the MCP servers it was started with. Change them once that attempt has ended, or name the servers on a new task.".into());
-                    }
-                }
-                if !matches!(
-                    task.status,
-                    TaskStatus::Pending | TaskStatus::Ready | TaskStatus::Failed | TaskStatus::Blocked
+            batches::require_no_batch(data, task_id)?;
+            if let Some(active) = task
+                .active_attempt_id
+                .as_deref()
+                .and_then(|id| data.attempts.get(id))
+            {
+                if matches!(
+                    active.status,
+                    AttemptStatus::Preparing | AttemptStatus::Running
                 ) {
-                    return Err("Only a task nobody is working on and that has not finished can be given other MCP servers. Add a new task instead.".into());
+                    return Err("A worker is still on this task, with the MCP servers it was started with. Change them once that attempt has ended, or name the servers on a new task.".into());
                 }
-            } else {
-                if !run.awaiting_plan_approval() {
-                    return Err("Only a plan still waiting for the person's approval can be revised. Add a new task instead; the plan goes back to them.".into());
-                }
-                if task.active_attempt_id.is_some()
-                    || !matches!(task.status, TaskStatus::Pending | TaskStatus::Ready)
-                {
-                    return Err("This task has already started or been withdrawn.".into());
-                }
+            }
+            if !matches!(
+                task.status,
+                TaskStatus::Pending | TaskStatus::Ready | TaskStatus::Failed | TaskStatus::Blocked
+            ) {
+                return Err("Only a task nobody is working on and that has not finished can be given other MCP servers. Add a new task instead.".into());
             }
             if task.worker_servers == servers {
                 return Ok(task.clone());
@@ -3411,114 +2834,30 @@ impl OrchestrationStore {
                     .is_some_and(releases_dependants)
             });
             let now = now_ms();
+            let defaults = data
+                .runs
+                .get(&run_id)
+                .and_then(|run| run.worker_defaults.clone());
             let task = data.tasks.get_mut(task_id).expect("read above");
-            if approved {
-                if task.approval_rollback.is_none() {
-                    task.approval_rollback = TaskApprovalRollback::capture(task);
-                }
-                task.approved_at = None;
-                task.approved = None;
-                task.status = if ready {
-                    TaskStatus::Ready
-                } else {
-                    TaskStatus::Pending
-                };
-            }
             task.worker_servers = servers;
+            approval::host_approve(task, defaults.as_ref(), now);
+            task.status = if ready {
+                TaskStatus::Ready
+            } else {
+                TaskStatus::Pending
+            };
             task.updated_at = now;
             let task = task.clone();
             let run = data.runs.get_mut(&run_id).ok_or("The run does not exist.")?;
             servers_fit_worker(run, &task)?;
             run.updated_at = now;
-            if let Some(plan) = run
-                .plan_approval
-                .as_mut()
-                .filter(|plan| plan.status != PlanStatus::Pending)
-            {
-                plan.status = PlanStatus::Pending;
-                plan.requested_at = now;
-                plan.decided_at = None;
-                reopened = true;
-            }
             // A run its one failed task left `failed` is running again with
-            // that task back to do, so the plan can be decided.
-            if approved {
-                recompute_run(data, &run_id);
-            }
+            // that task back to do.
+            recompute_run(data, &run_id);
             Ok(task)
         })?;
         announce(&run_id, "task_revised");
-        if reopened {
-            announce(&run_id, "plan_pending");
-        }
         Ok(task)
-    }
-
-    /// The person chooses, on a plan card before approving it, whether a
-    /// Claude task runs under Auto (Claude's classifier decides, and a
-    /// refusal cannot be approved afterwards) or Manual (each command waits
-    /// for their approval before it runs). Feedback d59f830a.
-    ///
-    /// Browser-only. It changes what the plan covers, so the revision moves
-    /// and the plan has to be approved again; nothing already refused is
-    /// retried by it. Codex is not offered: its Manual is `on-request`, which
-    /// the person's own Codex configuration may hand to Codex's automatic
-    /// reviewer instead of to them.
-    pub fn set_task_access(
-        &self,
-        run_id: &str,
-        task_id: &str,
-        access: Access,
-        seen_revision: u32,
-    ) -> Result<Task, String> {
-        if !matches!(access, Access::Auto | Access::Manual) {
-            return Err("Choose Auto or Manual for this task.".into());
-        }
-        self.mutate(|data| {
-            let run = data.runs.get(run_id).ok_or("The run does not exist.")?;
-            let task = data.tasks.get(task_id).ok_or("The task does not exist.")?;
-            if task.run_id != run.id {
-                return Err("The task is not part of that plan.".into());
-            }
-            if !run.awaiting_plan_approval() || run_has_ended(run) {
-                return Err("Command approval can be chosen only while the plan waits for your approval.".into());
-            }
-            // The choice names the plan it was made on, like an approval.
-            let current = run.plan_approval.as_ref().map_or(0, |plan| plan.revision);
-            if seen_revision != current {
-                return Err(format!("The plan changed to revision {current} while you were reading it. Look it over and choose again."));
-            }
-            if approval_parent(task).is_some() || task.approved_at.is_some() {
-                return Err("This task is already approved and fixed.".into());
-            }
-            if task.active_attempt_id.is_some()
-                || !matches!(task.status, TaskStatus::Pending | TaskStatus::Ready)
-            {
-                return Err("This task has already started or been withdrawn.".into());
-            }
-            let settings = automation::settings_for_task(run, task)?.ok_or(
-                "This task has no worker chosen yet. Ask the main agent to choose one first.",
-            )?;
-            if settings.agent != ChatAgent::Claude {
-                return Err("Command-by-command approval is offered for Claude tasks only.".into());
-            }
-            if !matches!(settings.access, Access::Auto | Access::Manual) {
-                return Err(format!(
-                    "This task runs with {} access; only Auto and Manual can be chosen here.",
-                    access_id(settings.access)
-                ));
-            }
-            let now = now_ms();
-            let task = data.tasks.get_mut(task_id).expect("read above");
-            task.worker = Some(automation::WorkerSettings { access, ..settings });
-            task.updated_at = now;
-            let changed = task.clone();
-            if let Some(run) = data.runs.get_mut(run_id) {
-                run.updated_at = now;
-            }
-            Ok(changed)
-        })
-        .inspect(|_| announce(run_id, "task_access_chosen"))
     }
 
     /// Point a run at another coordinator chat — which nothing in the host
@@ -3652,11 +2991,9 @@ impl OrchestrationStore {
         }
         // The one door every start goes through: a first dispatch, a
         // reopened task, a retry, the page's Start and the host's own
-        // recovery. A pending revision holds only what it has not
-        // approved.
-        if let Some(waiting) = held_by_plan(&run, &task, &|id| data.tasks.get(id)) {
-            return Err(plan_hold_reason(&task, waiting));
-        }
+        // recovery. The host approves each task as it is made or changed
+        // (`approval::host_approve`); `approval::keeps_to` below compares
+        // every start with that record.
         // A reopen changes what a task is told to do without a new
         // approval, so the person is shown each one first: nothing
         // starts on instructions whose notice is not confirmed on disk yet,
@@ -5449,10 +4786,10 @@ const STOPPED_BY_PERSON: &str = "The person stopped this task's worker, so only 
 const STOPPED_NOT_REPLACED: &str = "The person stopped this task's worker, so it is not replaced: a replacement would be the same work starting again without them. Only they start it again, with Start on its row in the run panel. Nothing was created or replaced. If the work should change, say so in your reply and leave the task as it is.";
 
 /// What `amend_servers` says of a task the person stopped.
-const STOPPED_NOT_AMENDED: &str = "The person stopped this task's worker, so its MCP servers are not changed: that would put it back on the plan card, and an approval there would start the same work again without them. Only they start it again, with Start on its row in the run panel. Nothing was changed. If the work needs other servers, say so in your reply and leave the task as it is.";
+const STOPPED_NOT_AMENDED: &str = "The person stopped this task's worker, so its MCP servers are not changed: the host would otherwise start the same work again without them. Only they start it again, with Start on its row in the run panel. Nothing was changed. If the work needs other servers, say so in your reply and leave the task as it is.";
 
 /// What the coordinator's reassignment says of a task the person stopped.
-pub(crate) const STOPPED_NOT_REASSIGNED: &str = "The person stopped this task's worker, so it does not change hands: a new owner would put it back on the plan card, and an approval there would start the same work again without them. Only they start it again, with Start on its row in the run panel, or hand it to someone else themselves. Nothing was changed. If someone else should take it, say so in your reply and leave the task as it is.";
+pub(crate) const STOPPED_NOT_REASSIGNED: &str = "The person stopped this task's worker, so it does not change hands: a new owner would start the same work again without them. Only they start it again, with Start on its row in the run panel, or hand it to someone else themselves. Nothing was changed. If someone else should take it, say so in your reply and leave the task as it is.";
 
 fn stop_run_in(data: &mut Stored, run_id: &str, reason: String, now: i64) -> Vec<String> {
     for notification in data.notifications.values_mut().filter(|notification| {
@@ -5676,59 +5013,48 @@ fn run_has_ended(run: &Run) -> bool {
     )
 }
 
-fn announce_plan_decision(run: &Run) {
-    let event = match run.plan_approval.as_ref().map(|plan| plan.status) {
-        Some(PlanStatus::Approved) => "plan_approved",
-        Some(PlanStatus::Rejected) => "plan_rejected",
-        _ => "plan_pending",
-    };
-    announce(&run.id, event);
-}
-
-/// Persist the approval carried by ledgers written before tasks had
-/// `approved_at`. A retained consent is the strongest evidence when the run
-/// is already showing a later amendment; otherwise an approved plan's own
-/// decision time is sufficient. Creation time separates the tasks that
-/// existed for that decision from genuinely new work.
-fn backfill_legacy_plan_approvals(data: &mut Stored) -> bool {
-    let approval_times: BTreeMap<_, _> = data
-        .runs
-        .iter()
-        .filter_map(|(run_id, run)| {
-            let plan = run.plan_approval.as_ref()?;
-            if plan.status == PlanStatus::Approved {
-                let approved_at = plan
-                    .decided_at
-                    .or_else(|| plan.consent.as_ref().map(|consent| consent.at))?;
-                // Creating work reopens an approved plan, so equality is an
-                // old task at millisecond precision, never a later addition.
-                Some((run_id.clone(), (approved_at, approved_at, true)))
-            } else {
-                let approved_at = plan.consent.as_ref()?.at;
-                // On a later amendment, requested_at is stamped in the same
-                // mutation that inserts the new task. Only older tasks belong
-                // to the retained approval, even if clocks share a millisecond.
-                Some((run_id.clone(), (approved_at, plan.requested_at, false)))
-            }
-        })
-        .collect();
+/// Ledgers written before 2026-12-09 held a run's workers until the person
+/// approved a plan. The host approves every task as it is made now, so a plan
+/// still pending in a ledger on disk is approved here, once, at load: every
+/// task of an unfinished run that no approval covers is fixed as the run's
+/// settings have it, so it starts where the person never got to it.
+///
+/// This is the same approval a new task gets (`approval::host_approve`) and
+/// it clears nothing: a task the person stopped stays stopped and keeps its
+/// retry count. A finished run is left as it was. The flag is read only to
+/// say "pending" (`legacy_plan_pending`) and is not written back, so the
+/// migration runs once.
+fn host_approve_pending_plans(data: &mut Stored) -> bool {
+    let now = now_ms();
     let mut changed = false;
-    for task in data.tasks.values_mut() {
-        let Some(&(approved_at, creation_cutoff, inclusive)) = approval_times.get(&task.run_id)
-        else {
-            continue;
-        };
-        if task.parent_task_id.is_none()
-            && task.approved_at.is_none()
-            && task.approval_rollback.is_none()
-            && task.status != TaskStatus::Cancelled
-            && if inclusive {
-                task.created_at <= creation_cutoff
-            } else {
-                task.created_at < creation_cutoff
+    let pending: Vec<String> = data
+        .runs
+        .values()
+        .filter(|run| run.legacy_plan_pending && !run_has_ended(run) && run.archived_at.is_none())
+        .map(|run| run.id.clone())
+        .collect();
+    for run_id in pending {
+        let defaults = data
+            .runs
+            .get(&run_id)
+            .and_then(|run| run.worker_defaults.clone());
+        for task in data.tasks.values_mut() {
+            if task.run_id == run_id
+                && task.approved.is_none()
+                && approval_parent(task).is_none()
+                && !matches!(
+                    task.status,
+                    TaskStatus::Completed | TaskStatus::Failed | TaskStatus::Cancelled
+                )
+            {
+                approval::host_approve(task, defaults.as_ref(), now);
+                changed = true;
             }
-        {
-            task.approved_at = Some(approved_at);
+        }
+    }
+    for run in data.runs.values_mut() {
+        if run.legacy_plan_pending {
+            run.legacy_plan_pending = false;
             changed = true;
         }
     }
@@ -5741,43 +5067,24 @@ fn task_has_attempt(data: &Stored, task_id: &str) -> bool {
         .any(|attempt| attempt.task_id == task_id)
 }
 
-fn task_is_withdrawable_from_plan(data: &Stored, task: &Task) -> bool {
-    task.approval_rollback.is_some()
-        || (!matches!(
-            task.status,
-            TaskStatus::Completed | TaskStatus::Failed | TaskStatus::Running
-        ) && !task_has_attempt(data, &task.id))
-}
-
-/// A manager's split names no MCP servers of its own: it takes the ones the
-/// person approved for the task it splits (`create_task_with_effort`).
-pub(crate) const SPLIT_SERVERS: &str = "A subtask you split off your own task gets the MCP servers the person approved for that task, and names none of its own. Leave workerServers out; if the work needs another server, tell your coordinator.";
+/// A manager's split names no MCP servers of its own: it takes the ones
+/// approved for the task it splits (`create_task_with_effort`).
+pub(crate) const SPLIT_SERVERS: &str = "A subtask you split off your own task gets the MCP servers approved for that task, and names none of its own. Leave workerServers out; if the work needs another server, tell your coordinator.";
 
 /// What `worker_servers_available` says beside its lists.
-pub(crate) const SERVERS_OFFERED_NOTE: &str = "Names only. Every worker already has OctiqFlow's tools and Playwright, plus what its registered agent names. claude lists the user-level servers of the person's Claude settings, codex the enabled servers Codex lists. Name one on a task (workerServers) only when the task needs it: each adds its tools to every model call that worker makes. The person approves the list on the plan card.";
+pub(crate) const SERVERS_OFFERED_NOTE: &str = "Names only. Every worker already has OctiqFlow's tools and Playwright, plus what its registered agent names. claude lists the user-level servers of the person's Claude settings, codex the enabled servers Codex lists. Name one on a task (workerServers) only when the task needs it: each adds its tools to every model call that worker makes.";
 
-/// The one sentence the master brief gives a run whose plan the person
-/// approves (`prompts::master_prompt`).
-pub(crate) const SERVERS_BRIEF: &str = "Workers get only OctiqFlow's tools and Playwright, plus what their registered agent names, unless the task names workerServers on orchestration_task_create or _revise (shown on the plan card, approved by the person); call worker_servers_available to see the names, and name one only when the task needs it.";
+/// The one sentence the master brief gives about extra MCP servers
+/// (`prompts::master_prompt`).
+pub(crate) const SERVERS_BRIEF: &str = "Workers get only OctiqFlow's tools and Playwright, plus what their registered agent names, unless the task names workerServers on orchestration_task_create or _revise; call worker_servers_available to see the names, and name one only when the task needs it.";
 
 /// A reopen keeps the approval and changes only the instructions.
-pub(crate) const REOPEN_SERVERS: &str = "A reopen changes only a task's instructions; it keeps the MCP servers the person approved. To give it other servers, call orchestration_task_revise with taskId and workerServers alone: the task goes back on the plan card for the person.";
-
-/// Extra MCP servers for a task's worker are the person's to approve on the
-/// plan card, so a run without one names none.
-pub(crate) const SERVERS_NEED_PLAN: &str = "Only a run whose plan the person approves can name MCP servers for a task's worker: the plan card is where they see and approve them. This run has none, so leave workerServers out.";
+pub(crate) const REOPEN_SERVERS: &str = "A reopen changes only a task's instructions; it keeps the MCP servers the task was approved with. To give it other servers, call orchestration_task_revise with taskId and workerServers alone.";
 
 /// A task's `workerServers`, checked as an agent's are (`team::
 /// checked_server_names`).
 fn task_servers(names: &[String]) -> Result<Vec<String>, String> {
     crate::team::checked_server_names(names, "A task's worker")
-}
-
-fn servers_need_plan_card(run: &Run, names: &[String]) -> Result<(), String> {
-    if !names.is_empty() && run.plan_approval.is_none() {
-        return Err(SERVERS_NEED_PLAN.into());
-    }
-    Ok(())
 }
 
 /// Only a Claude or Codex worker is launched with extra MCP servers. A task
@@ -5800,65 +5107,10 @@ fn servers_fit_worker(run: &Run, task: &Task) -> Result<(), String> {
 /// The parent whose approval `task` goes by: only for a subtask its
 /// parent's own manager split off (`Task::split_by`). A parent id alone
 /// proves nothing: the coordinator can put one on any task it creates, and
-/// that task is new work the person has not seen. It waits on the plan card
-/// like any other.
+/// that task is new work, approved as its own like any other the host
+/// creates.
 pub(crate) fn approval_parent(task: &Task) -> Option<&str> {
     task.split_by.as_ref().and(task.parent_task_id.as_deref())
-}
-
-/// The tasks a plan approval covers: the lead's own, not yet approved, and
-/// still in the plan. A task the coordinator made under a parent is one of
-/// them; a manager's split is not.
-fn awaiting_approval<'a>(data: &'a Stored, run_id: &'a str) -> impl Iterator<Item = &'a Task> {
-    data.tasks.values().filter(move |task| {
-        task.run_id == run_id
-            && task.approved_at.is_none()
-            && approval_parent(task).is_none()
-            && task.status != TaskStatus::Cancelled
-            && task_is_withdrawable_from_plan(data, task)
-    })
-}
-
-/// Agents mode: the task whose missing approval holds `task` while its run's
-/// plan is with the person, or `None` when nothing does.
-///
-/// A pending revision holds only what the person has not approved. A task
-/// they approved as it stands keeps starting, by every door: its first
-/// dispatch, a reopened task, a retry, the host's recovery. `approved_at` is
-/// that approval, stamped by the plan decision and cleared by every change
-/// to what it covered (`reassign_task`, `set_task_size`), so a task made or
-/// changed since the last approval waits, and so does whatever depends on
-/// one, however far down. A manager's subtask is never on the card: it goes
-/// by its parent's approval (`approval_parent`). A task the coordinator
-/// created under a parent is not one, and is held like any new task.
-///
-/// A run whose plan is not pending holds nothing here, as before.
-pub(crate) fn held_by_plan<'a>(
-    run: &Run,
-    task: &'a Task,
-    find: &dyn Fn(&str) -> Option<&'a Task>,
-) -> Option<&'a Task> {
-    if !run.awaiting_plan_approval() {
-        return None;
-    }
-    let mut seen = BTreeSet::new();
-    let mut open = vec![task];
-    while let Some(task) = open.pop() {
-        if !seen.insert(task.id.as_str()) {
-            continue;
-        }
-        let decided = match approval_parent(task) {
-            Some(parent) => find(parent),
-            None => Some(task),
-        };
-        match decided {
-            Some(top) if top.approved_at.is_some() => {}
-            Some(top) => return Some(top),
-            None => return Some(task),
-        }
-        open.extend(task.depends_on.iter().filter_map(|id| find(id)));
-    }
-    None
 }
 
 /// Why a start, a retry or a recovery of a replaced task is refused, naming
@@ -5871,395 +5123,6 @@ fn superseded_reason(data: &Stored, replacement: &str) -> String {
     format!(
         "This task was replaced by \"{title}\" ({replacement}) and no longer starts. Start that task instead; this one keeps its history."
     )
-}
-
-/// Why a start of `task` is refused, naming `waiting`: the task
-/// `held_by_plan` found.
-fn plan_hold_reason(task: &Task, waiting: &Task) -> String {
-    if waiting.id == task.id {
-        "The person has not approved this task yet: it is waiting on the plan card. Workers start on it once they do.".into()
-    } else if approval_parent(task) == Some(waiting.id.as_str()) {
-        format!(
-            "This is part of \"{}\", which the person has not approved yet: it is waiting on the plan card. This task starts once they do.",
-            waiting.title
-        )
-    } else {
-        format!(
-            "This task depends on \"{}\", which the person has not approved yet: it is waiting on the plan card. This task starts once they do.",
-            waiting.title
-        )
-    }
-}
-
-/// The one place a plan is decided, whichever answer or surface supplied it.
-fn approve_in(
-    data: &mut Stored,
-    actor_chat_key: &str,
-    run_id: &str,
-    seen: Option<&[String]>,
-    revision: Option<u32>,
-    consent: PlanConsent,
-) -> Result<Run, String> {
-    decide_plan_in(
-        data,
-        actor_chat_key,
-        run_id,
-        seen,
-        revision,
-        PlanDecision::Approve(consent, BTreeMap::new()),
-    )
-}
-
-enum PlanDecision {
-    Approve(PlanConsent, BTreeMap<String, workspaces::WorkspaceChoice>),
-    Reject {
-        reason: Option<String>,
-        surface: String,
-        shown_ms: Option<u64>,
-    },
-}
-
-/// The single plan-decision transition. `mutate` holds the store lock for the
-/// whole call, so concurrent Approve and Reject clicks cannot both win. Once
-/// one decision is recorded, every later call returns that persisted record.
-fn decide_plan_in(
-    data: &mut Stored,
-    actor_chat_key: &str,
-    run_id: &str,
-    seen: Option<&[String]>,
-    revision: Option<u32>,
-    decision: PlanDecision,
-) -> Result<Run, String> {
-    coordinator(data, run_id, actor_chat_key)?;
-    let waiting: BTreeSet<String> = awaiting_approval(data, run_id)
-        .map(|task| task.id.clone())
-        .collect();
-    let run = data.runs.get(run_id).ok_or("The run does not exist.")?;
-    let plan = run
-        .plan_approval
-        .as_ref()
-        .ok_or("This run has no plan waiting for approval.")?;
-    if let PlanDecision::Approve(_, choices) = &decision {
-        if !choices.is_empty() && plan.status != PlanStatus::Pending {
-            return Err(
-                "Workspace choices name tasks already approved or outside the pending revision."
-                    .into(),
-            );
-        }
-    }
-    if plan.status != PlanStatus::Pending {
-        return match (&decision, plan.status) {
-            (PlanDecision::Approve(..), PlanStatus::Approved)
-            | (PlanDecision::Reject { .. }, PlanStatus::Rejected) => Ok(run.clone()),
-            (PlanDecision::Approve(..), PlanStatus::Rejected) => {
-                Err("The person rejected this plan; nothing was approved".into())
-            }
-            (PlanDecision::Reject { .. }, PlanStatus::Approved) => {
-                Err("The person approved this plan; nothing was rejected".into())
-            }
-            (_, PlanStatus::Pending) => unreachable!(),
-        };
-    }
-    if run_has_ended(run) {
-        return Err("This run has ended.".into());
-    }
-    if waiting.is_empty() {
-        return Err("The plan has no tasks yet.".into());
-    }
-    if let Some(seen) = seen {
-        let seen: BTreeSet<String> = seen.iter().cloned().collect();
-        if seen != waiting {
-            return Err(
-                "The plan changed while you were reviewing it. Look it over again, then decide."
-                    .into(),
-            );
-        }
-    }
-    if revision.is_some_and(|revision| revision != plan.revision) {
-        return Err(
-            "The plan changed while you were reviewing it. Look it over again, then decide.".into(),
-        );
-    }
-    let plan_revision = plan.revision;
-    let first_plan = !data.tasks.values().any(|task| {
-        task.run_id == run_id
-            && !waiting.contains(&task.id)
-            && task.approved_at.is_some()
-            && task.status != TaskStatus::Cancelled
-    }) && !data
-        .attempts
-        .values()
-        .any(|attempt| attempt.run_id == run_id)
-        && !waiting.iter().any(|id| {
-            data.tasks
-                .get(id)
-                .is_some_and(|task| task.approval_rollback.is_some())
-        });
-    let now = now_ms();
-    match decision {
-        PlanDecision::Approve(mut consent, choices) => {
-            if consent.via == ConsentVia::Standing {
-                let saved = data.auto_plan_chats.get(actor_chat_key).ok_or(
-                    "Automatic plan approval is off; this plan needs the person's approval.",
-                )?;
-                if auto_plan::held(data, run).is_some() {
-                    return Err("This plan still needs the person's approval for Full access tasks or a peer request.".into());
-                }
-                // Read consent from the ledger being committed, never from a
-                // prior snapshot or the caller's claimed scope.
-                consent.enabled_at = Some(saved.enabled_at);
-                consent.include_full = Some(saved.full_enabled_at.is_some());
-            }
-            workspaces::apply_choices(data, run_id, &waiting, &choices)?;
-            consent.revision = plan_revision;
-            consent.at = now;
-            let run = data.runs.get_mut(run_id).ok_or("The run does not exist.")?;
-            let plan = run
-                .plan_approval
-                .as_mut()
-                .ok_or("This run has no plan waiting for approval.")?;
-            plan.status = PlanStatus::Approved;
-            plan.decided_at = Some(now);
-            if let Some(turn) = &consent.turn_id {
-                plan.consent_turns.push(turn.clone());
-                let over = plan.consent_turns.len().saturating_sub(32);
-                plan.consent_turns.drain(..over);
-            }
-            plan.consent = Some(consent);
-            run.updated_at = now;
-            // What this approval fixes for each task, from the values in
-            // effect now: the run's defaults as the plan card showed them.
-            let defaults = run.worker_defaults.clone();
-            for task in data.tasks.values_mut() {
-                if waiting.contains(&task.id) {
-                    task.approved_at = Some(now);
-                    task.stopped = None;
-                    // The person decided about it again.
-                    task.retries_used = 0;
-                    task.approved = Some(approval::Approved::of(
-                        defaults.as_ref(),
-                        task,
-                        approval::FixedBy::Plan,
-                        now,
-                    ));
-                    task.approval_rollback = None;
-                }
-            }
-        }
-        PlanDecision::Reject {
-            reason,
-            surface,
-            shown_ms,
-        } => {
-            let task_ids: Vec<String> = waiting.iter().cloned().collect();
-            let mut restored_task_ids = Vec::new();
-            let mut restored_labels = Vec::new();
-            let mut withdrawn_labels = Vec::new();
-            for id in &task_ids {
-                let has_attempt = task_has_attempt(data, id);
-                let task = data.tasks.get_mut(id).expect("the waiting task exists");
-                if let Some(rollback) = task.approval_rollback.take() {
-                    restored_task_ids.push(id.clone());
-                    restored_labels.push(task.title.clone());
-                    rollback.restore(task, now);
-                } else if matches!(
-                    task.status,
-                    TaskStatus::Completed | TaskStatus::Failed | TaskStatus::Running
-                ) || has_attempt
-                {
-                    // History-bearing work is never withdrawn by rejecting a
-                    // plan, even if a damaged legacy marker let it reach here.
-                    continue;
-                } else {
-                    withdrawn_labels.push(task.title.clone());
-                    task.status = TaskStatus::Cancelled;
-                    task.result = Some(format!(
-                        "Rejected by the person with plan revision {plan_revision}."
-                    ));
-                    task.updated_at = now;
-                    // A worker that asked a teammate for this hears that it
-                    // will not happen, instead of waiting for a report.
-                    let withdrawn = task.clone();
-                    peer_request::tell_requester(
-                        data,
-                        &withdrawn,
-                        format!("peer-rejected:{id}"),
-                        "the person rejected it on the plan card, so it will not be done. Carry on without it.",
-                    );
-                }
-            }
-            let rejection = PlanRejection {
-                by: "person".into(),
-                revision: plan_revision,
-                at: now,
-                reason: reason.clone(),
-                task_ids: task_ids.clone(),
-                restored_task_ids,
-                surface,
-                shown_ms,
-            };
-            {
-                let run = data.runs.get_mut(run_id).ok_or("The run does not exist.")?;
-                let plan = run
-                    .plan_approval
-                    .as_mut()
-                    .ok_or("This run has no plan waiting for approval.")?;
-                plan.status = PlanStatus::Rejected;
-                plan.decided_at = Some(now);
-                plan.rejection = Some(rejection);
-                run.updated_at = now;
-            }
-            if first_plan {
-                let stopped_reason = match &reason {
-                    Some(reason) => {
-                        format!("Plan revision {plan_revision} rejected by the person: {reason}")
-                    }
-                    None => format!("Plan revision {plan_revision} rejected by the person."),
-                };
-                stop_run_in(data, run_id, stopped_reason, now);
-            } else {
-                // A dependency may have completed while the amendment was on
-                // screen. Rollbacks carry the status from approval time, so
-                // derive readiness again from the current dependency graph.
-                make_ready(data, run_id);
-                recompute_run(data, run_id);
-            }
-            let listed = if task_ids.is_empty() {
-                "no tasks".into()
-            } else {
-                task_ids
-                    .iter()
-                    .filter_map(|id| data.tasks.get(id).map(|task| task.title.clone()))
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            };
-            let why = reason
-                .as_deref()
-                .map(|reason| format!(" Their reason was: “{reason}”"))
-                .unwrap_or_default();
-            let amendment_result = if first_plan {
-                String::new()
-            } else {
-                let withdrawn = (!withdrawn_labels.is_empty())
-                    .then(|| format!(" New tasks withdrawn: {}.", withdrawn_labels.join(", ")));
-                let restored = (!restored_labels.is_empty()).then(|| {
-                    format!(
-                        " Previously approved tasks restored: {}. Their approved size and assignment remain in effect.",
-                        restored_labels.join(", ")
-                    )
-                });
-                format!(
-                    "{}{} The run continues from the previously approved plan.",
-                    withdrawn.unwrap_or_default(),
-                    restored.unwrap_or_default()
-                )
-            };
-            inbox::enqueue(
-                data,
-                run_id,
-                "host",
-                actor_chat_key,
-                format!("plan-rejected:{run_id}:{plan_revision}"),
-                "plan_rejected",
-                format!(
-                    "The person rejected plan revision {plan_revision} ({listed}).{why}{amendment_result} This records their decision; it is not an instruction to make another plan."
-                ),
-            );
-            retention::prune_run(data, run_id);
-        }
-    }
-    data.runs
-        .get(run_id)
-        .cloned()
-        .ok_or("The run does not exist.".into())
-}
-
-/// What an approval of this plan would cover, as a digest: every field the
-/// plan card shows for each task still waiting, plus the run settings that
-/// decide how they execute. Equal digests, equal plans.
-fn plan_scope(data: &Stored, run: &Run) -> String {
-    use sha2::{Digest, Sha256};
-    let tasks: Vec<_> = awaiting_approval(data, &run.id)
-        .map(|task| {
-            // What was planned, not when: a timestamp is not scope.
-            let mut proposal =
-                serde_json::to_value(&task.workspace_proposal).unwrap_or(serde_json::Value::Null);
-            if let Some(object) = proposal.as_object_mut() {
-                object.remove("proposedAt");
-            }
-            let mut entry = json!({
-                "id": task.id,
-                "title": task.title,
-                "spec": task.spec,
-                "card": task.card,
-                "worker": task.worker,
-                "assignee": task.assignee,
-                "destination": task.destination,
-                "proposal": proposal,
-                "dependsOn": task.depends_on,
-            });
-            // Absent on tasks made before sizes existed, so their plans keep
-            // the revision they had.
-            if let (Some(size), Some(object)) = (task.size, entry.as_object_mut()) {
-                object.insert("size".into(), json!(size));
-            }
-            // Likewise only when not ordinary work.
-            if !task.kind.is_work() {
-                entry["kind"] = json!(task.kind);
-            }
-            // And only when it names any: a revision that changes nothing
-            // but these is a changed plan.
-            if !task.worker_servers.is_empty() {
-                entry["workerServers"] = json!(task.worker_servers);
-            }
-            // Who asked a teammate for it, and the bounds they set.
-            if let Some(request) = &task.peer_request {
-                entry["peerRequest"] = json!({
-                    "requestedBy": request.requested_by,
-                    "output": request.output,
-                    "maxMinutes": request.max_minutes,
-                });
-            }
-            entry
-        })
-        .collect();
-    let scope = json!({
-        "tasks": tasks,
-        "workerDefaults": run.worker_defaults,
-        "workspaceMode": run.workspace_mode,
-        "rootPath": run.root_path,
-    });
-    let digest = Sha256::digest(scope.to_string().as_bytes());
-    digest.iter().map(|byte| format!("{byte:02x}")).collect()
-}
-
-/// Move each waiting plan's revision when what it covers has changed. Runs
-/// inside every write, so a revision can never lag its plan. `true` when any
-/// revision moved.
-fn refresh_plan_revisions(data: &mut Stored) -> bool {
-    let changed: Vec<(String, String)> = data
-        .runs
-        .values()
-        .filter(|run| run.awaiting_plan_approval())
-        .filter_map(|run| {
-            let scope = plan_scope(data, run);
-            let plan = run.plan_approval.as_ref()?;
-            (plan.scope != scope).then(|| (run.id.clone(), scope))
-        })
-        .collect();
-    let now = now_ms();
-    for (run_id, scope) in &changed {
-        if let Some(plan) = data
-            .runs
-            .get_mut(run_id)
-            .and_then(|run| run.plan_approval.as_mut())
-        {
-            plan.scope = scope.clone();
-            plan.revision += 1;
-            plan.revised_at = now;
-        }
-    }
-    !changed.is_empty()
 }
 
 /// The unsettled attempt `actor_chat_key` is the worker of, while it is its

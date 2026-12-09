@@ -211,12 +211,9 @@ fn deferrable(data: &Stored, n: &Notification) -> bool {
         // The host's word on a lane: blocked by a dirty checkout, or tasks
         // put back after the person stopped a batch.
         | "status"
-        // Receipts of the person's own decisions, and an auto-approved plan
-        // whose workers the coordinator may have to start.
+        // Receipts of the person's own decisions.
         | "task_stopped"
-        | "plan_rejected"
-        | "plan_auto_approved"
-        // A teammate's request waiting on the plan card.
+        // A teammate's request, recorded for the person to see.
         | "peer_request"
         // To a requester: a peer request's result (it may have failed), or
         // that it waits on the person.
@@ -345,7 +342,6 @@ fn stale_reason(data: &Stored, n: &Notification) -> Option<String> {
         "execution-failed:",
         "provider-retry:",
         "recovery-failed:",
-        "recovery-held:",
     ]
     .into_iter()
     .find_map(|prefix| n.source.strip_prefix(prefix))
@@ -388,7 +384,6 @@ fn valid(data: &Stored, n: &Notification) -> bool {
         && n.target_chat_key == run.coordinator_chat_key
         && n.source.starts_with("agent-lane-block:");
     if run.status == RunStatus::Stopped
-        && n.kind != "plan_rejected"
         && !cleanup_receipt
         && !lane_notice
     {

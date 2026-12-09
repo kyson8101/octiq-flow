@@ -3061,12 +3061,8 @@ fn a_task_hook_acts_on_the_proven_chat() {
 /// Commands only the person gives. Nothing on a hook may reach them.
 const PERSON_ONLY: &[&str] = &[
     "chat_switch_runtime",
-    "orchestration_auto_plan_get",
-    "orchestration_auto_plan_set",
     "orchestration_task_accept",
     "orchestration_task_size",
-    "orchestration_plan_approve",
-    "orchestration_plan_reject",
     "orchestration_run_archive",
     "orchestration_master_start",
     "orchestration_bridge_open",
@@ -3118,24 +3114,11 @@ fn the_hook_reaches_no_person_only_command() {
         orchestration_hook_command("task_accept"),
         Some("orchestration_task_accept_in_chat")
     );
-    assert_eq!(orchestration_hook_command("workspaceChoices"), None);
-    assert_eq!(orchestration_hook_command("auto_plan_get"), None);
-    assert_eq!(orchestration_hook_command("auto_plan_set"), None);
-    assert_eq!(
-        orchestration_hook_command("plan_approve"),
-        Some("orchestration_plan_approve_in_chat")
-    );
+    // Plan approval is gone: no hook action approves anything.
+    assert_eq!(orchestration_hook_command("plan_approve"), None);
     let mcp = include_str!("../../scripts/mcp/octiq-ask.cjs");
-    assert!(!mcp.contains("orchestration_auto_plan_get"));
-    assert!(!mcp.contains("orchestration_auto_plan_set"));
-    let approval = mcp
-        .split("const ORCHESTRATION_PLAN_APPROVE =")
-        .nth(1)
-        .unwrap()
-        .split("const ORCHESTRATION_DESTINATIONS")
-        .next()
-        .unwrap();
-    assert!(!approval.contains("workspaceChoices"));
+    assert!(!mcp.contains("orchestration_plan_approve"));
+    assert!(!mcp.contains("orchestration_auto_plan"));
     // The coordinator's start is never mistaken for the page's retry,
     // nor its answer to a gate for the person's.
     assert_eq!(
@@ -3156,35 +3139,6 @@ fn the_hook_reaches_no_person_only_command() {
         orchestration_hook_command("task_reassign"),
         Some("orchestration_task_reassign_in_chat")
     );
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_hook_cannot_send_workspace_choices_even_with_conversation_consent() {
-    let chats = Arc::new(crate::agent_chat::ChatManager::default());
-    let store = Arc::new(crate::orchestration::OrchestrationStore::default());
-    let (_ctx, base) = test_server(chats.clone(), store.clone()).await;
-    let cap = chats.test_launch("chat:workspace-choice-lead");
-    let (status, answer) = post_hook(
-        &base,
-        "orchestration",
-        None,
-        Some(&cap),
-        json!({
-            "chatKey": "chat:workspace-choice-lead", "sessionKey": "chat:workspace-choice-lead",
-            "action": "plan_approve", "args": { "runId": "any", "revision": 1,
-                "workspaceChoices": { "task_any": "checkout" } }
-        }),
-    )
-    .await;
-    assert_eq!(status, 400, "{answer}");
-    assert!(
-        answer["error"]
-            .as_str()
-            .unwrap()
-            .contains("person's plan card"),
-        "{answer}"
-    );
-    assert!(store.snapshot(None).unwrap().runs.is_empty());
 }
 
 /// A failed check whose automatic retries are used is reopened by the
@@ -3320,7 +3274,6 @@ async fn a_room_seat_cannot_name_a_tasks_mcp_servers() {
             crate::git_ops::workflow::WorkspaceMode::Worktree,
         )
         .unwrap();
-    store.require_plan_approval(&run.id).unwrap();
     let task = store
         .create_task(
             &lead,
@@ -3428,7 +3381,6 @@ async fn a_chat_with_no_registered_agent_cannot_use_the_peer_tools() {
 fn the_socket_refuses_what_only_a_proven_lead_chat_may_do() {
     for command in [
         "orchestration_task_accept_in_chat",
-        "orchestration_plan_approve_in_chat",
         "orchestration_report_confirm",
         "orchestration_relay_send",
         "orchestration_peer_ask",
@@ -3443,8 +3395,6 @@ fn the_socket_refuses_what_only_a_proven_lead_chat_may_do() {
     }
     for command in [
         "orchestration_task_accept",
-        "orchestration_plan_approve",
-        "orchestration_plan_reject",
         "orchestration_bridge_open",
         "orchestration_bridge_close",
         "chat_send",

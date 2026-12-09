@@ -372,13 +372,6 @@ pub(super) fn ready_wave(snapshot: &Snapshot, run: &Run) -> Vec<Task> {
         .tasks
         .iter()
         .filter(|t| t.status == TaskStatus::Ready)
-        // A plan back with the person holds only what they have not
-        // approved; the rest of the wave goes on. Before the filters below,
-        // so a held task takes neither a slot nor a mission's worktree.
-        .filter(|t| {
-            let find = |id: &str| snapshot.tasks.iter().find(|other| other.id == id);
-            super::held_by_plan(run, t, &find).is_none()
-        })
         // Nor one that was reopened and whose notice is not confirmed on
         // disk in the coordinator's chat yet: its start would be refused.
         .filter(|t| super::workspaces::untold_reopen(t).is_none())
@@ -480,9 +473,6 @@ pub fn start_scheduler(
         }
         // Before the ready wave below: a reopened task joins it once its
         // notice is in the coordinator's chat.
-        if let Err(error) = store.deliver_auto_plan_notices() {
-            eprintln!("orchestration: automatic plan approval notices failed: {error}");
-        }
         if let Err(error) = store.deliver_reopen_notices(now_ms()) {
             eprintln!("orchestration: reopen notices failed: {error}");
         }
@@ -633,7 +623,6 @@ mod tests {
         for model in ["fable", "claude-fable-5", "CLAUDE-FABLE-5-20260924"] {
             let store = OrchestrationStore::default();
             let run = super::super::tests::run(&store);
-            store.require_plan_approval(&run.id).unwrap();
             let assignee = TaskAssignee {
                 id: "agent_fable".into(),
                 name: "Fable dev".into(),

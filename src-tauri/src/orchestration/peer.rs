@@ -25,7 +25,7 @@
 //!   chat coordinates a live run, that run.
 //!
 //! No gate: a peer ask reads and advises, and changes nothing about
-//! reports-to, project scope, access or plan approval. Work is asked for
+//! reports-to, project scope, or access. Work is asked for
 //! with `peer_request.rs`, which does wait for the person.
 use std::io::Read;
 use std::process::{Command, Stdio};
