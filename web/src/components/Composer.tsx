@@ -1186,8 +1186,10 @@ export function Composer({
               }
               // A suggestion on screen takes Tab and Esc, and no other key:
               // Enter on the empty box still sends nothing. With none up, Tab
-              // moves the focus as it always did.
-              if (ghost) {
+              // moves the focus as it always did. While an input method is
+              // composing (229 where `isComposing` is not set) both keys are
+              // its own.
+              if (ghost && !e.nativeEvent.isComposing && e.keyCode !== 229) {
                 if (e.key === "Tab" && !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey) {
                   e.preventDefault();
                   takeSuggestion(ghost.text);

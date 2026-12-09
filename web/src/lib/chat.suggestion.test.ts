@@ -37,6 +37,35 @@ describe("a suggested next message", () => {
     expect(fold([{ type: "octiq_provider_switched", session_id: "another" }], offered).suggestion).toBeUndefined();
   });
 
+  it("is not offered when it arrives after a Stop, and the next turn offers again", () => {
+    // The next turn of the recording, cut off: Claude's marker, then its end.
+    const opened = fold([nextEcho, lines.slice(at).find((line) => line.type === "assistant")!], idle);
+    const marker = { type: "user", message: { role: "user", content: [{ type: "text", text: "[Request interrupted by user]" }] } };
+    const ended = { type: "result", subtype: "error_during_execution", is_error: true };
+    for (const stop of [[marker], [marker, ended]])
+      expect(fold([...stop, suggestion], opened).suggestion).toBeUndefined();
+    expect(fold([suggestion], { ...idle, stopping: true }).suggestion).toBeUndefined();
+
+    const again = fold([
+      marker, ended,
+      { type: "user", uuid: "after-stop", message: { role: "user", content: [{ type: "text", text: "go on" }] } },
+      { type: "assistant", message: { id: "after-stop-reply", content: [{ type: "text", text: "Done." }] } },
+      { type: "result", subtype: "success" },
+      suggestion,
+    ], opened);
+    expect(again.suggestion).toEqual(offer);
+  });
+
+  it("is not offered when it was written for another session than the chat is on", () => {
+    for (const moved of [
+      { type: "octiq_provider_switched", session_id: "another" },
+      { type: "octiq_provider_switched" },
+      { type: "octiq_native_session_recovered", session_id: "another" },
+      { type: "system", subtype: "init", session_id: "another" },
+    ])
+      expect(fold([moved, suggestion], idle).suggestion).toBeUndefined();
+  });
+
   it("is not offered when read back after words nothing has answered", () => {
     expect(fold([nextEcho, suggestion], idle).suggestion).toBeUndefined();
     expect(fold([suggestion], addUserTurn(idle, "already asking")).suggestion).toBeUndefined();

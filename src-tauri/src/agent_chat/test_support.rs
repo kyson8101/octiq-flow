@@ -167,6 +167,7 @@ impl ChatSession {
             last_active: Instant::now(),
             cut_off: CutOff::No,
             stop_unanswered: false,
+            turn_stopped: false,
             auto_plan_refused: false,
             auto_plan_turn: AutoPlanTurn::default(),
             auto_plan_attribution: AutoPlanAttribution::Ready,

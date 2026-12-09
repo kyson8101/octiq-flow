@@ -499,6 +499,8 @@ fn working_on_a_stand_in(id: &str, after: &str) -> (Arc<ChatManager>, String) {
     .unwrap();
     let manager = Arc::new(ChatManager::default());
     let key = format!("chat:{id}");
+    // `chat_start` keeps these before it launches.
+    manager.test_remember_start(&key, "");
     launch_seam::set(format!(
         r#"sh -c 'while read -r l; do case "$l" in *turnendmarker*) break;; esac; done; {after}'"#
     ));
@@ -579,12 +581,13 @@ fn a_suggestion_after_the_full_stop_leaves_the_turn_over() {
     let line = |body: &str| format!(r#"echo "{{{body}}}""#);
     let suggested = |text: &str| {
         line(&format!(
-            r#"\"type\":\"prompt_suggestion\",\"suggestion\":\"{text}\""#
+            r#"\"type\":\"prompt_suggestion\",\"suggestion\":\"{text}\",\"session_id\":\"suggestion-now\""#
         ))
     };
     let (manager, key) = working_on_a_stand_in(
         id,
         &[
+            line(r#"\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"suggestion-now\""#),
             suggested("early"),
             line(r#"\"type\":\"result\",\"subtype\":\"success\""#),
             suggested("next"),
@@ -603,6 +606,54 @@ fn a_suggestion_after_the_full_stop_leaves_the_turn_over() {
     assert_eq!(suggestions(), [json!("next")]);
     let session = session_of(&manager, &key);
     assert!(session.lock().unwrap().still_for().is_some());
+    end_process(&manager, &key).unwrap();
+    let _ = crate::chat_index::remove(id);
+}
+
+/// The losses: a suggestion for a stopped turn, or one written for another
+/// native session, is kept; or one Stop silences every later turn.
+#[test]
+fn a_suggestion_for_a_stopped_turn_or_another_session_is_not_kept() {
+    let id = "turn-end-suggestion-stop-test";
+    let line = |body: &str| format!(r#"echo "{{{body}}}""#);
+    let opened =
+        line(r#"\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"suggestion-now\""#);
+    let ended = line(r#"\"type\":\"result\",\"subtype\":\"success\""#);
+    let suggested = |text: &str, session: &str| {
+        line(&format!(
+            r#"\"type\":\"prompt_suggestion\",\"suggestion\":\"{text}\",\"session_id\":\"{session}\""#
+        ))
+    };
+    let (manager, key) = working_on_a_stand_in(
+        id,
+        &[
+            opened.clone(),
+            // The Stop.
+            "read -r l".to_string(),
+            ended.clone(),
+            suggested("stopped", "suggestion-now"),
+            // A turn Claude opens by itself.
+            opened,
+            ended,
+            suggested("elsewhere", "suggestion-old"),
+            suggested("next", "suggestion-now"),
+            "cat >/dev/null".to_string(),
+        ]
+        .join("; "),
+    );
+    let recorded = |kind: &str| {
+        crate::transcript::since(&key, 0)
+            .into_iter()
+            .filter(|recorded| recorded.event["type"] == kind)
+            .map(|recorded| recorded.event["suggestion"].clone())
+            .collect::<Vec<_>>()
+    };
+    until("recorded init", || !recorded("system").is_empty());
+    chat_interrupt_impl(&manager, key.clone()).unwrap();
+    until("recorded suggestion", || {
+        recorded("prompt_suggestion").contains(&json!("next"))
+    });
+    assert_eq!(recorded("prompt_suggestion"), [json!("next")]);
     end_process(&manager, &key).unwrap();
     let _ = crate::chat_index::remove(id);
 }

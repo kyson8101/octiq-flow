@@ -17,6 +17,7 @@ pub(super) fn interrupt_persistent_turn(
 ) -> Result<(), String> {
     manager.revoke_auto_plan(key);
     session.auto_plan_attribution = AutoPlanAttribution::Unattributed;
+    session.turn_stopped = true;
     if session.codex.is_some() {
         write_codex_interrupt_locked(session)?;
         session.stop_unanswered |= session.busy;

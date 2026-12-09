@@ -190,10 +190,7 @@ fn run_pi(args: &[&str], limit: Duration) -> Result<(bool, String), String> {
 /// left to end when the descendant lets go. Bytes already queued in the pipe
 /// when the child exits are read within `DRAIN_GRACE`, even if that is a
 /// moment past the limit.
-pub(crate) fn run_with_limit(
-    mut command: Command,
-    limit: Duration,
-) -> Result<(bool, String), String> {
+fn run_with_limit(mut command: Command, limit: Duration) -> Result<(bool, String), String> {
     const DRAIN_GRACE: Duration = Duration::from_millis(250);
     let mut child = command
         .spawn()

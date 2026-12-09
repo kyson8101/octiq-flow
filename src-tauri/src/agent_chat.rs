@@ -516,6 +516,9 @@ struct ChatSession {
     /// still unended if the process goes first, whatever `cut_off` says by
     /// then.
     stop_unanswered: bool,
+    /// A Stop was pressed and no turn has opened since its own: what the
+    /// agent still says about that turn offers nothing to ask next.
+    turn_stopped: bool,
     auto_plan_refused: bool,
     auto_plan_turn: AutoPlanTurn,
     auto_plan_attribution: AutoPlanAttribution,
@@ -988,6 +991,11 @@ impl ChatSession {
     /// Something was sent to the agent: it is working from here until it says
     /// otherwise.
     fn turn_started(&mut self) {
+        // Not while a stopped turn is still unwinding: its own opening line
+        // can be read after the Stop.
+        if self.cut_off == CutOff::No {
+            self.turn_stopped = false;
+        }
         self.auto_plan_refused = false;
         self.busy = true;
         self.last_active = Instant::now();
@@ -1991,6 +1999,12 @@ impl ChatManager {
                 .map(|s| !s.busy && provider_for(s.agent).capabilities().input.accepts_stdin())
                 .unwrap_or(false)
         })
+    }
+
+    /// The native conversation this chat is on now.
+    fn native_session(&self, session_key: &str) -> Option<String> {
+        let starts = self.starts.lock().unwrap_or_else(|e| e.into_inner());
+        starts.get(session_key)?.session_id.clone()
     }
 
     /// The agent named its own conversation. Kept so its next process can
@@ -4446,13 +4460,9 @@ fn start_session_with_recovery(
         return Err(leaving);
     }
     let orchestration_worker = worker_launch_role(&manager, &key, env.as_ref())?;
-    // Claude's predicted next prompt, for a chat the person types into. A
-    // CLI not seen yet is asked for its help here, before the session table
-    // is locked.
+    // Claude's predicted next prompt, for a chat the person types into.
     let suggest_prompts =
-        prompt_suggestions::wanted(agent, orchestration_worker, session_key != key, || {
-            prompt_suggestions::cli_takes_them(&cwd, env.as_ref())
-        });
+        prompt_suggestions::wanted(agent, orchestration_worker, session_key != key);
     // Codex has no `--strict-mcp-config`: a worker turns off each inherited
     // MCP server by name, so it has to know them. Asked before the session
     // table is locked; a list it cannot read stops the launch rather than
@@ -5093,6 +5103,7 @@ fn start_session_with_recovery(
         last_active: Instant::now(),
         cut_off: CutOff::No,
         stop_unanswered: false,
+        turn_stopped: false,
         auto_plan_refused: false,
         auto_plan_turn: AutoPlanTurn::default(),
         auto_plan_attribution: AutoPlanAttribution::Ready,
@@ -5224,13 +5235,23 @@ fn start_session_with_recovery(
                         if let Some(ready) = &reader_mcp_ready {
                             ready.observe(&event);
                         }
-                        // A suggestion follows its turn's full stop. With the
-                        // next message already handed over it is out of date:
-                        // neither kept nor sent.
-                        if prompt_suggestions::is_suggestion(&event)
-                            && asking.lock().is_ok_and(|session| session.busy)
-                        {
-                            continue;
+                        // A suggestion follows its turn's full stop. One
+                        // that is out of date by then is neither kept nor
+                        // sent.
+                        if prompt_suggestions::is_suggestion(&event) {
+                            // Read before the session is locked: nothing
+                            // waits for the starts under that lock.
+                            let current = reading.native_session(&session_key);
+                            if asking.lock().is_ok_and(|session| {
+                                prompt_suggestions::out_of_date(
+                                    &event,
+                                    session.busy,
+                                    session.turn_stopped || session.cut_off == CutOff::Ended,
+                                    current.as_deref(),
+                                )
+                            }) {
+                                continue;
+                            }
                         }
 
                         if transport.is_app_server() {

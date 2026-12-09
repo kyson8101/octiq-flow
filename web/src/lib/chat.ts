@@ -896,6 +896,19 @@ export function reduceChat(state: ChatState, raw: unknown, now: number = Date.no
   return withoutStaleSuggestion(state, stampTimes(state, reduceStamped(state, raw, now, source), e), e);
 }
 
+/** Whether the latest turn was stopped. `stoppedAt` alone cannot say: a
+ *  record read back keeps it through the turns that came after. */
+function wasStopped(state: ChatState): boolean {
+  if (state.stopping) return true;
+  for (let i = state.messages.length - 1; i >= 0; i -= 1) {
+    const message = state.messages[i];
+    if (state.stoppedAt && message.id === state.stoppedAt) return true;
+    if (message.turnEnd) return message.turnEnd.status === "stopped";
+    if (message.role === "user") return false;
+  }
+  return false;
+}
+
 /** A suggestion answers the turn that just ended. It is dropped as soon as the
  *  conversation moves: another turn starts or ends, somebody says or queues
  *  something, the chat is stopped, or the session behind it changes. A
@@ -972,12 +985,15 @@ function reduceEvent(state: ChatState, raw: unknown, now: number, source: "live"
   }
 
   // The next message Claude expects, written just after a turn's `result`.
-  // One that lands while a turn runs, or after words nothing has answered yet,
-  // is about a conversation that has moved on, live or read back.
+  // One that lands while a turn runs, after words nothing has answered yet,
+  // after a Stop, or from another native session is about a conversation that
+  // has moved on, live or read back.
   if (type === "prompt_suggestion") {
     const text = asStr(e.suggestion).replace(/\s+/g, " ").trim().slice(0, SUGGESTION_LIMIT);
     if (!text || parent || speaker || state.busy) return state;
-    if (state.messages[state.messages.length - 1]?.role === "user") return state;return { ...state, suggestion: { text, uuid: asStr(e.uuid) } };
+    if ((asStr(e.session_id) || undefined) !== state.sessionId) return state;
+    if (state.messages[state.messages.length - 1]?.role === "user" || wasStopped(state)) return state;
+    return { ...state, suggestion: { text, uuid: asStr(e.uuid) } };
   }
 
   // A message taken back before its agent was ever given it. OctiqFlow's own
