@@ -70,7 +70,6 @@ export const notKnown = (hold: ChatHold | null | undefined): hold is "unknown" |
  *  - an answer that could not be delivered, and a handover to confirm, are
  *    not something a running tool call is blocked on. */
 function parks(action: PendingAction, folded: ReadonlySet<string>): { chat: string; wait: ChatWait } | null {
-  if (action.kind === "plan") return { chat: action.openChatId, wait: "approval" };
   if (!action.chatId || action.cardMissing) return null;
   if (action.kind === "permission" || action.kind === "cleanup") return { chat: action.chatId, wait: "approval" };
   if (action.kind === "question") return { chat: action.chatId, wait: "answer" };

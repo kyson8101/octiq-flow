@@ -23,9 +23,7 @@
 //   one: its answers are in, and it is never called unanswered;
 // - whatever a run waits on the person for, as `lib/runWaits` reads the
 //   ledger: an open decision gate the host says is theirs (keyed by gate id),
-//   a plan waiting for approval (keyed by run AND revision, so a plan the
-//   lead changes after approval comes back as a new action rather than the
-//   old one), and a native decision the host says waits on them, under the
+//   and a native decision the host says waits on them, under the
 //   key its safety card carries. That last one is listed even when the page
 //   has no card for it yet (the card list not read, or its request failed):
 //   the host said the person is waited on, and a missing list is no reason to
@@ -54,7 +52,7 @@ import { ledgerWaits, type LedgerWaits, type Waiting } from "./runWaits";
 import type { Question } from "./question";
 import { cleanupResult, type CleanupCard } from "./workspaceCleanup";
 
-export type PendingActionKind = "permission" | "safety" | "outage" | "question" | "delivery" | "gate" | "failure" | "plan" | "handover" | "cleanup";
+export type PendingActionKind = "permission" | "safety" | "outage" | "question" | "delivery" | "gate" | "failure" | "handover" | "cleanup";
 
 export type PendingAction = {
   /** The host's own identity for it, prefixed by kind: stable across reloads
@@ -80,8 +78,8 @@ export type PendingAction = {
 
 /** What can say that a chat waits on the person, each filled by one request
  *  to the host: the card lists `useChatRequests` asks for on every
- *  connection, and the ledger (`orchestrationFeed`), which holds a plan
- *  awaiting approval. Handovers are not here: none parks a chat. */
+ *  connection, and the ledger (`orchestrationFeed`), which holds the
+ *  decisions a run waits on. Handovers are not here: none parks a chat. */
 export const WAIT_SOURCES = ["permission_pending", "access_request_pending", "question_pending", "safety_block_pending", "orchestration_workspace_cleanup_request_pending", "orchestration_snapshot"] as const;
 export type WaitSource = (typeof WAIT_SOURCES)[number];
 
@@ -176,7 +174,7 @@ export type PendingActionInput = {
   late?: boolean;
 };
 
-const ORDER: Record<PendingActionKind, number> = { permission: 0, safety: 1, outage: 2, question: 3, delivery: 4, gate: 5, failure: 6, plan: 7, handover: 8, cleanup: 9 };
+const ORDER: Record<PendingActionKind, number> = { permission: 0, safety: 1, outage: 2, question: 3, delivery: 4, gate: 5, failure: 6, handover: 7, cleanup: 8 };
 
 const chatId = (chatKey: string | undefined) => chatKey?.startsWith("chat:") ? chatKey.slice(5) || null : null;
 
@@ -272,9 +270,7 @@ export function pendingReading(input: PendingActionInput): PendingReading {
     const coordinator = chatId(runs.get(wait.runId)?.coordinatorChatKey);
     if (!coordinator) continue;
     const row = rowOf(coordinator);
-    if (wait.kind === "plan") {
-      found.set(wait.key, { key: wait.key, kind: "plan", rowId: row, openChatId: coordinator, surface: "chat", runId: wait.runId });
-    } else if (wait.kind === "gate") {
+    if (wait.kind === "gate") {
       found.set(wait.key, { key: wait.key, kind: "gate", rowId: row, openChatId: coordinator, surface: "run", runId: wait.runId, taskId: wait.taskId });
     } else if (wait.kind === "failure") {
       // A failure the host says is the person's to decide, with no gate that
@@ -328,7 +324,6 @@ const LABEL: Record<PendingActionKind, string> = {
   delivery: "Delivery failed",
   gate: "Decision needed",
   failure: "Failed · your decision",
-  plan: "Plan approval",
   handover: "Handover to confirm",
   cleanup: "Cleanup approval",
 };
@@ -341,14 +336,13 @@ const NOUN: Record<PendingActionKind, [string, string]> = {
   delivery: ["failed answer delivery", "failed answer deliveries"],
   gate: ["decision", "decisions"],
   failure: ["failed task to decide", "failed tasks to decide"],
-  plan: ["plan to approve", "plans to approve"],
   handover: ["handover to confirm", "handovers to confirm"],
   cleanup: ["cleanup batch to approve", "cleanup batches to approve"],
 };
 
 /** What colour a badge is. Colour is state, and these are three states:
  *  `decide` waits on the person's decision (a permission, a question, a
- *  gate, a plan, a handover); `warn` is a problem they are told of (an
+ *  gate, a handover); `warn` is a problem they are told of (an
  *  action the safety check refused, the check being down, an answer that
  *  could not be delivered), which is what amber means everywhere else; and
  *  `danger` is a failure that is theirs to decide, the one failure the run
@@ -356,7 +350,7 @@ const NOUN: Record<PendingActionKind, [string, string]> = {
 export type PendingTone = "decide" | "warn" | "danger";
 
 const TONE: Record<PendingActionKind, PendingTone> = {
-  permission: "decide", question: "decide", gate: "decide", plan: "decide", handover: "decide", cleanup: "decide",
+  permission: "decide", question: "decide", gate: "decide", handover: "decide", cleanup: "decide",
   safety: "warn", outage: "warn", delivery: "warn",
   failure: "danger",
 };

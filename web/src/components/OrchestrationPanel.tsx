@@ -29,9 +29,6 @@ import { AgentAvatar } from "./AgentAvatar";
 import { taskCriteria } from "../lib/taskCriteria";
 import { TaskPlanCard } from "./TaskPlanCard";
 import { useRosterAgent } from "../lib/agentRoster";
-import { PlanReview } from "./PlanReview";
-import { ApprovedPlan, RejectedPlan } from "./ChatPlanCards";
-import { planHandle } from "../lib/chatPlans";
 import { WorkerExecutionEvidence } from "./WorkerExecutionEvidence";
 import { TaskLifecycleEvidence } from "./TaskLifecycleEvidence";
 import { BranchIcon } from "./TaskMeter";
@@ -40,10 +37,10 @@ import { ProposedReportNote } from "./ProposedReportNote";
 import { RunBridges } from "./RunBridges";
 import { PeerHelpLog } from "./PeerHelpLog";
 import { PendingActionBadge, usePendingActions } from "./PendingActionBadge";
-import { COORDINATOR_WORD, figuresLabel, GROUP_FOLDED, GROUP_SHOWN, groupHeading, planStandsIn, runCounts, runProgress, shownRows, stepAtLabel, stepOneLine, stepsLabel, type ProgressGroup, type ProgressRow, type RowState } from "../lib/runProgress";
+import { COORDINATOR_WORD, figuresLabel, GROUP_FOLDED, GROUP_SHOWN, groupHeading, runCounts, runProgress, shownRows, stepAtLabel, stepOneLine, stepsLabel, type ProgressGroup, type ProgressRow, type RowState } from "../lib/runProgress";
 import { decisionSummary, gateWaitsOn, openGates, pendingDecisions, runWaits, UNSAID_NOTE, type WaitsOn } from "../lib/runWaits";
 import { taskSlot } from "../lib/taskSlot";
-import { planHoldsEveryStart, reopenControl, startControl, statusLine, taskHold, type StartControl } from "../lib/taskHold";
+import { reopenControl, startControl, statusLine, taskHold, type StartControl } from "../lib/taskHold";
 import { gateFlight, taskFlight, IN_FLIGHT, useInFlight } from "../lib/inFlight";
 import { dropHeld, notePress, repeatsAnother } from "../lib/pressGuard";
 import { useCarefulAnswer } from "./Confirm";
@@ -74,7 +71,6 @@ export function OrchestrationPanel({
   setupContext,
   onEnsureCoordinator,
   onStartMaster,
-  coordinatorBusy = false,
   sharedHeading = false,
   onSelectedRunChange,
   projectName,
@@ -106,9 +102,6 @@ export function OrchestrationPanel({
   setupContext?: ReactNode;
   onEnsureCoordinator?: (objective: string) => Promise<string>;
   onStartMaster?: (run: OrchestrationRun) => Promise<void>;
-  /** The main agent is mid-turn, so a plan waiting for approval may not be
-   *  finished yet. */
-  coordinatorBusy?: boolean;
   /** The workspace above both columns owns the run title. */
   sharedHeading?: boolean;
   onSelectedRunChange?: (runId: string | null) => void;
@@ -435,16 +428,9 @@ export function OrchestrationPanel({
         try { onOpenBeside(chatKey); } catch (problem) { setError(messageOf(problem)); }
       } : undefined}
       besideChatKey={besideChatKey}
-      coordinatorBusy={coordinatorBusy}
       sharedHeading={sharedHeading || accordionMode}
       compactControls={!allowManualRun}
       projectName={projectName ?? ((id) => (id === project?.id ? project.name : undefined))}
-      onPlanApproved={() => void read()}
-      onRequestPlanChanges={(note) => {
-        onOpenChat(run.coordinatorChatKey,
-          `Before I approve the plan for run ${run.id}, change this:\n\n${note}\n\nRevise the tasks through the orchestration tools and ask for approval again.`);
-        onClose();
-      }}
       onAskStop={() => { setConfirmStop(run.id); setRunError(null); }}
       onCancelStop={() => setConfirmStop(null)}
       onStop={(archive) => void stop(run, archive)}
@@ -527,7 +513,6 @@ export function OrchestrationPanel({
                   const runAttempts = snapshot.attempts.filter((attempt) => attempt.runId === run.id);
                   const waits = runWaits(snapshot, run, pendingView.held);
                   const attention = runAttention(run, runTasks, runAttempts, waits);
-                  const planPending = run.planApproval?.status === "pending" && ACTIVE_RUNS.has(run.status);
                   const expanded = disclosures.expanded.has(run.id);
                   const bodyId = `orch-goal-${run.id}`;
                   return <section className={`orch-run-accordion${expanded ? " is-open" : ""}`} key={run.id}>
@@ -544,8 +529,7 @@ export function OrchestrationPanel({
                           <strong>{run.objective}</strong>
                           {/* Open, its tiles are right under this line. */}
                           <RunLine snapshot={snapshot} run={run} tasks={runTasks} attempts={runAttempts}
-                            tiled={expanded && runTasks.length > 0
-                              && !(planPending && planStandsIn(run, runProgress(snapshot, run, 0, pendingView.held, waits).rows))} />
+                            tiled={expanded && runTasks.length > 0} />
                           <RunPeople run={run} tasks={runTasks} attempts={runAttempts} gated={waits.gated} />
                         </span>
                       </button>
@@ -599,12 +583,6 @@ export function OrchestrationPanel({
  *  Needs you, Running, Finished (folded), Planned. */
 const TAB_LABELS: Record<RunTab, string> = { tasks: "Tasks", notifications: "Notifications", log: "Coordination log" };
 
-/** Under a plan that waits for the person: what it holds. Every start the
- *  host would make, or only the tasks they have not approved
- *  (`lib/taskHold.planHoldsEveryStart`). */
-export const PLAN_HOLDS_ALL = "The tasks start once the plan above is approved.";
-export const PLAN_HOLDS_SOME = "The tasks you have not approved start once the plan above is approved. The ones you approved before go on.";
-
 /** The task a gate is about: its own, or the failed task its coordinator
  *  asks the person about. */
 const gateTask = (gate: OrchestrationGate): string | undefined => gate.taskId ?? gate.aboutTaskId;
@@ -651,10 +629,7 @@ function RunDetail({
   onCancelStop,
   onStop,
   onStartMaster: startMaster,
-  coordinatorBusy,
   projectName,
-  onPlanApproved,
-  onRequestPlanChanges: requestPlanChanges,
   sharedHeading,
   compactControls,
 }: {
@@ -693,10 +668,7 @@ function RunDetail({
   onCancelStop: () => void;
   onStop: (archive: boolean) => void;
   onStartMaster?: () => Promise<void>;
-  coordinatorBusy: boolean;
   projectName?: (id: string) => string | undefined;
-  onPlanApproved: () => void;
-  onRequestPlanChanges: (note: string) => void;
   sharedHeading: boolean;
   compactControls: boolean;
 }) {
@@ -719,7 +691,6 @@ function RunDetail({
   const onWorkspaceAction = whenReady(sendWorkspaceAction);
   const onBridge = whenReady(sendBridge);
   const onStartMaster = startMaster ? whenReady(startMaster) : undefined;
-  const onRequestPlanChanges = whenReady(requestPlanChanges);
   const run = snapshot.runs.find(r => r.id === inputRun.id) ?? inputRun;
   const tasks = available ? snapshot.tasks.filter(t => t.runId === run.id) : inputTasks;
   const attempts = available ? snapshot.attempts.filter(a => a.runId === run.id) : inputAttempts;
@@ -741,8 +712,6 @@ function RunDetail({
   const detailRef = useRef<HTMLElement>(null);
   const tabRefs = useRef<Partial<Record<RunTab, HTMLButtonElement | null>>>({});
   const archived = run.archivedAt != null;
-  // Plan mode: until the person approves, the plan IS the run.
-  const planPending = !readOnly && run.planApproval?.status === "pending" && ACTIVE_RUNS.has(run.status);
   // Two clocks, and the later one is read: the beat of a run with a worker
   // going, and the one moment a reopen hold has lasted (`useHoldClock`),
   // which has to arrive in a run where nothing else moves.
@@ -766,31 +735,18 @@ function RunDetail({
   // A finished run's specs, results and bodies are left out of the tab's
   // whole-ledger read; showing the run is when they are asked for.
   const brief = !available;
-  // A mission's plan goes back to approval when a task changes hands, and the
-  // rows are where the next change of hands, or the correction of a wrong one,
-  // is made. So they stay, unfiltered, with every start held by the host.
+  // The rows are where the next change of hands, or the correction of a
+  // wrong one, is made. So they stay, unfiltered, with every start held by
+  // the host.
   //
   // A row that waits on one of the page's cards says so, in the group that
   // asks.
   const progress = runProgress(snapshot, run, now, pendingView.held);
-  // In any run, a plan back with the person holds only what they have not
-  // approved (the host's `heldByPlan`): a task they approved before keeps
-  // starting and running beside it. So the plan stands in for the rows only
-  // while there is nothing else to show (`planStandsIn`): once a task is
-  // approved and waiting, running, failed, blocked, failed its check or was
-  // stopped by the person, its row and the run's figures are on the page
-  // with the plan.
-  const planIsRun = planPending && planStandsIn(run, progress.rows);
-  const pendingRows = planPending && (mission || !planIsRun);
-  // What the line under the plan says is the host's to decide, not what is
-  // drawn: nothing starts only while it would refuse every start.
-  const planHoldsAll = planPending && planHoldsEveryStart(run, tasks);
-  // A plan that stands in for the whole run has nothing to total yet.
-  const tiled = tasks.length > 0 && !planIsRun;
+  const tiled = tasks.length > 0;
   const awaitingReceipt = notifications.filter((item) => item.state === "pending" || item.state === "delivering").length;
 
   // Asked to show what is owed: focus on the first owed thing — a decision,
-  // the plan, or a stuck row — so a keyboard lands on it too. Every such row
+  // or a stuck row — so a keyboard lands on it too. Every such row
   // is in a group that is always open and never cut short.
   useEffect(() => {
     if (!attentionFocus) return;
@@ -858,32 +814,6 @@ function RunDetail({
 
       {/* A mission's page: its goal, crew and branches, above its tasks. */}
       {mission && <MissionSections run={run} tasks={tasks} crew={crew} />}
-
-      {/* Owed to the person, so above every tab: switching tabs never hides a
-          decision or a plan waiting for approval. */}
-      {planPending && (
-        <div className="orch-attention-target" data-attention tabIndex={-1}
-          data-pending-keys={`plan:${run.id}:${run.planApproval?.revision ?? 0}`}>
-          <PlanReview run={run} tasks={tasks} drafting={coordinatorBusy} projectName={projectName} onApproved={onPlanApproved} onRequestChanges={onRequestPlanChanges} />
-        </div>
-      )}
-
-      {/* The record of how the plan was approved. It left the chat once the
-          host confirmed it; the run keeps it. */}
-      {run.planApproval?.status === "approved" && (
-        <div className="orch-plan-record">
-          <ApprovedPlan projectName={projectName} plan={{
-            run, tasks, handle: planHandle(run.id), revision: run.planApproval.revision ?? 0, pending: false,
-          }} />
-        </div>
-      )}
-      {run.planApproval?.status === "rejected" && (
-        <div className="orch-plan-record">
-          <RejectedPlan plan={{
-            run, tasks, handle: planHandle(run.id), revision: run.planApproval.revision ?? 0, pending: false,
-          }} />
-        </div>
-      )}
 
       {/* A gate is "Needs you" only when it is the person's (`lib/runWaits`).
           The others are shown, each saying whose it is, in no decision
@@ -1009,9 +939,8 @@ function RunDetail({
       {runError && !settingsOpen && <p className="orch-run-error" role="alert">{runError}</p>}
 
       <div className="orch-tab-panel" role="tabpanel" id={`${tabsId}-tasks-panel`} aria-labelledby={`${tabsId}-tasks`} hidden={tab !== "tasks"}>
-        {!planIsRun && tasks.length > 0 && <RunStages tasks={tasks} />}
-        {planPending && <p className="orch-task-none">{planHoldsAll ? PLAN_HOLDS_ALL : PLAN_HOLDS_SOME}</p>}
-        {planPending && (!pendingRows || tasks.length === 0) ? null : tasks.length === 0 ? (
+        {tasks.length > 0 && <RunStages tasks={tasks} />}
+        {tasks.length === 0 ? (
           <div className="orch-planning"><span className="orch-pulse" />The main agent is planning the tasks.</div>
         ) : progress.groups.map((group) => {
           const chatOf = (row: ProgressRow, chatKey: string | null | undefined) =>
@@ -1406,7 +1335,7 @@ function RunTask({ run, snapshot, row, attempts, taskGate: gate, taskNames, gate
               holds the task when something does (`statusLine`). Asked of
               the hold itself: a row that waits on the person keeps none. */}
           {attempt?.execution && <>
-            <p className="orch-task-ledger">{statusLine(task, taskSlot(task, row.hold ?? taskHold(task, run, snapshot.tasks, now)))}</p>
+            <p className="orch-task-ledger">{statusLine(task, taskSlot(task, row.hold ?? taskHold(task, snapshot.tasks, now)))}</p>
             <WorkerExecutionEvidence execution={attempt.execution} />
           </>}
           {task.dependsOn.length > 0 && <p className="orch-task-after">After {task.dependsOn.map((id) => taskNames.get(id) ?? id).join(", ")}</p>}
