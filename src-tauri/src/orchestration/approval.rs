@@ -147,9 +147,13 @@ impl Approved {
                 .and_then(|proposal| proposal.plan.as_ref())
                 .map(|plan| plan.base_branch.clone())
                 .filter(|base| !base.is_empty()),
+            // A plan made before any worker was chosen assumed a writer; it
+            // fixes no mode, so a reader may still use the checkout. The
+            // approval a change to the worker takes next fixes it.
             workspace_mode: task.workspace.as_ref().map(|w| w.plan.mode).or_else(|| {
                 task.workspace_proposal
                     .as_ref()
+                    .filter(|p| !p.provisional)
                     .and_then(|p| p.plan.as_ref())
                     .map(|p| p.mode)
             }),

@@ -12,12 +12,7 @@ pub(super) struct Pending {
 
 // A native cancel result has no reason field. Carry the host's actual reason
 // to both the transcript and the active model turn, without approving the call.
-fn unanswered(
-    guard: &mut ChatSession,
-    key: &str,
-    item_id: Option<String>,
-    reason: &str,
-) {
+fn unanswered(guard: &mut ChatSession, key: &str, item_id: Option<String>, reason: &str) {
     let text = format!("MCP confirmation was not answered: {reason}. No approval was given; this was not a user cancellation.");
     let Some(codex) = guard.codex.as_mut() else {
         return;

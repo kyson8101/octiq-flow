@@ -3152,8 +3152,9 @@ fn a_legacy_attempt_without_saved_workspace_cannot_change_an_approved_allocation
     }
 }
 
-/// A run whose folder has no Git history cannot make a worktree: in a
-/// Worktree run its task is approved and started in the folder itself.
+/// A run whose folder has no Git history cannot make a worktree: in an Auto
+/// run its task is approved and started in the folder itself, and in a
+/// Worktree run, which asked for one, it is refused plainly.
 #[test]
 fn a_non_git_run_folder_starts_its_task_in_place() {
     let home = crate::test_dir::TestDir::new("workspace-choice-profile");
@@ -3167,7 +3168,7 @@ fn a_non_git_run_folder_starts_its_task_in_place() {
             "project".into(),
             root.to_string_lossy().into_owned(),
             Some(3),
-            WorkspaceMode::Worktree,
+            WorkspaceMode::Auto,
         )
         .unwrap();
     let task = super::super::tests::task(&store, &run, vec![]);
@@ -3179,7 +3180,7 @@ fn a_non_git_run_folder_starts_its_task_in_place() {
 }
 
 #[test]
-fn non_git_destinations_are_approved_and_start_direct_in_every_run_mode() {
+fn non_git_destinations_start_direct_unless_the_run_asked_for_a_worktree() {
     let home = crate::test_dir::TestDir::new("workspace-choice-profile");
     let _profile = crate::profile::started_in(&home);
     let repo = Repo::new();
@@ -3209,6 +3210,12 @@ fn non_git_destinations_are_approved_and_start_direct_in_every_run_mode() {
             )
             .unwrap();
         selected_worker(&store, &task, Access::Auto);
+        if mode == WorkspaceMode::Worktree {
+            // Asked for a worktree where none can be made: refused, not moved.
+            let err = prepare(&store, &task, Access::Auto).unwrap_err();
+            assert!(err.contains("requires a Git repository"), "{err}");
+            continue;
+        }
         let approved = stored(&store, &task);
         assert_eq!(
             approved.approved.unwrap().workspace_mode,
@@ -3263,9 +3270,10 @@ fn a_read_only_auto_checkout_cannot_be_silently_upgraded_to_a_writer_on_retry() 
     let (store, _, task) = setup(&repo, WorkspaceMode::Auto);
     let first = prepare(&store, &task, Access::Read).unwrap();
     report(&store, &first, WorkerOutcome::Blocked);
-    assert!(prepare(&store, &task, Access::Auto)
-        .unwrap_err()
-        .contains("read-only work"));
+    let err = prepare(&store, &task, Access::Auto).unwrap_err();
+    // The first start fixed the worker at read access, so the approval check
+    // refuses the upgrade before the workspace's own "read-only work" rule.
+    assert!(err.contains("auto access instead of read"), "{err}");
     assert_eq!(repo.git(&["status", "--porcelain"]), "");
 }
 fn h11_preservation_cases(mode: WorkspaceMode, abandon: bool) {
