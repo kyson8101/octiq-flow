@@ -4412,6 +4412,19 @@ pub(crate) fn start_session(
     )
 }
 
+/// The folder an agent process starts in.
+fn launch_cwd(cwd: &str) -> String {
+    if cwd.trim().is_empty() {
+        // `home_dir` reads USERPROFILE too, so this does not land on "/" the
+        // moment a Windows machine is asked for a chat with no folder.
+        crate::paths::home_dir()
+            .map(|home| home.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "/".into())
+    } else {
+        cwd.to_string()
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn start_session_with_recovery(
     manager: Arc<ChatManager>,
@@ -4575,6 +4588,39 @@ fn start_session_with_recovery(
             "desktop-tools",
             "The worker keeps the person's browser and computer use (plugins on; other inherited MCP servers off).",
         );
+    }
+    // Whether the `claude` this launch is about to run takes the suggestion
+    // flag: asked of it, through the shell and in the folder and environment
+    // of the launch, before any lock or lease is taken. The probe has ended,
+    // with all it started, when it answers; a Stop that came meanwhile is
+    // seen by the fence checks below.
+    let suggestions_flag = suggest_prompts && {
+        let process_cwd = launch_cwd(&cwd);
+        let project_env = env
+            .as_ref()
+            .map(crate::workspaces::resolved_env)
+            .unwrap_or_default();
+        let path = project_env
+            .iter()
+            .find(|(name, _)| name == "PATH")
+            .map(|(_, value)| value.clone())
+            .or_else(|| std::env::var("PATH").ok());
+        let probe_env: Vec<(String, String)> = project_env
+            .into_iter()
+            .chain(crate::chat_jobs::agent_env(&session_key, path))
+            .collect();
+        crate::proc::resolve_agent_shell(
+            std::env::var("SHELL").ok(),
+            std::env::var("LOCALAPPDATA").ok(),
+            cfg!(windows),
+            &crate::proc::find_executable,
+        )
+        .is_ok_and(|shell| prompt_suggestions::takes_flag(&shell, &process_cwd, &probe_env))
+    };
+    if suggestions_flag {
+        if let Some(fence) = &recovery_fence {
+            fence.check()?;
+        }
     }
     manager.admit_beside_writers(
         &session_key,
@@ -4812,7 +4858,7 @@ fn start_session_with_recovery(
         claude_worker_mcp: claude_worker_mcp.as_deref(),
         preferences: preferences.as_deref(),
     };
-    let line = prompt_suggestions::applied(provider.build_command(&launch), suggest_prompts);
+    let line = prompt_suggestions::applied(provider.build_command(&launch), suggestions_flag);
     #[cfg(test)]
     let line = launch_seam::take().unwrap_or(line);
     // What the provider reads from files rather than its command line:
@@ -4832,15 +4878,7 @@ fn start_session_with_recovery(
             },
         );
     }
-    let process_cwd = if cwd.trim().is_empty() {
-        // `home_dir` reads USERPROFILE too, so this does not land on "/" the
-        // moment a Windows machine is asked for a chat with no folder.
-        crate::paths::home_dir()
-            .map(|home| home.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "/".into())
-    } else {
-        cwd.clone()
-    };
+    let process_cwd = launch_cwd(&cwd);
     let mut workspace_roots = vec![process_cwd.clone()];
     for extra in &extras {
         let path = std::path::Path::new(extra);
