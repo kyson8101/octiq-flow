@@ -46,6 +46,8 @@
     max-height: min(100px, 20dvh);
     padding: 10px;
   }
+  #dock[data-reader-chat] .composer-ghost { padding: 10px; }
+  #dock[data-reader-chat] .composer-ghost-text { -webkit-line-clamp: 1; }
   #dock[data-reader-chat] .composer-row { padding: 0; border: 0; gap: 4px; }
   #dock[data-reader-chat] .composer-row > :not(.send) { display: none; }
   #dock[data-reader-chat] .composer-row .send { width: 44px; height: 44px; }

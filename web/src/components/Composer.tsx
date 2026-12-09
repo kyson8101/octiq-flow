@@ -40,6 +40,7 @@ import { PASTE_FILE_MAX_BYTES, pastedTextLabel, pastedTextLines, pastedTextName,
 import { formatQuote, onQuote } from "../lib/quote";
 import { Drafts, type Draft } from "../lib/drafts";
 import type { BackgroundTask } from "../lib/background";
+import type { PromptSuggestion } from "../lib/chat";
 import { BackgroundNote, useHasRunningJob } from "./Background";
 import { RollingText } from "./RollingNumber";
 import { receiptLines, runsAtLine, runsAtParts, runsAtRows, type KnownSettings } from "../lib/chatSettings";
@@ -207,7 +208,12 @@ export function Composer({
   turnWaits,
   identity,
   advanced,
+  suggestion,
 }: {
+  /** What Claude expects to be asked next (`chat.shownSuggestion`), drawn as
+   *  ghost text in the empty box. Tab or a tap puts it in the box; only the
+   *  person's own send ever sends it. */
+  suggestion?: PromptSuggestion;
   /** An agent's chat whose runtime the person may change from inside it:
    *  the settings text beside the name opens a sheet with the model and
    *  effort pickers, and both ask the host. Absent (a worker's chat, a front
@@ -505,6 +511,25 @@ export function Composer({
     });
   }
 
+  // The suggestion is an offer for an EMPTY box: words, a file or a paste
+  // still being saved mean the person is writing their own, and Esc turns this
+  // one down until another arrives.
+  const [declined, setDeclined] = useState<string | null>(null);
+  const ghostId = useId();
+  const offer = suggestion && !disabled && !busy && !text && attached.length === 0
+    && declined !== (suggestion.uuid || suggestion.text)
+    ? suggestion
+    : undefined;
+
+  /** Into the box, caret at the end, and nothing sent. */
+  function takeSuggestion(value: string) {
+    setText(value);
+    setCaret(value.length);
+    const area = areaRef.current;
+    area?.focus({ preventScroll: true });
+    requestAnimationFrame(() => area?.setSelectionRange(area.value.length, area.value.length));
+  }
+
   // Grow with the text, up to a few lines, then scroll inside.
   useEffect(() => {
     const el = areaRef.current;
@@ -572,6 +597,7 @@ export function Composer({
   }, []);
 
   const [savingPastes, setSavingPastes] = useState(0);
+  const ghost = savingPastes ? undefined : offer;
   const pasteText = useCallback(async (value: string, owner: PasteOwner = { store: drafts.current, session: shownFor.current }) => {
     const error = pastedTextSizeError(value);
     if (error) { deliverPaste(owner, { error }); return; }
@@ -1095,7 +1121,8 @@ export function Composer({
             aria-label="Message"
             rows={2}
             value={text}
-            placeholder={disabled ? "Chat unavailable" : composerPlaceholder(identity, choice.name)}
+            placeholder={disabled ? "Chat unavailable" : ghost ? "" : composerPlaceholder(identity, choice.name)}
+            aria-describedby={ghost ? ghostId : undefined}
             disabled={disabled}
             onChange={(e) => {
               // Input events are the reliable signal on a software keyboard;
@@ -1157,6 +1184,21 @@ export function Composer({
                   return;
                 }
               }
+              // A suggestion on screen takes Tab and Esc, and no other key:
+              // Enter on the empty box still sends nothing. With none up, Tab
+              // moves the focus as it always did.
+              if (ghost) {
+                if (e.key === "Tab" && !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey) {
+                  e.preventDefault();
+                  takeSuggestion(ghost.text);
+                  return;
+                }
+                if (e.key === "Escape") {
+                  e.preventDefault();
+                  setDeclined(ghost.uuid || ghost.text);
+                  return;
+                }
+              }
               // Up walks back through what you have sent, the way a shell does.
               // Only from the FIRST line, so it still moves the cursor inside a
               // message you are part-way through writing.
@@ -1202,7 +1244,28 @@ export function Composer({
               }
             }}
           />
-
+          {ghost && (
+            <>
+              {/* Laid over the empty field, so nothing moves when it comes or
+                  goes. A mouse goes through it to the field; on glass the
+                  words themselves are the button. Out of the tab order: Tab
+                  belongs to the field, which takes the suggestion. */}
+              <button
+                key={ghost.uuid || ghost.text}
+                className="composer-ghost"
+                type="button"
+                tabIndex={-1}
+                aria-label={`Use suggestion: ${ghost.text}`}
+                onClick={() => takeSuggestion(ghost.text)}
+              >
+                <span className="composer-ghost-text">{ghost.text}</span>
+                <span className="composer-ghost-key" aria-hidden="true">Tab</span>
+              </button>
+              <span id={ghostId} className="composer-ghost-said">
+                {`Suggestion: ${ghost.text}. ${TYPES_ON_GLASS ? "Tap it to use." : "Press Tab to use."}`}
+              </span>
+            </>
+          )}
         </div>
         <div className={`composer-row${fit.tight ? " is-tight" : ""}`} ref={rowRef}>
 

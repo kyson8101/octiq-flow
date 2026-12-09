@@ -47,6 +47,7 @@ import {
   emptyChat,
   isThinking,
   reduceChat,
+  shownSuggestion,
   thinkingNow,
   turnOutput,
   turnOutputApprox,
@@ -5970,6 +5971,7 @@ export default function App() {
             putBack={conversationId ? reclaimed[conversationId] : undefined}
             onPutBack={() => { if (conversationId) tookBack(conversationId); }}
             busy={chat.busy && !cutOff}
+            suggestion={choice.agent === "claude" ? shownSuggestion(chat) : undefined}
             installed={installed}
             commands={providerCommands(choice.agent, (projectId && commands[projectId]?.[choice.agent]) || [])}
             onCommandOpen={loadCodexSkills}

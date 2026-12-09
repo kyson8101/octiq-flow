@@ -246,6 +246,72 @@
   color: var(--fg-3);
 }
 
+/* The suggested next message, laid over the empty field in the field's own
+   type: absolute, so its coming and going moves nothing. A mouse goes through
+   it and lands in the field. */
+.composer-ghost {
+  position: absolute;
+  top: 0;
+  left: 0;
+  max-width: 100%;
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 2px 4px;
+  border: 0;
+  background: transparent;
+  color: var(--fg-3);
+  font-family: inherit;
+  font-size: 16px;
+  line-height: 1.45;
+  text-align: left;
+  pointer-events: none;
+  animation: composer-ghost-in 150ms ease-out;
+}
+
+/* Two lines is what the field stands at rest. */
+.composer-ghost-text {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+
+.composer-ghost-key {
+  flex: 0 0 auto;
+  margin-top: 3px;
+  padding: 0 5px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  font-size: 11px;
+  line-height: 1.45;
+}
+
+/* Read to a screen reader with the field, and drawn nowhere. */
+.composer-ghost-said {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+@media (pointer: coarse) {
+  .composer-ghost { pointer-events: auto; cursor: pointer; }
+  .composer-ghost-key { display: none; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .composer-ghost { animation: none; }
+}
+
+@keyframes composer-ghost-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
 /* A software keyboard has no Up/Down keys for sent-message history. Its touch
    equivalent joins the eyebrow's right edge rather than covering the input. */
 .composer-history {

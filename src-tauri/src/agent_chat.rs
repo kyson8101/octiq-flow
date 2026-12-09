@@ -4446,6 +4446,13 @@ fn start_session_with_recovery(
         return Err(leaving);
     }
     let orchestration_worker = worker_launch_role(&manager, &key, env.as_ref())?;
+    // Claude's predicted next prompt, for a chat the person types into. A
+    // CLI not seen yet is asked for its help here, before the session table
+    // is locked.
+    let suggest_prompts =
+        prompt_suggestions::wanted(agent, orchestration_worker, session_key != key, || {
+            prompt_suggestions::cli_takes_them(&cwd, env.as_ref())
+        });
     // Codex has no `--strict-mcp-config`: a worker turns off each inherited
     // MCP server by name, so it has to know them. Asked before the session
     // table is locked; a list it cannot read stops the launch rather than
@@ -4795,7 +4802,7 @@ fn start_session_with_recovery(
         claude_worker_mcp: claude_worker_mcp.as_deref(),
         preferences: preferences.as_deref(),
     };
-    let line = provider.build_command(&launch);
+    let line = prompt_suggestions::applied(provider.build_command(&launch), suggest_prompts);
     #[cfg(test)]
     let line = launch_seam::take().unwrap_or(line);
     // What the provider reads from files rather than its command line:
@@ -5216,6 +5223,14 @@ fn start_session_with_recovery(
                         }
                         if let Some(ready) = &reader_mcp_ready {
                             ready.observe(&event);
+                        }
+                        // A suggestion follows its turn's full stop. With the
+                        // next message already handed over it is out of date:
+                        // neither kept nor sent.
+                        if prompt_suggestions::is_suggestion(&event)
+                            && asking.lock().is_ok_and(|session| session.busy)
+                        {
+                            continue;
                         }
 
                         if transport.is_app_server() {
@@ -8171,6 +8186,8 @@ fn forget_standing(key: &str) {
 pub(crate) mod stand_in;
 
 mod auto_compact;
+
+mod prompt_suggestions;
 
 mod attachments;
 pub use attachments::save_attachment;

@@ -494,7 +494,24 @@ export type ChatState = {
    *  Durable in the transcript and backend, so closing every browser does not
    *  cancel it. */
   autoResume?: AutoResume;
+  /** What Claude expects to be asked next (`prompt_suggestion`), offered as
+   *  ghost text in the empty composer. Held only while the conversation stays
+   *  where the last `result` left it (`withoutStaleSuggestion`), and read by
+   *  nothing that decides unread, the turn clock or what a chat waits on. */
+  suggestion?: PromptSuggestion;
 };
+
+export type PromptSuggestion = { text: string; uuid: string };
+
+/** The suggestions are a short line; this only bounds a runaway one. */
+export const SUGGESTION_LIMIT = 500;
+
+/** The suggestion worth offering now: none while a turn runs, or while words
+ *  already sent or queued are still waiting for their answer. */
+export function shownSuggestion(chat: ChatState): PromptSuggestion | undefined {
+  if (chat.busy || chat.messages[chat.messages.length - 1]?.role === "user") return undefined;
+  return chat.suggestion;
+}
 
 export type AutoResume = {
   id: string;
@@ -875,7 +892,26 @@ function agentStatus(raw: unknown): Partial<AgentRun> {
  *  same numbers every time. */
 export function reduceChat(state: ChatState, raw: unknown, now: number = Date.now(), source: "live" | "replay" = "live"): ChatState {
   // The time goes on last, so the message a full stop marks is dated by it too.
-  return stampTimes(state, reduceStamped(state, raw, now, source), asObj(raw));
+  const e = asObj(raw);
+  return withoutStaleSuggestion(state, stampTimes(state, reduceStamped(state, raw, now, source), e), e);
+}
+
+/** A suggestion answers the turn that just ended. It is dropped as soon as the
+ *  conversation moves: another turn starts or ends, somebody says or queues
+ *  something, the chat is stopped, or the session behind it changes. A
+ *  subagent still writing in the background moves none of that. */
+function withoutStaleSuggestion(prev: ChatState, next: ChatState, e: Json): ChatState {
+  if (!next.suggestion || next.suggestion !== prev.suggestion) return next;
+  const type = asStr(e.type);
+  const turnLine = !e.parent_tool_use_id
+    && (["stream_event", "assistant", "user", "result"].includes(type)
+      || (type === "system" && ["init", "status"].includes(asStr(e.subtype))));
+  const moved = turnLine
+    || next.busy
+    || next.stoppedAt !== prev.stoppedAt
+    || next.sessionId !== prev.sessionId
+    || (next.messages !== prev.messages && next.messages[next.messages.length - 1]?.role === "user");
+  return moved ? { ...next, suggestion: undefined } : next;
 }
 
 function reduceStamped(state: ChatState, raw: unknown, now: number, source: "live" | "replay"): ChatState {
@@ -933,6 +969,15 @@ function reduceEvent(state: ChatState, raw: unknown, now: number, source: "live"
   if (callOutcome && asStr(e.tool_use_id) && (type === "octiq_tool_outcome" || type === "system")) {
     state = withOutcome(state, asStr(e.tool_use_id), callOutcome);
     if (type === "octiq_tool_outcome") return state;
+  }
+
+  // The next message Claude expects, written just after a turn's `result`.
+  // One that lands while a turn runs, or after words nothing has answered yet,
+  // is about a conversation that has moved on, live or read back.
+  if (type === "prompt_suggestion") {
+    const text = asStr(e.suggestion).replace(/\s+/g, " ").trim().slice(0, SUGGESTION_LIMIT);
+    if (!text || parent || speaker || state.busy) return state;
+    if (state.messages[state.messages.length - 1]?.role === "user") return state;return { ...state, suggestion: { text, uuid: asStr(e.uuid) } };
   }
 
   // A message taken back before its agent was ever given it. OctiqFlow's own
@@ -2264,6 +2309,7 @@ export function addUserTurn(
     // The last failure belonged to the last turn; asking again clears it.
     failure: undefined,
     exited: undefined,
+    suggestion: undefined,
     messages: [
       ...state.messages,
       {

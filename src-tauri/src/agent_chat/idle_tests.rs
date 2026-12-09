@@ -571,6 +571,42 @@ fn a_full_stop_moves_the_row_and_reaping_the_idle_process_does_not() {
     let _ = crate::chat_index::remove(id);
 }
 
+/// The losses: the suggestion Claude prints after a full stop reopens the
+/// turn, or one printed with the next message already running is kept.
+#[test]
+fn a_suggestion_after_the_full_stop_leaves_the_turn_over() {
+    let id = "turn-end-suggestion-test";
+    let line = |body: &str| format!(r#"echo "{{{body}}}""#);
+    let suggested = |text: &str| {
+        line(&format!(
+            r#"\"type\":\"prompt_suggestion\",\"suggestion\":\"{text}\""#
+        ))
+    };
+    let (manager, key) = working_on_a_stand_in(
+        id,
+        &[
+            suggested("early"),
+            line(r#"\"type\":\"result\",\"subtype\":\"success\""#),
+            suggested("next"),
+            "cat >/dev/null".to_string(),
+        ]
+        .join("; "),
+    );
+    let suggestions = || {
+        crate::transcript::since(&key, 0)
+            .into_iter()
+            .filter(|recorded| recorded.event["type"] == "prompt_suggestion")
+            .map(|recorded| recorded.event["suggestion"].clone())
+            .collect::<Vec<_>>()
+    };
+    until("recorded suggestion", || !suggestions().is_empty());
+    assert_eq!(suggestions(), [json!("next")]);
+    let session = session_of(&manager, &key);
+    assert!(session.lock().unwrap().still_for().is_some());
+    end_process(&manager, &key).unwrap();
+    let _ = crate::chat_index::remove(id);
+}
+
 /// The loss: a turn that never reaches a full stop leaves its chat read and
 /// where it was.
 #[test]

@@ -123,7 +123,8 @@
 }
 
 /* Never under 16px: a smaller field makes iOS zoom the page on focus. */
-.app.focus-mode .composer-input {
+.app.focus-mode .composer-input,
+.app.focus-mode .composer-ghost {
   font-size: max(16px, calc(var(--focus-font-size) * 1.0625));
 }
 
