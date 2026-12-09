@@ -7,9 +7,10 @@
 //! unknown option and the chat would not start.
 
 use super::ChatAgent;
+use crate::git_ops::lifespan::process::Process;
 use crate::proc::AgentShell;
 use serde_json::Value;
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -31,93 +32,50 @@ const MOST_READ: u64 = 1 << 20;
 
 /// Whether the `claude` the launch is about to run lists `--prompt-suggestions`
 /// in its help. Asked on every launch, so nothing remembered can go stale when
-/// another `claude` comes first on PATH. It runs through the shell, folder and
-/// environment of the launch, outside every lock, and ends within `LIMIT` with
-/// everything it started. Every doubt is "no".
-pub(super) fn takes_flag(shell: &AgentShell, cwd: &str, env: &[(String, String)]) -> bool {
-    asks(shell, cwd, env, LIMIT, cfg!(windows))
+/// another `claude` comes first on PATH. It runs through the shell and folder
+/// of the launch, from the environment the launch starts from (`vars`, passed
+/// through `apply_agent_env` like the launch's own) and none of the host's
+/// credentials, outside every lock, and ends within `LIMIT` with everything it
+/// started. Every doubt is "no".
+pub(super) fn takes_flag(shell: &AgentShell, cwd: &str, vars: &[(String, String)]) -> bool {
+    asks(shell, cwd, vars, LIMIT, cfg!(windows))
 }
 
 fn asks(
     shell: &AgentShell,
     cwd: &str,
-    env: &[(String, String)],
+    vars: &[(String, String)],
     limit: Duration,
     is_windows: bool,
 ) -> bool {
     let mut command = shell.command_on(HELP_LINE, is_windows);
+    command.current_dir(cwd);
+    // `claude --help` has no use for anything the host keeps for its agents:
+    // not the token and not what a chat agent proves itself with, whatever
+    // the server's own environment holds.
+    for (name, _) in std::env::vars_os() {
+        if name.to_string_lossy().starts_with("OCTIQ_") {
+            command.env_remove(name);
+        }
+    }
+    super::apply_agent_env(&mut command, vars.iter().cloned());
     command
-        .current_dir(cwd)
-        .envs(env.iter().cloned())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
     help_of(command, limit).is_some_and(|help| lists_flag(&help))
 }
 
-/// A process this module started, with everything it started in turn. Dropping
-/// it ends them all and reaps the one it owns, on every way out.
-struct Started {
-    child: Child,
-    /// The process itself has exited and been reaped (descendants may not).
-    exited: bool,
-    ended: bool,
-}
-
-impl Started {
-    fn spawn(mut command: Command) -> Option<Self> {
-        crate::proc::no_console(&mut command);
-        #[cfg(unix)]
-        {
-            use std::os::unix::process::CommandExt;
-            // Its own group, so one signal reaches all of its descendants
-            // without reading anyone's process table.
-            command.process_group(0);
-        }
-        command.spawn().ok().map(|child| Self {
-            child,
-            exited: false,
-            ended: false,
-        })
-    }
-
-    fn end_tree(&mut self) {
-        if std::mem::replace(&mut self.ended, true) {
-            return;
-        }
-        #[cfg(unix)]
-        // SAFETY: a plain signal to the group this process leads.
-        unsafe {
-            libc::kill(-(self.child.id() as libc::pid_t), libc::SIGKILL);
-        }
-        #[cfg(windows)]
-        if !self.exited {
-            // Native Windows children are not Git Bash's own; `/T` walks
-            // them by parent, which needs the root still there.
-            let mut taskkill = Command::new("taskkill");
-            taskkill
-                .args(["/F", "/T", "/PID", &self.child.id().to_string()])
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null());
-            crate::proc::no_console(&mut taskkill);
-            let _ = taskkill.status();
-        }
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
-}
-
-impl Drop for Started {
-    fn drop(&mut self) {
-        self.end_tree();
-    }
-}
-
 /// What the command prints to stdout, when it exits well within `limit` and
 /// the output ends. Whatever it started is gone by the time this returns.
-fn help_of(command: Command, limit: Duration) -> Option<String> {
-    let mut process = Started::spawn(command)?;
+///
+/// The process is a `Process`: on unix its own group, on Windows a job object
+/// it is put in before it first runs (it is created suspended), so there is no
+/// gap in which a descendant could escape. Dropping it ends the group or job
+/// and reaps the process, on every way out: the answer, the limit, an early
+/// return. Neither needs `ps`, `awk` or `taskkill`, and neither waits on one.
+fn help_of(mut command: Command, limit: Duration) -> Option<String> {
+    let mut process = Process::spawn(&mut command).ok()?;
     let mut pipe = process.child.stdout.take()?;
     let (sent, received) = mpsc::channel();
     // Not joined: a descendant that outlived the process could hold the pipe.
@@ -130,23 +88,40 @@ fn help_of(command: Command, limit: Duration) -> Option<String> {
     let started = Instant::now();
     let status = loop {
         match process.child.try_wait() {
-            Ok(Some(status)) => {
-                process.exited = true;
-                break status;
-            }
+            Ok(Some(status)) => break status,
             Ok(None) if started.elapsed() >= limit => return None,
             Ok(None) => thread::sleep(Duration::from_millis(10)),
             Err(_) => return None,
         }
     };
     // Whatever it left behind goes too, which also lets the output close.
-    process.end_tree();
+    drop(process);
     if !status.success() {
         return None;
     }
     let wait = limit.saturating_sub(started.elapsed()).max(DRAIN_GRACE);
     let out = received.recv_timeout(wait).ok()?;
     String::from_utf8(out).ok()
+}
+
+/// What a test makes of the probe: what it answers, and what it does while the
+/// launch is waiting for it.
+#[cfg(test)]
+pub(super) mod probe_seam {
+    use std::cell::RefCell;
+
+    thread_local! {
+        static NEXT: RefCell<Option<Box<dyn FnOnce() -> bool>>> = const { RefCell::new(None) };
+    }
+
+    /// The next probe on this thread runs `answer` instead of asking a CLI.
+    pub(crate) fn set(answer: impl FnOnce() -> bool + 'static) {
+        NEXT.with(|next| *next.borrow_mut() = Some(Box::new(answer)));
+    }
+
+    pub(in crate::agent_chat) fn take() -> Option<Box<dyn FnOnce() -> bool>> {
+        NEXT.with(|next| next.borrow_mut().take())
+    }
 }
 
 /// Whether a help text has a line that starts with the option itself, not one
@@ -432,7 +407,7 @@ mod tests {
                 &shell_with_profile(shell, &dir, ""),
                 &cwd,
                 &env_of(&dir, &path),
-                Duration::from_millis(600),
+                Duration::from_millis(1500),
                 false,
             );
             assert!(!flag, "{shell}: a help that did not end is no yes");
@@ -503,6 +478,220 @@ mod tests {
             args: vec!["-c".into()],
         };
         assert!(!asks(&missing, &cwd, &env_of(&dir, &path), LIMIT, false));
+    }
+
+    /// The probe is `claude --help`: it gets the project's variables and the
+    /// job launcher's, and none of what the host keeps for its agents, whether
+    /// the project names it or the server's own environment holds it.
+    #[cfg(unix)]
+    #[test]
+    fn the_probe_is_given_no_host_credential() {
+        let dir = crate::test_dir::TestDir::new("prompt-suggestions-env");
+        let seen = dir.join("env");
+        install(&dir, &format!("env >'{}'; {LISTED}", seen.display()));
+        let path = format!("{}:/usr/bin:/bin", dir.display());
+        let mut vars = env_of(&dir, &path);
+        vars.extend([
+            ("OCTIQ_WEB_TOKEN".into(), "project-token".into()),
+            ("PROJECT_VARIABLE".into(), "kept".into()),
+        ]);
+        let inherited = [
+            ("OCTIQ_WEB_TOKEN", "server-token"),
+            ("OCTIQ_HOOK_PORT", "server-port"),
+            ("OCTIQ_CHAT_CAPABILITY", "server-capability"),
+        ];
+        let before: Vec<_> = inherited
+            .iter()
+            .map(|(name, _)| std::env::var_os(name))
+            .collect();
+        for (name, value) in inherited {
+            std::env::set_var(name, value);
+        }
+        let flag = asks(
+            &shell_with_profile("/bin/sh", &dir, ""),
+            &dir.to_string_lossy(),
+            &vars,
+            LIMIT,
+            false,
+        );
+        for ((name, _), old) in inherited.iter().zip(before) {
+            match old {
+                Some(old) => std::env::set_var(name, old),
+                None => std::env::remove_var(name),
+            }
+        }
+        assert!(flag);
+        let seen = std::fs::read_to_string(&seen).unwrap();
+        for credential in [
+            "OCTIQ_WEB_TOKEN",
+            "OCTIQ_CHAT_CAPABILITY",
+            "OCTIQ_HOOK_PORT",
+            "server-token",
+            "server-capability",
+            "project-token",
+        ] {
+            assert!(!seen.contains(credential), "{credential} reached the probe");
+        }
+        assert!(seen.contains("PROJECT_VARIABLE=kept"));
+    }
+
+    /// The loss: a project that names `OCTIQ_WEB_TOKEN` hands it to the agent,
+    /// because the launch and the probe each cleaned their own environment.
+    #[test]
+    fn the_launch_and_the_probe_clean_their_environment_in_one_place() {
+        let mut command = std::process::Command::new("claude");
+        super::super::apply_agent_env(
+            &mut command,
+            [
+                ("OCTIQ_WEB_TOKEN".to_string(), "t".to_string()),
+                ("KEPT".to_string(), "v".to_string()),
+            ],
+        );
+        let set: std::collections::HashMap<_, _> = command
+            .get_envs()
+            .map(|(name, value)| (name.to_string_lossy().into_owned(), value.is_some()))
+            .collect();
+        assert_eq!(set["OCTIQ_WEB_TOKEN"], false, "removed, not merely unset");
+        assert_eq!(set["KEPT"], true);
+    }
+
+    /// A help that ends well but leaves a descendant holding the output is
+    /// not waited for, and the descendant goes (on Windows with the job it
+    /// was started in, which no `ps` and no root process is needed for).
+    #[cfg(unix)]
+    #[test]
+    fn a_probe_that_ends_leaves_no_descendant_even_without_ps() {
+        let dir = crate::test_dir::TestDir::new("prompt-suggestions-descendant");
+        let started = dir.join("started");
+        install(
+            &dir,
+            &format!("sleep 60 & echo $! >'{}'; {LISTED}", started.display()),
+        );
+        let tools = bare_path(&dir.join("tools"), &["cat", "sleep", "grep"]);
+        let path = format!("{}:{tools}", dir.display());
+        assert!(asks(
+            &shell_with_profile("/bin/sh", &dir, ""),
+            &dir.to_string_lossy(),
+            &env_of(&dir, &path),
+            LIMIT,
+            false,
+        ));
+        let child = std::fs::read_to_string(&started).unwrap();
+        let patience = Instant::now() + Duration::from_secs(5);
+        while alive(&child) {
+            assert!(Instant::now() < patience, "left {child}");
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// One launch of a user chat whose probe takes a while: `during` is what
+    /// happens in that time. Answers what the launch said, and whether a
+    /// provider process was started.
+    #[cfg(unix)]
+    fn launch_while_probing(
+        name: &str,
+        during: impl FnOnce(
+                &std::sync::Arc<super::super::ChatManager>,
+                &str,
+                &std::path::Path,
+                &std::path::Path,
+            ) + 'static,
+    ) -> (Result<(), String>, bool, usize) {
+        use super::super::{start_session, Access, ChatManager, Voice};
+        let home = crate::profile::tests::Home::with_a_configured_base();
+        let _profile = crate::profile::started_in(&home.dir);
+        crate::profile::available().unwrap();
+        let fixture = crate::test_dir::TestDir::new(name);
+        let launched = fixture.join("launched");
+        let manager = std::sync::Arc::new(ChatManager::default());
+        let key = format!("chat:probe-{}", uuid::Uuid::new_v4().simple());
+        let kept = home.kept();
+        {
+            let (manager, key) = (manager.clone(), key.clone());
+            let (profile, kept) = (home.profile(), kept.clone());
+            probe_seam::set(move || {
+                assert!(
+                    manager.sessions.try_lock().is_ok(),
+                    "the probe runs with the session table free"
+                );
+                during(&manager, &key, &profile, &kept);
+                true
+            });
+        }
+        super::super::launch_seam::set(format!(
+            "/bin/sh -c 'echo launched >\"{}\"; while read -r line; do :; done'",
+            launched.display()
+        ));
+        let result = start_session(
+            manager.clone(),
+            Voice::host(key.clone()),
+            fixture.to_string_lossy().into_owned(),
+            ChatAgent::Claude,
+            None,
+            Some(Access::Read),
+            Some("hello".into()),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            Some(format!("user-{name}")),
+            true,
+            None,
+        );
+        let deadline = Instant::now() + Duration::from_millis(300);
+        while !launched.exists() && result.is_ok() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(10));
+        }
+        let left = manager.sessions.lock().unwrap().len();
+        let did_launch = launched.exists();
+        manager.test_finish(&key);
+        let _ = super::super::end_process(&manager, &key);
+        if kept.exists() {
+            home.move_back();
+        }
+        (result, did_launch, left)
+    }
+
+    /// The control: the harness does start a provider when nothing changes in
+    /// the probe's time, so the two refusals below mean something.
+    #[cfg(unix)]
+    #[test]
+    fn a_launch_whose_probe_changed_nothing_starts_the_provider() {
+        let (result, launched, _) = launch_while_probing("probe-control", |_, _, _, _| {});
+        assert_eq!(result, Ok(()));
+        assert!(launched);
+    }
+
+    /// The loss: a Stop that lands while the CLI is being asked is answered
+    /// "no such chat" (nothing runs yet) and the provider starts anyway.
+    #[cfg(unix)]
+    #[test]
+    fn a_stop_during_the_probe_refuses_the_launch() {
+        let (result, launched, left) = launch_while_probing("probe-stop", |manager, key, _, _| {
+            assert_eq!(
+                super::super::chat_interrupt_impl(manager, key.into()).map(|_| ()),
+                Err("no such chat".to_string())
+            );
+        });
+        assert_eq!(result, Err(super::super::STOPPED_DURING_LAUNCH.to_string()));
+        assert!(!launched, "no provider after a Stop");
+        assert_eq!(left, 0);
+    }
+
+    /// The loss: the profile folder goes away while the CLI is being asked,
+    /// and a fresh chat (nothing to resume) starts without a place to write.
+    #[cfg(unix)]
+    #[test]
+    fn a_profile_that_goes_during_the_probe_refuses_the_launch() {
+        let (result, launched, left) =
+            launch_while_probing("probe-profile", |_, _, profile, kept| {
+                std::fs::rename(profile, kept).unwrap();
+            });
+        assert!(result.is_err(), "{result:?}");
+        assert!(!launched, "no provider without a profile folder");
+        assert_eq!(left, 0);
     }
 
     #[test]

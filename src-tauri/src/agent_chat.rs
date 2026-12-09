@@ -4425,6 +4425,70 @@ fn launch_cwd(cwd: &str) -> String {
     }
 }
 
+/// What every process of an agent launch (the agent, and the probe of its
+/// CLI) is started with, and nothing the launch alone adds: the variables the
+/// project and the launch hand down, with the ones no agent may inherit taken
+/// out again. The launch and the prompt-suggestion probe both build their
+/// command's environment here, so a change to what a launch passes down
+/// reaches both.
+fn apply_agent_env(
+    command: &mut std::process::Command,
+    vars: impl IntoIterator<Item = (String, String)>,
+) {
+    command.envs(vars);
+    // Nothing the launch sets reuses these names, and the agent's only
+    // credential is the capability it is given below, never the token.
+    for name in NEVER_PASSED_DOWN {
+        command.env_remove(name);
+    }
+}
+
+/// Variables the server may hold that no agent process may inherit.
+const NEVER_PASSED_DOWN: [&str; 1] = ["OCTIQ_WEB_TOKEN"];
+
+/// `octiq-job` on the agent's PATH, and where its shells reach the host from
+/// (`chat_jobs::agent_env`), put before the project's PATH.
+fn job_env_for(session_key: &str, project_env: &[(String, String)]) -> Vec<(String, String)> {
+    crate::chat_jobs::agent_env(
+        session_key,
+        project_env
+            .iter()
+            .find(|(name, _)| name == "PATH")
+            .map(|(_, value)| value.clone())
+            .or_else(|| std::env::var("PATH").ok()),
+    )
+}
+
+/// Whether the `claude` this launch is about to run takes the suggestion flag:
+/// asked of it, through the shell, folder and environment of the launch, with
+/// no lock held. Every doubt is "no".
+fn probe_prompt_suggestions(
+    session_key: &str,
+    cwd: &str,
+    env: Option<&std::collections::BTreeMap<String, String>>,
+) -> bool {
+    #[cfg(test)]
+    if let Some(answer) = prompt_suggestions::probe_seam::take() {
+        return answer();
+    }
+    let project_env = env.map(crate::workspaces::resolved_env).unwrap_or_default();
+    let vars: Vec<(String, String)> = project_env
+        .iter()
+        .cloned()
+        .chain(job_env_for(session_key, &project_env))
+        .collect();
+    crate::proc::resolve_agent_shell(
+        std::env::var("SHELL").ok(),
+        std::env::var("LOCALAPPDATA").ok(),
+        cfg!(windows),
+        &crate::proc::find_executable,
+    )
+    .is_ok_and(|shell| prompt_suggestions::takes_flag(&shell, &launch_cwd(cwd), &vars))
+}
+
+/// What a Stop that lands while a launch is still preparing answers.
+const STOPPED_DURING_LAUNCH: &str = "The launch was cancelled by Stop.";
+
 #[allow(clippy::too_many_arguments)]
 fn start_session_with_recovery(
     manager: Arc<ChatManager>,
@@ -4456,6 +4520,16 @@ fn start_session_with_recovery(
         stream_key: key,
     } = voice;
     crate::lead_threads::validate_start(&key, &cwd)?;
+    // Every Stop of this chat advances this, even one that finds nothing to
+    // stop. A launch spends seconds before its process exists (the probe of
+    // the CLI is one of them), and a Stop in that time has nothing but this to
+    // say it came. Read before anything is prepared; compared again at the
+    // final gate, under the session table's lock, and before the capability is
+    // granted (which advances it itself).
+    let stop_epoch = manager.stop_epoch(&session_key);
+    let launch_epoch = stop_epoch.load(std::sync::atomic::Ordering::SeqCst);
+    let stopped_since_start =
+        || stop_epoch.load(std::sync::atomic::Ordering::SeqCst) != launch_epoch;
     {
         let sessions = manager.sessions.lock().map_err(|e| e.to_string())?;
         manager.lifespan_refusal(&cwd, extra_dirs.as_ref())?;
@@ -4590,34 +4664,16 @@ fn start_session_with_recovery(
         );
     }
     // Whether the `claude` this launch is about to run takes the suggestion
-    // flag: asked of it, through the shell and in the folder and environment
-    // of the launch, before any lock or lease is taken. The probe has ended,
-    // with all it started, when it answers; a Stop that came meanwhile is
-    // seen by the fence checks below.
-    let suggestions_flag = suggest_prompts && {
-        let process_cwd = launch_cwd(&cwd);
-        let project_env = env
-            .as_ref()
-            .map(crate::workspaces::resolved_env)
-            .unwrap_or_default();
-        let path = project_env
-            .iter()
-            .find(|(name, _)| name == "PATH")
-            .map(|(_, value)| value.clone())
-            .or_else(|| std::env::var("PATH").ok());
-        let probe_env: Vec<(String, String)> = project_env
-            .into_iter()
-            .chain(crate::chat_jobs::agent_env(&session_key, path))
-            .collect();
-        crate::proc::resolve_agent_shell(
-            std::env::var("SHELL").ok(),
-            std::env::var("LOCALAPPDATA").ok(),
-            cfg!(windows),
-            &crate::proc::find_executable,
-        )
-        .is_ok_and(|shell| prompt_suggestions::takes_flag(&shell, &process_cwd, &probe_env))
-    };
-    if suggestions_flag {
+    // flag, asked before any lock or lease is taken. The probe has ended, with
+    // all it started, when it answers. What changed meanwhile is looked at
+    // again at the final gate; this only keeps a stopped launch from going on
+    // to announce itself to the chats it writes beside.
+    let suggestions_flag =
+        suggest_prompts && probe_prompt_suggestions(&session_key, &cwd, env.as_ref());
+    if suggest_prompts {
+        if stopped_since_start() {
+            return Err(STOPPED_DURING_LAUNCH.into());
+        }
         if let Some(fence) = &recovery_fence {
             fence.check()?;
         }
@@ -4662,6 +4718,20 @@ fn start_session_with_recovery(
     // reads an atomic, never a chat lock. Sends/starts use their ordinary path.
     // Keep creation and insertion atomic with other starts and sends.
     let mut sessions = manager.sessions.lock().map_err(|e| e.to_string())?;
+    // The final gate. The launch has been preparing for seconds (the probe of
+    // the CLI is the long part), with no lock held, so every refusal that can
+    // change in that time is decided again here, under the table's lock:
+    //   - the profile folder is still there (it may have gone);
+    //   - no Stop has come since the launch began (`stopped_since_start`);
+    //   - the folder is not being removed (`lifespan_refusal`, below);
+    //   - the chat is not already running or claimed (below);
+    //   - the registered agent is not leaving (`leaving_refusal`, below);
+    //   - the recovery fence, for a native-session retry (below);
+    //   - a provider switch has not been cancelled (below).
+    crate::profile::available()?;
+    if stopped_since_start() {
+        return Err(STOPPED_DURING_LAUNCH.into());
+    }
     if record_user_turn {
         require_scheduled_turn(&manager, &session_key, user_turn_id.as_deref())?;
     }
@@ -4920,6 +4990,11 @@ fn start_session_with_recovery(
     )
     .map_err(|e| format!("could not start {}: {e}", provider.bin()))?;
     let launch_id = uuid::Uuid::new_v4().to_string();
+    // Last look before the capability is granted: granting advances the Stop
+    // epoch itself, so a Stop that came after the gate would be absorbed.
+    if stopped_since_start() {
+        return Err(STOPPED_DURING_LAUNCH.into());
+    }
     let capability = manager.grant_capability(&sessions, &session_key, &key, &launch_id);
     if let Some(fence) = recovery_fence.as_mut() {
         fence.after_own_launch();
@@ -4938,39 +5013,35 @@ fn start_session_with_recovery(
             .any(|(name, _)| name == auto_compact::AUTO_COMPACT_WINDOW_VAR)
             || std::env::var_os(auto_compact::AUTO_COMPACT_WINDOW_VAR).is_some(),
     );
-    // `octiq-job` on the agent's PATH, and where its shells reach the host
-    // from (`chat_jobs::agent_env`): put before the project's PATH.
-    let mut job_env = crate::chat_jobs::agent_env(
-        &session_key,
-        project_env
-            .iter()
-            .find(|(name, _)| name == "PATH")
-            .map(|(_, value)| value.clone())
-            .or_else(|| std::env::var("PATH").ok()),
-    );
+    let mut job_env = job_env_for(&session_key, &project_env);
     // Where `octiq-job` reports when a sandbox refuses the hook
     // (`job_spool.rs`).
     job_env.extend(manager.spools.open(&key, &session_key, &launch_id));
     if let Some(fence) = &recovery_fence {
         fence.check()?;
     }
-    let mut child = shell
-        .command(&format!("exec {line}"))
-        .current_dir(&process_cwd)
-        // The project's own environment, so a chat agent picks up the same
-        // variables a terminal in this project would (e.g. `starfall`'s
-        // `CLAUDE_CONFIG_DIR`). Applied first so every var this backend sets
-        // below always wins if a project happened to name the same key.
-        .envs(project_env)
-        // The browser server's own variables (a Codex worker's `playwright`
-        // definition): the table on the command line names them and Codex
-        // forwards them by name, so no value is ever on a command line.
-        .envs(
-            codex_worker_playwright
-                .iter()
-                .flat_map(|browser| browser.env.iter().cloned()),
-        )
-        .envs(job_env)
+    let mut command = shell.command(&format!("exec {line}"));
+    command.current_dir(&process_cwd);
+    // The project's own environment, so a chat agent picks up the same
+    // variables a terminal in this project would (e.g. `starfall`'s
+    // `CLAUDE_CONFIG_DIR`). Applied first so every var this backend sets
+    // below always wins if a project happened to name the same key. Then the
+    // browser server's own variables (a Codex worker's `playwright`
+    // definition): the table on the command line names them and Codex
+    // forwards them by name, so no value is ever on a command line. Then the
+    // job launcher's. The probe of the CLI starts from the same helper.
+    apply_agent_env(
+        &mut command,
+        project_env
+            .into_iter()
+            .chain(
+                codex_worker_playwright
+                    .iter()
+                    .flat_map(|browser| browser.env.iter().cloned()),
+            )
+            .chain(job_env),
+    );
+    let mut child = command
         // The selected provider declares whether it owns a persistent stdin
         // protocol. A command-line provider must receive EOF immediately so a
         // one-shot CLI does not wait for a second prompt.
@@ -4994,7 +5065,6 @@ fn start_session_with_recovery(
                 .map(|port| port.to_string())
                 .unwrap_or_default(),
         )
-        .env_remove("OCTIQ_WEB_TOKEN")
         // The conversation reader in that MCP must use this exact profile.
         // A standalone install can follow config.json; an in-app agent should
         // not have to rediscover a value the server already knows.
