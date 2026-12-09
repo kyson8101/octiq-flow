@@ -238,6 +238,18 @@ Moved verbatim from AGENTS.md on 2026-11-24.
   section claims to prove, and sees that section fail.** A mock that sends
   two signals for one fact proves neither: with the first switched off the
   section goes on passing on the second.
+- **A check of what an agent CLI supports asks the program the launch will
+  run, has a time limit, and cleans up only what it started.** An optional
+  flag (`--prompt-suggestions`) is passed only when the CLI lists it, and a
+  wrong answer means a chat that never starts. The composer-suggestion work
+  took three review rounds for one class of gap: a cached answer outlived a
+  different `claude` that came first on PATH; a bare `claude` in the check
+  ran a shell function while `exec claude` ran the PATH executable; a `--help`
+  that never ended held the launch forever. So the check resolves the program
+  with the same semantics as the launch (`exec claude` in both), keeps no
+  cache that can outlive the program, gives up after a few seconds and
+  launches without the flag, and on timeout kills only its own process tree,
+  never a parent. Put these in the first brief of any capability check.
 
 - **Features the desktop UI owned were deleted, not kept.** Removing the window
   orphaned several backends, and rather than leave them rotting they went too:

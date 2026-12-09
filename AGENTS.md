@@ -65,6 +65,7 @@ One line each; the full rule, its reasons and the reviews that found it are in t
 - Every start of a task goes through `reserve_attempt_for`; an approval fixes what a task runs as (`Task::approved`, `approval::keeps_to`). `docs/agents/plan-approval-retries-and-removal.md`
 - Every physical worktree removal goes through `quarantine::remove` / `remove_proven`; no door enumerates writers. `docs/agents/worktree-lifespan-and-removal.md`
 - A hook that can write refuses workers by durable identity (`is_worker_chat` / `require_user_chat`), never by `active_task`, and refuses room seats. `docs/agents/conventions.md`
+- A check of what an agent CLI supports asks the exact program the launch runs, has a time limit (on timeout: launch without the option), and cleans up only its own processes. `docs/agents/conventions.md`
 - Lock order is roster (`team.rs` `LOCK`) then ledger, and no chat lock is taken under the ledger. `docs/agents/plan-approval-retries-and-removal.md` and `docs/agents/scheduling-and-batches.md`
 - Derived facts the page reads (`heldByPlan`, `failure`, `retrying`, `awaits`, `coordinatesRun`, ...) are never stored and never taken from an agent. `docs/agents/plan-approval-retries-and-removal.md`
 - The MCP server's instructions and each tool description stay under 4,096 characters (`scripts/mcp/instructions.test.cjs`). `docs/agents/chat-status-and-folder-recovery.md`
