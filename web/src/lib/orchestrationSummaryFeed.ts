@@ -255,7 +255,6 @@ export function createOrchestrationFeed() {
           ? { ...s, reports: { ...s.reports, [key]: report } } : s);
       }),
       bridge.on("safety-block-expired", () => { if (!fallback) { whole = true; invalidateDetail(); schedule(false); } }),
-      bridge.on("orchestration-auto-plan", () => { if (!fallback) void refresh(); }),
       bridge.onState(connection => { if (connection === "open" && !fallback) void refresh(); }),
     ];
     const visible = () => { if (!hidden()) { if (unseen) notify(true); schedule(false); } };

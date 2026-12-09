@@ -408,12 +408,12 @@ export async function answerJudged(
 
 /**
  * The one supported way to approve an exact command yourself (feedback
- * d59f830a): a NEW task whose commands wait for you. It is chosen on the plan
- * card before approving, and never reruns the refused call by itself.
+ * d59f830a): a NEW task whose commands wait for you. It is asked of the main
+ * agent, and never reruns the refused call by itself.
  */
 export const CLAUDE_MANUAL_ROUTE_NOTE =
-  "Ask the main agent for a new task and choose Manual command approval on its plan card before you approve " +
-  "the plan. That task asks you before each command, and this one does not run again unless you approve it there.";
+  "Ask the main agent for a new task that runs with Manual command approval. " +
+  "That task asks you before each command, and this one does not run again unless you approve it there.";
 
 /** "How to allow this", in the order the card lists it. */
 export const CLAUDE_ALLOW_ROUTES = [

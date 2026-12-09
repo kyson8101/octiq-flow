@@ -1329,7 +1329,7 @@ fn team_rows(roster: &Roster, change: &TeamChange) -> Vec<FactRow> {
 
 /// What being on a team grants, said on every team card in the same words:
 /// the card moves who is on a team, and this is what that is for.
-pub const MEMBERSHIP_GRANTS: &str = "Teammates may ask each other questions and request bounded work, and each request for work is approved separately.";
+pub const MEMBERSHIP_GRANTS: &str = "Teammates may ask each other questions and request bounded work, and each request for work starts at once as asked.";
 
 /// The first sentence of a team card.
 fn team_lead(change: &TeamChange) -> String {

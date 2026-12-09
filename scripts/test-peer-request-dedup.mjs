@@ -53,7 +53,7 @@ try {
  ws=new WebSocket(`ws://127.0.0.1:${port}/ws?token=${token}`);await new Promise((r,j)=>{ws.onopen=r;ws.onerror=j});
  ws.onmessage=({data})=>{const f=JSON.parse(data);if(f.t==='event')events.push(f);else if(f.t==='reply'){const p=replies.get(f.id);if(p){replies.delete(f.id);f.ok?p.resolve(f.result):p.reject(new Error(f.error));}}};
  const project=await invoke('add_workspace',{name:'Review fixture',primaryPath:repo});const coordinator='chat:fixture-coordinator';
- // Open an ordinary run before registering the lead: its initial tasks do not need a plan card.
+ // Open an ordinary run before registering the lead.
  const team=await invoke('agent_team_save',{team:{name:'Fixture team',projectId:project.id}});
  const draft=(name,reportsTo)=>({name,role:'Fixture',agent:'codex',model:'gpt-6.1-sol',access:'auto',projectId:project.id,reportsTo,teamId:team.id});
  const lead=await invoke('team_save',{agent:draft('Fixture Lead',null)});
@@ -63,12 +63,6 @@ try {
  const run=await invoke('orchestration_run_create',{actorChatKey:coordinator,objective:'Review peer guard',workspaceId:project.id,rootPath:repo,maxConcurrent:1,workspaceMode:'worktree'});
  const task=await invoke('orchestration_task_create',{actorChatKey:coordinator,runId:run.id,title:'Worker',spec:'Read fixture',assignee:workerAgent.id});
  const qaTask=await invoke('orchestration_task_create',{actorChatKey:coordinator,runId:run.id,title:'Check fixture',spec:'Review fixture\n\nExpected output\nReport',assignee:qa.id,kind:'check'});
- const snap0=await invoke('orchestration_snapshot',{runId:run.id});
- console.log('INITIAL',JSON.stringify(snap0.runs[0].planApproval));
- if(snap0.runs[0].planApproval?.status==='pending'){
-  await new Promise(r=>setTimeout(r,2100));let p=snap0.runs[0].planApproval;
-  await invoke('orchestration_plan_approve',{actorChatKey:coordinator,runId:run.id,taskIds:snap0.tasks.map(t=>t.id),revision:p.revision,surface:'chat',shownMs:2100,updatedMs:2100});
- }
  const worker=await invoke('orchestration_worker_start',{actorChatKey:coordinator,taskId:task.id,agent:'codex',model:'gpt-6.1-sol',access:'auto'});workerKey=worker.workerChatKey;
  const hook=await wait('capability',()=>wire().find(x=>x.fixtureHook?.chatKey===workerKey)?.fixtureHook);
  await wait('turn done',()=>events.some(e=>e.payload?.key===workerKey&&e.payload.event?.type==='turn.completed'));
@@ -77,19 +71,17 @@ try {
  const duplicate=await post('peer_request',{peer:qa.id,title:'Check fixture',request:'Review fixture',output:'Report'});
  const after=await invoke('orchestration_snapshot',{runId:run.id});
  const peerAsk=await post('peer_ask',{teammateId:qa.id,question:'Read fixture?'});
- const result={qaTaskId:qaTask.id,beforePlan:before.runs[0].planApproval,duplicate,afterPlan:after.runs[0].planApproval,qaApproved:before.tasks.find(t=>t.id===qaTask.id).approved,beforeTaskCount:before.tasks.length,afterTaskCount:after.tasks.length,peerAsk,helperSpawnCount:wire().filter(x=>x.helperSpawn).length,permissionCards:(await invoke('permission_pending')).length};
+ const result={qaTaskId:qaTask.id,duplicate,qaApproved:before.tasks.find(t=>t.id===qaTask.id).approved,beforeTaskCount:before.tasks.length,afterTaskCount:after.tasks.length,peerAsk,helperSpawnCount:wire().filter(x=>x.helperSpawn).length,permissionCards:(await invoke('permission_pending')).length};
  fs.writeFileSync(path.join(evidence,'peer-probe.json'),JSON.stringify(result,null,2));console.log(JSON.stringify(result,null,2));
- assert.equal(before.runs[0].planApproval.status, "approved");
- assert.equal(before.runs[0].planApproval.revision, 3);
  assert.equal(before.tasks.length, 2);
  assert.equal(duplicate.status, 400);
  assert(JSON.stringify(duplicate.body).includes(qaTask.id), "refusal must identify existing ordinary check");
- assert.deepEqual(after.runs[0].planApproval, before.runs[0].planApproval);
+ assert(before.tasks.find(t=>t.id===qaTask.id).approved, "the host approved the check at creation");
  assert.equal(after.tasks.length, 2);
  assert.equal(peerAsk.status, 200, "read-only peer advice remains allowed");
  assert.equal(result.helperSpawnCount, 1);
  assert.equal(result.permissionCards, 0);
- console.log("PASS: approved revision 3 unchanged, tasks remain at 2; read-only advice still allowed");
+ console.log("PASS: the host approved the check at creation, tasks remain at 2; read-only advice still allowed");
 } finally {
   fs.writeFileSync(path.join(evidence, "server.log"), serverLog);
   fs.writeFileSync(path.join(evidence, "events.json"), JSON.stringify(events, null, 2));

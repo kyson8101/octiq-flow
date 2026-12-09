@@ -1255,7 +1255,7 @@ const ORCHESTRATION_WORKER_START = {
       model: WORKER_SETTINGS_PROPERTIES.model,
       effort: { type: "string", description: "Optional provider-native effort id." },
       access: { type: "string", enum: ["read", "manual", "edits", "auto", "full"], description: "Worker permission level. Use auto unless the task needs a different boundary." },
-      newWorktree: { type: "boolean", description: "Legacy allocation hint; never selects an approved task mode or location. With an approved mode, false or omission reuses the saved workspace; when none is saved, either flag allocates the approved plan. True prepares the same approved path and branch, preserving retained work. Tasks without an approved mode keep the run policy; false for a first Auto writer requires Current checkout mode." },
+      newWorktree: { type: "boolean", description: "Legacy allocation hint; never selects an approved task mode or location. With an approved mode, false or omission reuses the saved workspace; when none is saved, either flag allocates the approved location. True prepares the same approved path and branch, preserving retained work. Tasks without an approved mode keep the run policy; false for a first Auto writer requires Current checkout mode." },
       baseBranch: { type: "string", description: "Optional local base branch. Empty means the run checkout's current branch." },
     },
     required: ["taskId", "agent", "access"],
@@ -1705,7 +1705,7 @@ const TEAM_ONLY =
  *  row (`team_tools::MEMBERSHIP_GRANTS`). */
 const TEAM_GRANTS =
   " Teammates may ask each other questions (orchestration_peer_ask) and request bounded work from each other (orchestration_peer_request), " +
-  "and each request for work is approved by the person separately; a team never changes who reports to whom.";
+  "and each request for work starts at once as asked; a team never changes who reports to whom.";
 function teamTool(name, description, properties, required) {
   return { ...agentTool(name, description, properties, required, false), name: `team_${name}` };
 }
