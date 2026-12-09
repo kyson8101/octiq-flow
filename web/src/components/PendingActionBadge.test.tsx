@@ -16,7 +16,6 @@ import { ChatSearchPage } from "./ChatSearchPage";
 import { ChatRequests } from "./ChatRequests";
 import { AskPlacesContext, LooseQuestions } from "./InlineQuestions";
 import { placeQuestions } from "../lib/questionBlock";
-import { ChatPlanCards } from "./ChatPlanCards";
 import { OrchestrationPanel } from "./OrchestrationPanel";
 
 const chat = (id: string, over: Partial<Conversation> = {}): Conversation => ({
@@ -29,7 +28,6 @@ const ledger: OrchestrationSnapshot = {
   runs: [{
     id: "run_1", objective: "Ship", coordinatorChatKey: "chat:main", workspaceId: "p1", rootPath: "/r",
     status: "running", maxConcurrent: 2, createdAt: 1, updatedAt: 1,
-    planApproval: { status: "pending", requestedAt: 1, revision: 4 },
   }],
   tasks: [{ id: "task_1", runId: "run_1", title: "Build it", spec: "", dependsOn: [], status: "running", activeAttemptId: "a1", createdAt: 1, updatedAt: 1 }],
   attempts: [{
@@ -67,38 +65,41 @@ function row(html: string, id: string): string {
   return html.slice(open, next < 0 ? undefined : next);
 }
 
+/** The main chat's own question, waiting on the person. */
+const asking = { questions: { main: [{ id: "q-main" }] } };
+
 describe("pending action badge", () => {
-  it("rolls a hidden worker's permission and the plan into the main row", () => {
-    const html = sidebar(view({ asks: { worker: [{ id: "perm-1" }] } }));
+  it("rolls a hidden worker's permission and the main chat's question into the main row", () => {
+    const html = sidebar(view({ asks: { worker: [{ id: "perm-1" }] }, ...asking }));
     expect(html).not.toContain(">Chat worker<"); // the worker stays out of the list
     const main = row(html, "main");
     expect(main).toContain("has-pending");
     expect(main).toContain(">Action needed · 2</span>");
-    expect(main).toContain('aria-label="Action needed · 2 for Chat main: 1 permission request, 1 plan to approve. Show the first one"');
+    expect(main).toContain('aria-label="Action needed · 2 for Chat main: 1 permission request, 1 question to answer. Show the first one"');
     // The row's own button still opens the chat and names the need.
     expect(main).toMatch(/class="chat-btn"[^>]*aria-label="[^"]*, Action needed · 2/);
     expect(row(html, "quiet")).not.toContain("pending-action-badge");
   });
 
   it("is a button of its own, not inside the row's button", () => {
-    const main = row(sidebar(view()), "main");
+    const main = row(sidebar(view(asking)), "main");
     const rowButtonEnd = main.indexOf("</button>");
     expect(main.indexOf("pending-action-badge")).toBeGreaterThan(rowButtonEnd);
-    expect(main).toContain('data-kind="plan"');
+    expect(main).toContain('data-kind="question"');
     // A wait on a decision is the decision colour (`pendingTone`).
     expect(main).toContain('data-tone="decide"');
-    expect(main).toContain(">Plan approval</span>");
+    expect(main).toContain(">Answer needed</span>");
   });
 
   it("keeps a running chat's working signal beside the badge", () => {
-    const main = row(sidebar(view()), "main");
+    const main = row(sidebar(view(asking)), "main");
     expect(main).toMatch(/class="chat [^"]*is-busy[^"]*has-pending/);
     expect(main).toContain("chat-badge-ring");
   });
 
   it("shows on a pinned row", () => {
-    const html = sidebar(view(), { conversations: [chat("main", { pinned: true }), chat("worker")] });
-    expect(row(html, "main")).toContain(">Plan approval</span>");
+    const html = sidebar(view(asking), { conversations: [chat("main", { pinned: true }), chat("worker")] });
+    expect(row(html, "main")).toContain(">Answer needed</span>");
   });
 
   it("is shown on Projects and Search rows too", () => {
@@ -115,10 +116,8 @@ describe("pending action badge", () => {
   });
 
   it("marks the task row that holds the card", () => {
-    // Approved, so the task list is drawn rather than the plan.
-    const approved = { ...ledger, runs: [{ ...ledger.runs[0], planApproval: { status: "approved" as const, requestedAt: 1, revision: 4 } }] };
     const html = withView(view({ asks: { worker: [{ id: "perm-1" }] } }), <OrchestrationPanel embedded
-      project={{ id: "p1", name: "octiq-flow" }} coordinatorKey="chat:main" initialSnapshot={approved}
+      project={{ id: "p1", name: "octiq-flow" }} coordinatorKey="chat:main" initialSnapshot={ledger}
       allowManualRun={false} onOpenChat={() => {}} onClose={() => {}} />);
     expect(html).toContain('class="pending-action-badge orch-task-pending"');
     expect(html).toContain(">Permission needed</span>");
@@ -172,12 +171,5 @@ describe("cards carry the identity a badge looks for", () => {
     expect(quiet).not.toContain("data-pending-keys");
     expect(card([{ ...saved, status: "failed", error: "gone", retryable: true }])).toContain('data-pending-keys="delivery:b1"');
     expect(card([saved, { id: "q3", question: "Three?", status: "pending" }])).toContain('data-pending-keys="question:q3"');
-  });
-
-  it("labels a waiting plan by its revision", () => {
-    const html = renderToStaticMarkup(<ChatPlanCards drafting={false} plans={[{
-      run: ledger.runs[0], tasks: ledger.tasks, handle: "0001", revision: 4, pending: true,
-    }]} />);
-    expect(html).toContain('data-pending-keys="plan:run_1:4"');
   });
 });

@@ -205,12 +205,7 @@ function TurnView({
   // the top of that names the one participant who did not.
   const allEvent =
     blocks.length > 0 &&
-    blocks.every((b) => b.kind === "compacted" || b.kind === "notice" || b.kind === "peer" || b.kind === "memory" || b.kind === "planAutoApproved" || b.kind === "reopened" || b.kind === "answered");
-
-  // A turn that is only the host's one-line "plan auto-approved" fold sits close
-  // to the lines around it (`.msg-event`, styles.css): it is bookkeeping between
-  // replies, not a turn of its own that wants a turn's gap.
-  const eventLine = blocks.length > 0 && blocks.every((b) => b.kind === "planAutoApproved");
+    blocks.every((b) => b.kind === "compacted" || b.kind === "notice" || b.kind === "peer" || b.kind === "memory" || b.kind === "reopened" || b.kind === "answered");
 
   // What was attached to this turn. Taken across the messages the turn is made
   // of, and de-duplicated by path: the agent echoes a user turn back, so the
@@ -284,7 +279,7 @@ function TurnView({
 
   return (
     <article
-      className={`msg msg-${role} ${eventLine ? "msg-event" : ""} ${deskRoute ? "msg-desk-route" : ""} ${speaker ? "msg-seat" : ""} ${queued ? "is-queued" : ""} ${
+      className={`msg msg-${role} ${deskRoute ? "msg-desk-route" : ""} ${speaker ? "msg-seat" : ""} ${queued ? "is-queued" : ""} ${
         fresh ? "is-new" : ""
       }`}
       data-tint={tint}
@@ -498,9 +493,10 @@ const MessageListBody = function MessageList({
   liveTurn?: LiveTurn;
   /** Whether the live row is on screen, said as that changes. */
   onLiveRowSight?: (seen: boolean) => void;
-  /** Drawn after the last turn, inside the transcript: a lead's plan card,
-   *  which lives at the end of the conversation because it is always the
-   *  CURRENT plan, read from the ledger, never a copy frozen into history.
+  /** Drawn after the last turn, inside the transcript: the cards that wait
+   *  on the person now (a run's decisions, handovers, refusals), which live at
+   *  the end of the conversation because they are always CURRENT, read from
+   *  the ledger, never a copy frozen into history.
    *  Must be memoised by the caller like every other prop here. */
   tail?: React.ReactNode;
   /** Drawn before the first turn, and scrolled away with it: history about

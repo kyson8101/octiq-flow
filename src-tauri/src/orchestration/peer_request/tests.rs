@@ -1,5 +1,5 @@
 use super::super::agent_work::AgentWork;
-use super::super::tests::{launch_for, run, running_worker_on};
+use super::super::tests::{launch_for, run};
 use super::*;
 use crate::test_dir::{TestDir, TestPath};
 
@@ -177,13 +177,11 @@ fn host_launch(store: &OrchestrationStore, task: &Task) -> WorkerLaunch {
     }
 }
 
-/// Approve the plan and start the task as the host's dispatch would.
+/// Start the task as the host's dispatch would. The host approved it as it
+/// was made, so nobody approves it first.
 fn approved_and_started(store: &OrchestrationStore, task_id: &str) -> Attempt {
     let task = task_of(store, task_id);
     let coordinator = run_of(store, &task.run_id).coordinator_chat_key;
-    store
-        .approve_plan(&coordinator, &task.run_id, None, None)
-        .unwrap();
     let (_, _, attempt, _) = store
         .reserve_attempt(&coordinator, &host_launch(store, &task))
         .unwrap();
@@ -219,7 +217,7 @@ fn notices(store: &OrchestrationStore, target: &str, kind: &str) -> Vec<inbox::N
 }
 
 #[test]
-fn peer_request_accepts_fable_and_preserves_its_registered_model_after_approval() {
+fn peer_request_accepts_fable_and_preserves_its_registered_model_through_its_start() {
     for model in ["fable", "claude-fable-5", "CLAUDE-FABLE-5-20260924"] {
         let store = OrchestrationStore::default();
         let (mut agents, teams) = roster();
@@ -237,9 +235,11 @@ fn peer_request_accepts_fable_and_preserves_its_registered_model_after_approval(
         let task = task_of(&store, &made.task_id);
         assert_eq!(task.assignee.as_ref().unwrap().id, "fa");
         assert_eq!(task.worker.as_ref().unwrap().model.as_deref(), Some(model));
-        assert!(store
-            .reserve_attempt(LEAD_CHAT, &host_launch(&store, &task))
-            .is_err());
+        assert_eq!(
+            approval::worker_of(&task).and_then(|w| w.model.as_deref()),
+            Some(model),
+            "the host fixed the registered model as it made the task"
+        );
         let attempt = approved_and_started(&store, &made.task_id);
         assert_eq!(attempt.agent, ChatAgent::Claude);
         assert_eq!(attempt.model.as_deref(), Some(model));
@@ -272,23 +272,27 @@ fn peer_request_refuses_astra_before_creating_any_run_or_task() {
 }
 
 #[test]
-fn a_leads_request_waits_for_the_person_then_runs_as_the_peer_and_reports_back() {
+fn a_leads_request_starts_without_a_card_as_the_peer_and_reports_back() {
     let store = OrchestrationStore::default();
     let made = from_lead(&store, work("bo")).unwrap();
     assert!(made.run_created, "the chat coordinated no run");
-    assert_eq!(made.status, "awaiting_approval");
+    assert_eq!(made.status, "recorded");
     assert_eq!(made.teammate.id, "bo");
     assert_eq!(made.max_minutes, DEFAULT_MINUTES);
     assert_eq!(made.requests_left, MAX_OPEN_REQUESTS_PER_LEAD_CHAT - 1);
 
-    // One ordinary task in a run this chat coordinates, held by the plan.
+    // One ordinary task in a run this chat coordinates, approved by the
+    // host as it was made: there is no card for the person to answer.
     let run = run_of(&store, &made.run_id);
     assert_eq!(run.coordinator_chat_key, LEAD_CHAT);
     assert_eq!(run.objective, "Peer requests from ADA");
-    assert!(run.awaiting_plan_approval());
     let task = task_of(&store, &made.task_id);
     assert_eq!(task.status, TaskStatus::Ready);
-    assert!(task.approved_at.is_none() && task.parent_task_id.is_none());
+    assert!(task.approved_at.is_some() && task.parent_task_id.is_none());
+    assert_eq!(
+        task.approved.as_ref().map(|a| a.by),
+        Some(approval::FixedBy::Host)
+    );
     assert_eq!(task.assignee.as_ref().unwrap().id, "bo");
     assert_eq!(
             task.spec,
@@ -299,22 +303,12 @@ fn a_leads_request_waits_for_the_person_then_runs_as_the_peer_and_reports_back()
     assert_eq!(request.requester_chat_key, LEAD_CHAT);
     assert!(request.requester_attempt_id.is_none());
 
-    // Nothing starts before the person approves, by any door.
+    // Nobody approves it: the host's own wave picks it up at once, with
+    // the PEER's settings.
     let snapshot = store.snapshot(Some(&run.id)).unwrap();
-    assert!(automation::ready_wave(&snapshot, &run).is_empty());
-    let early = store
-        .reserve_attempt(LEAD_CHAT, &host_launch(&store, &task))
-        .unwrap_err();
-    assert!(early.contains("has not approved this task yet"), "{early}");
     assert!(snapshot.attempts.is_empty());
-
-    // Approved: the host's own wave picks it up with the PEER's settings.
-    store.approve_plan(LEAD_CHAT, &run.id, None, None).unwrap();
-    let run = run_of(&store, &run.id);
-    let snapshot = store.snapshot(Some(&run.id)).unwrap();
     let wave = automation::ready_wave(&snapshot, &run);
     assert_eq!(wave.len(), 1);
-    assert!(task_of(&store, &task.id).approved_at.is_some());
     // Not as anyone else: the lead's own choice of settings is refused.
     let other = store
         .reserve_attempt(LEAD_CHAT, &launch_for(&task.id))
@@ -414,7 +408,6 @@ fn a_workers_request_lives_in_its_run_and_its_report_comes_back_to_it() {
     let store = OrchestrationStore::default();
     let run = run(&store);
     let worker = worker_ada(&store, &run);
-    assert!(run.plan_approval.is_none(), "this run never asked");
     let made = from_worker(&store, &worker, work("bo")).unwrap();
     assert!(!made.run_created);
     assert_eq!(made.run_id, run.id);
@@ -427,8 +420,8 @@ fn a_workers_request_lives_in_its_run_and_its_report_comes_back_to_it() {
         request.requester_attempt_id.as_deref(),
         Some(worker.id.as_str())
     );
-    // It asks for the person now, and the coordinator is told why.
-    assert!(run_of(&store, &run.id).awaiting_plan_approval());
+    // No card is put in front of the person; the coordinator is told.
+    assert!(task.approved_at.is_some());
     let heard = notices(&store, "chat:master", "peer_request");
     assert_eq!(heard.len(), 1);
     assert!(heard[0].body.contains("ADA asked its teammate BO"));
@@ -465,53 +458,10 @@ fn a_workers_request_lives_in_its_run_and_its_report_comes_back_to_it() {
 }
 
 #[test]
-fn a_rejection_reaches_a_running_requester_and_a_settled_one_is_not_woken() {
-    let store = OrchestrationStore::default();
-    let run = run(&store);
-    let worker = worker_ada(&store, &run);
-    let first = from_worker(&store, &worker, work("bo")).unwrap();
-    let second = from_worker(
-        &store,
-        &worker,
-        PeerWork {
-            title: "Report another volume".into(),
-            ..work("bo")
-        },
-    )
-    .unwrap();
-    // The person rejects the amendment: both new tasks are withdrawn, and
-    // the worker hears it instead of waiting for reports.
-    store
-        .reject_plan_from_card(
-            "chat:master",
-            &run.id,
-            Some(&[first.task_id.clone(), second.task_id.clone()]),
-            Some(run_of(&store, &run.id).plan_approval.unwrap().revision),
-            None,
-            CardView {
-                surface: "chat".into(),
-                shown_ms: Some(5_000),
-                updated_ms: None,
-            },
-        )
-        .unwrap();
-    assert_eq!(
-        task_of(&store, &first.task_id).status,
-        TaskStatus::Cancelled
-    );
-    let taken = store
-        .take_for_working_worker(&worker.worker_chat_key)
-        .unwrap();
-    assert_eq!(taken.len(), 2);
-    assert!(
-        taken[0].body.contains("the person rejected it"),
-        "{}",
-        taken[0].body
-    );
-
+fn a_report_to_a_settled_requester_wakes_nobody() {
     // A report for a requester whose attempt has settled wakes nobody.
     let store = OrchestrationStore::default();
-    let run = super::super::tests::run(&store);
+    let run = run(&store);
     let worker = worker_ada(&store, &run);
     let made = from_worker(&store, &worker, work("bo")).unwrap();
     let peer = approved_and_started(&store, &made.task_id);
@@ -719,29 +669,17 @@ fn unread_instructions_refuse_a_peer_request_before_plan_mutation() {
 }
 
 #[test]
-fn duplicate_peer_request_preserves_the_existing_task_and_plan_approval() {
+fn duplicate_peer_request_preserves_the_existing_task_and_its_approval() {
     let store = OrchestrationStore::default();
     let run = run(&store);
     let worker = worker_ada(&store, &run);
     let work = work("bo");
     let made = from_worker(&store, &worker, work.clone()).unwrap();
-    store
-        .mutate(|data| {
-            data.runs
-                .get_mut(&run.id)
-                .unwrap()
-                .plan_approval
-                .as_mut()
-                .unwrap()
-                .status = PlanStatus::Approved;
-            Ok(())
-        })
-        .unwrap();
-    let before = serde_json::to_value(run_of(&store, &run.id).plan_approval).unwrap();
+    let before = serde_json::to_value(task_of(&store, &made.task_id)).unwrap();
     let err = from_worker(&store, &worker, work).unwrap_err();
     assert!(err.contains(&made.task_id), "{err}");
     assert_eq!(
-        serde_json::to_value(run_of(&store, &run.id).plan_approval).unwrap(),
+        serde_json::to_value(task_of(&store, &made.task_id)).unwrap(),
         before
     );
     assert_eq!(store.snapshot(Some(&run.id)).unwrap().tasks.len(), 2);
@@ -787,12 +725,11 @@ fn ordinary_peer_task(store: &OrchestrationStore, run: &Run, wanted: &PeerWork) 
 }
 
 #[test]
-fn an_approved_ordinary_qa_task_refuses_a_duplicate_without_reopening_revision_three() {
+fn an_approved_ordinary_qa_task_refuses_a_duplicate_without_any_change() {
     let home = TestDir::new("approved-ordinary-duplicate");
     let _profile = crate::profile::started_in(&home.0);
     let store = OrchestrationStore::default();
     let run = run(&store);
-    store.require_plan_approval(&run.id).unwrap();
     let parent = ordinary_peer_task(
         &store,
         &run,
@@ -804,9 +741,6 @@ fn an_approved_ordinary_qa_task_refuses_a_duplicate_without_reopening_revision_t
     );
     let wanted = work("bo");
     let qa = ordinary_peer_task(&store, &run, &wanted);
-    store
-        .approve_plan(&run.coordinator_chat_key, &run.id, None, None)
-        .unwrap();
     let (_, _, worker, _) = store
         .reserve_attempt(&run.coordinator_chat_key, &host_launch(&store, &parent))
         .unwrap();
@@ -814,9 +748,6 @@ fn an_approved_ordinary_qa_task_refuses_a_duplicate_without_reopening_revision_t
         .activate_attempt(&worker.id, run.root_path.clone(), "fixture".into(), true)
         .unwrap();
     let before = store.snapshot(Some(&run.id)).unwrap();
-    let plan = before.runs[0].plan_approval.as_ref().unwrap();
-    assert_eq!(plan.revision, 3);
-    assert_eq!(plan.status, PlanStatus::Approved);
     assert_eq!(before.tasks.len(), 2);
     assert!(qa.peer_request.is_none());
     assert!(task_of(&store, &qa.id).approved.is_some());
@@ -834,7 +765,6 @@ fn pending_ordinary_work_is_also_deduplicated_by_assignee_id_and_effective_desti
     let store = OrchestrationStore::default();
     let run = run(&store);
     let worker = worker_ada(&store, &run);
-    store.require_plan_approval(&run.id).unwrap();
     let wanted = work("bo");
     let qa = ordinary_peer_task(&store, &run, &wanted);
     store
@@ -845,11 +775,11 @@ fn pending_ordinary_work_is_also_deduplicated_by_assignee_id_and_effective_desti
             Ok(())
         })
         .unwrap();
-    let before = serde_json::to_value(run_of(&store, &run.id).plan_approval).unwrap();
+    let before = serde_json::to_value(task_of(&store, &qa.id)).unwrap();
     let refused = from_worker(&store, &worker, wanted).unwrap_err();
     assert!(refused.contains(&qa.id), "{refused}");
     assert_eq!(
-        serde_json::to_value(run_of(&store, &run.id).plan_approval).unwrap(),
+        serde_json::to_value(task_of(&store, &qa.id)).unwrap(),
         before
     );
     assert_eq!(store.snapshot(Some(&run.id)).unwrap().tasks.len(), 2);
@@ -2085,7 +2015,7 @@ fn only_the_persons_retry_starts_a_new_limit() {
         .reserve_attempt(LEAD_CHAT, &host_launch(&store, &task))
         .unwrap_err();
     assert!(
-            refused.starts_with("This peer request has used the 1 minutes of working time the person approved for it, and the limit is not extended."),
+            refused.starts_with("This peer request has used the 1 minutes of working time it was given, and the limit is not extended."),
             "{refused}"
         );
     assert_eq!(
@@ -2341,20 +2271,15 @@ fn the_limit_is_said_as_working_time_that_is_not_extended() {
     assert!(heard[0].body.contains(terms), "{}", heard[0].body);
 }
 
-/// The person's decision of 2026-10-11: a worker's request puts its
-/// run's plan back with the person, and that holds only what they have
-/// not approved. A task they had approved, whose attempt failed for a
-/// passing reason, recovers on time while the request's card waits.
+/// A worker's peer request adds a task to the run and holds nothing else
+/// in it: a task whose attempt failed for a passing reason recovers on
+/// time after the request is made.
 #[test]
-fn a_recovery_of_an_approved_task_runs_while_the_plan_waits() {
+fn a_recovery_runs_after_a_peer_request_is_made_in_its_run() {
     let store = OrchestrationStore::default();
     let run = run(&store);
-    store.require_plan_approval(&run.id).unwrap();
     let asking = super::super::tests::task(&store, &run, Vec::new());
     let failing = super::super::tests::task(&store, &run, Vec::new());
-    store
-        .approve_plan("chat:master", &run.id, None, None)
-        .unwrap();
     let started = |task: &Task| {
         let (_, _, attempt, _) = store
             .reserve_attempt("chat:master", &launch_for(&task.id))
@@ -2381,7 +2306,6 @@ fn a_recovery_of_an_approved_task_runs_while_the_plan_waits() {
         )
         .unwrap();
     from_worker(&store, &worker, work("bo")).unwrap();
-    assert!(run_of(&store, &run.id).awaiting_plan_approval());
     assert!(task_of(&store, &other.task_id).approved_at.is_some());
     store
         .mutate(|data| {
@@ -2415,10 +2339,9 @@ fn a_recovery_of_an_approved_task_runs_while_the_plan_waits() {
         .filter(|a| a.task_id == other.task_id)
         .collect();
     tried.sort_by_key(|a| a.number);
-    assert_eq!(tried.len(), 2, "the retry started while the card waits");
+    assert_eq!(tried.len(), 2, "the retry started");
     assert_eq!(tried[1].execution.retry_count, 1);
     assert!(tried[0].execution.next_retry_at.is_none());
-    assert!(run_of(&store, &run.id).awaiting_plan_approval());
     assert!(
         notices(&store, "chat:master", "provider")
             .iter()
@@ -2427,115 +2350,9 @@ fn a_recovery_of_an_approved_task_runs_while_the_plan_waits() {
     );
 }
 
-/// Review M3, under the rule above: a recovery is held only when its own
-/// task is not approved. This run asked for no approval until a worker's
-/// request put a plan in front of the person, so they have approved none
-/// of its tasks, and the failed one keeps its retry through that wait.
-#[test]
-fn a_recovery_of_an_unapproved_task_is_held_and_runs_once_the_plan_is_decided() {
-    for approve in [true, false] {
-        let store = OrchestrationStore::default();
-        let run = run(&store);
-        let worker = worker_ada(&store, &run);
-        let other = super::super::tests::running_worker(&store, &run);
-        assert!(task_of(&store, &other.task_id).approved_at.is_none());
-        store
-            .observe_worker_event(
-                &other.worker_chat_key,
-                &json!({"type":"turn.failed", "error":{"message":"Selected model is at capacity"}}),
-            )
-            .unwrap();
-        let made = from_worker(&store, &worker, work("bo")).unwrap();
-        assert!(run_of(&store, &run.id).awaiting_plan_approval());
-        store
-            .mutate(|data| {
-                let failed = data.attempts.get_mut(&other.id).unwrap();
-                assert!(failed.execution.next_retry_at.is_some(), "a retry is owed");
-                failed.execution.next_retry_at = Some(now_ms() - 1);
-                // Where its retry would run is gone, so the start that
-                // is finally made reserves an attempt and launches no
-                // process: the test's stand-in for a launch.
-                data.tasks.get_mut(&other.task_id).unwrap().destination = Some(TaskDestination {
-                    project_id: "gone".into(),
-                    project_name: "Gone".into(),
-                    repository: "/nowhere".into(),
-                });
-                Ok(())
-            })
-            .unwrap();
-        let chats = Arc::new(ChatManager::default());
-        let workspaces =
-            crate::workspaces::WorkspaceState::with_projects(vec![project("workspace", "/tmp")]);
-        let attempts = |store: &OrchestrationStore| -> Vec<Attempt> {
-            let mut all: Vec<Attempt> = store
-                .snapshot(None)
-                .unwrap()
-                .attempts
-                .into_iter()
-                .filter(|a| a.task_id == other.task_id)
-                .collect();
-            all.sort_by_key(|a| a.number);
-            all
-        };
-        // Two passes while its task waits: held, said once, nothing lost.
-        for _ in 0..2 {
-            store
-                .recover_due_workers(chats.clone(), &workspaces, now_ms())
-                .unwrap();
-            let held = attempts(&store);
-            assert_eq!(held.len(), 1, "nothing starts before the person decides");
-            assert!(
-                held[0].execution.next_retry_at.is_some(),
-                "the retry is kept"
-            );
-            assert_eq!(
-                held[0].execution.current_operation.as_deref(),
-                Some("Recovery is waiting for the person's decision on the plan")
-            );
-            assert_eq!(task_of(&store, &other.task_id).status, TaskStatus::Blocked);
-            let told = notices(&store, "chat:master", "provider");
-            assert_eq!(told.len(), 1);
-            assert!(
-                told[0].body.contains("The retry is kept"),
-                "{}",
-                told[0].body
-            );
-        }
-        // Decided either way, the retry runs: once no plan is waiting,
-        // nothing in the run is held by one.
-        if approve {
-            store
-                .approve_plan("chat:master", &run.id, None, None)
-                .unwrap();
-        } else {
-            store
-                .reject_plan_from_card(
-                    "chat:master",
-                    &run.id,
-                    Some(&[made.task_id.clone()]),
-                    Some(run_of(&store, &run.id).plan_approval.unwrap().revision),
-                    None,
-                    CardView {
-                        surface: "chat".into(),
-                        shown_ms: Some(5_000),
-                        updated_ms: None,
-                    },
-                )
-                .unwrap();
-        }
-        store
-            .recover_due_workers(chats.clone(), &workspaces, now_ms())
-            .unwrap();
-        let after = attempts(&store);
-        assert_eq!(after.len(), 2, "approve {approve}: the retry started");
-        assert_eq!(after[1].execution.retry_count, 1);
-        assert!(after[0].execution.next_retry_at.is_none());
-    }
-}
-
 /// agent_delete review, M3: a peer request in flight keeps both of its
 /// agents from removal, the one who asked and the teammate asked, from
-/// the moment it is on the plan card until it has ended.
+/// the moment it is made until it has ended.
 #[test]
 fn a_peer_request_in_flight_keeps_both_its_agents_from_removal() {
     let busy = |store: &OrchestrationStore, id: &str| {
@@ -2543,7 +2360,7 @@ fn a_peer_request_in_flight_keeps_both_its_agents_from_removal() {
         assert!(work.running.len() <= 1);
         work.running.first().map(|run| run.tasks)
     };
-    // Waiting on the plan card: nothing has started, and it is in flight.
+    // Made, not yet started: it is in flight.
     let store = OrchestrationStore::default();
     let made = from_lead(&store, work("bo")).unwrap();
     assert_eq!(task_of(&store, &made.task_id).status, TaskStatus::Ready);
@@ -2564,27 +2381,6 @@ fn a_peer_request_in_flight_keeps_both_its_agents_from_removal() {
         assert_eq!(busy(&store, id), Some(1), "{id}");
     }
     report(&store, &peer, "One line per volume.");
-    for id in ["ada", "bo"] {
-        assert_eq!(store.agent_work(id).unwrap(), AgentWork::default(), "{id}");
-    }
-
-    // Rejected on the card: it will not happen, so it holds nobody.
-    let store = OrchestrationStore::default();
-    let made = from_lead(&store, work("bo")).unwrap();
-    store
-        .reject_plan_from_card(
-            LEAD_CHAT,
-            &made.run_id,
-            Some(&[made.task_id.clone()]),
-            Some(run_of(&store, &made.run_id).plan_approval.unwrap().revision),
-            None,
-            CardView {
-                surface: "chat".into(),
-                shown_ms: Some(5_000),
-                updated_ms: None,
-            },
-        )
-        .unwrap();
     for id in ["ada", "bo"] {
         assert_eq!(store.agent_work(id).unwrap(), AgentWork::default(), "{id}");
     }
@@ -3256,7 +3052,6 @@ fn a_peer_requests_worker_reads_only_its_own_task() {
     assert_eq!(snapshot.runs.len(), 1);
     assert_eq!(snapshot.runs[0].id, run.id);
     assert_eq!(snapshot.runs[0].objective, RUN_NOT_SHOWN);
-    assert!(snapshot.runs[0].plan_approval.is_none());
 
     // Nothing written for anyone else is in the ledger it reads from, or
     // in the view made of it; its own task is there in full.
@@ -3632,9 +3427,6 @@ fn an_agents_start_of_a_peer_request_names_no_base_branch() {
     let store = OrchestrationStore::default();
     let made = from_lead(&store, work("bo")).unwrap();
     let task = task_of(&store, &made.task_id);
-    store
-        .approve_plan(LEAD_CHAT, &task.run_id, None, None)
-        .unwrap();
     let named = WorkerLaunch {
         base_branch: "now-delete-volume1".into(),
         ..host_launch(&store, &task)
@@ -3692,8 +3484,26 @@ fn a_runs_recovery_defaults_do_not_reach_a_peer_request() {
     let capacity =
         json!({"type":"turn.failed", "error":{"message":"Selected model is at capacity"}});
 
-    // An ordinary task of the run runs under the run's defaults.
-    let other = running_worker_on(&store, &run, ChatAgent::Codex);
+    // An ordinary task of the run runs under the run's defaults, which the
+    // host approved it with as it was made.
+    let ordinary = super::super::tests::task(&store, &run, Vec::new());
+    let (_, _, other, _) = store
+        .reserve_attempt(
+            "chat:master",
+            &WorkerLaunch {
+                task_id: ordinary.id.clone(),
+                agent: ChatAgent::Codex,
+                model: Some("gpt-5.6-terra".into()),
+                effort: None,
+                access: Access::Edits,
+                new_worktree: None,
+                base_branch: String::new(),
+            },
+        )
+        .unwrap();
+    let other = store
+        .activate_attempt(&other.id, "/tmp".into(), "test".into(), true)
+        .unwrap();
     store
         .observe_worker_event(&other.worker_chat_key, &capacity)
         .unwrap();
@@ -3814,27 +3624,6 @@ fn the_direct_report_rule_still_holds_for_every_other_task() {
     assert!(refused.contains("BO does not report to you"), "{refused}");
     let lateral = destination::route_lateral(&agents, &projects, &route).unwrap();
     assert_eq!(lateral.assignee.unwrap().id, "bo");
-}
-
-#[test]
-fn a_plan_revision_covers_who_asked_and_the_bounds() {
-    let store = OrchestrationStore::default();
-    let made = from_lead(&store, work("bo")).unwrap();
-    let revision =
-        |store: &OrchestrationStore| run_of(store, &made.run_id).plan_approval.unwrap().revision;
-    let shown = revision(&store);
-    store
-        .mutate(|data| {
-            let task = data.tasks.get_mut(&made.task_id).unwrap();
-            task.peer_request.as_mut().unwrap().max_minutes = MAX_MINUTES;
-            Ok(())
-        })
-        .unwrap();
-    assert_ne!(
-        revision(&store),
-        shown,
-        "a longer limit is a different plan"
-    );
 }
 
 #[test]

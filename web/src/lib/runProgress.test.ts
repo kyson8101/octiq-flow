@@ -340,9 +340,6 @@ describe("who a row waits on", () => {
     const mixed = read(part, { gates: [gate(part.task.id)] }, cards(part.task.id, ["permission", "p1"], ["permission", "p1"]));
     expect(mixed.row.decisions).toBe(2);
     expect(mixed.strip.side[0]).toEqual({ text: "2 decisions", strong: true });
-    // The plan and a card: two decisions, and no longer "Plan to approve".
-    const planned = ledger([part], {}, run({ status: "running", planApproval: { status: "pending", requestedAt: START } }));
-    expect(runProgress(planned.snapshot, planned.run, NOW, cards(part.task.id, ["permission", "p1"])).strip!.side[0].text).toBe("2 decisions");
   });
 
   it("says Failed only while a failed row exists and nothing waits on the person", () => {
@@ -627,14 +624,9 @@ describe("the strip", () => {
     });
   });
 
-  it("counts a decision that names no task, and a plan waiting for approval", () => {
+  it("counts a decision that names no task", () => {
     const runGate = ledger(mix(1, 1, 3), { gates: [gate(undefined)] });
     expect(runProgress(runGate.snapshot, runGate.run, NOW).strip).toMatchObject({ state: "needs", side: [{ text: "1 decision" }, { text: "1 working" }] });
-    const plan = ledger(mix(0, 0, 3), {}, run({ status: "planning", planApproval: { status: "pending", requestedAt: START } }));
-    expect(runProgress(plan.snapshot, plan.run, NOW).strip).toMatchObject({ state: "needs", side: [{ text: "Plan to approve", strong: true }] });
-    // Approved: nothing waits.
-    const approved = ledger(mix(0, 0, 3), {}, run({ status: "running", planApproval: { status: "approved", requestedAt: START } }));
-    expect(runProgress(approved.snapshot, approved.run, NOW).strip).toMatchObject({ state: "running", side: [] });
   });
 
   it("says Failed for a failed task or a check that said fail, and keeps the count honest", () => {

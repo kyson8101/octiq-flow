@@ -5,8 +5,7 @@ import {
   type OrchestrationAttempt, type OrchestrationRun, type OrchestrationSnapshot, type OrchestrationTask,
 } from "./orchestration";
 
-/** The run panel's three views of one run. Decisions and plan approval are
- *  not a tab: they sit above all three, so no tab can hide them. */
+/** The run panel's three views of one run. Decisions are not a tab: they sit above all three, so no tab can hide them. */
 export type RunTab = "tasks" | "notifications" | "log";
 export const RUN_TABS: readonly RunTab[] = ["tasks", "notifications", "log"];
 
@@ -52,8 +51,6 @@ export type RunAttention = {
   /** What waits on the person in this run, once each: exactly
    *  `runWaits(...).person`, the number the strip says. */
   decisions: number;
-  /** The one decision is the plan's approval. */
-  planOnly: boolean;
   /** How many of the decisions are a failure's own: the failure the host
    *  says waits on the person, or the gate its coordinator opened about it.
    *  When every decision is one, the button says "N failed", in the danger
@@ -94,7 +91,7 @@ export function runAttention(
   const blocked = failed + troubled;
   const decisions = waits.person.length;
   const failures = waits.person.filter((wait) => wait.failure).length;
-  return { decisions, planOnly: decisions === 1 && waits.person[0].kind === "plan", failures, blocked, failed, total: decisions + blocked };
+  return { decisions, failures, blocked, failed, total: decisions + blocked };
 }
 
 /** What the top bar's Tasks button carries for one chat's runs: how many
@@ -117,7 +114,6 @@ export function taskColumnCounts(snapshot: OrchestrationSnapshot, held?: Waiting
 export function attentionLabel(attention: RunAttention): string | null {
   if (!attention.total) return null;
   if (attention.decisions) {
-    if (attention.planOnly) return "Approval needed";
     if (attention.failures === attention.decisions) return `${attention.failures} failed`;
     return `${attention.decisions} to decide`;
   }

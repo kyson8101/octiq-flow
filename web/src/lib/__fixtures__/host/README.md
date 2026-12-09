@@ -15,11 +15,10 @@ loads them; a test that needs another moment changes a copy and says so.
 | `card_on_gate_blocked.json` | same test | the snapshot once the worker's gate blocks the attempt |
 | `claude_refusal.json` | `lifecycle::tests::a_claude_auto_mode_refusal_is_recorded_and_offers_no_approval` | the snapshot after the refusal is captured |
 | `peer_gate.json` | `peer_request::tests::a_peer_requests_gate_waits_for_the_person_and_its_figures_are_its_own` | the page's snapshot with the peer request's gate open |
-| `held_by_plan.json` | `approval_tests::held_by_plan_is_true_or_false_on_every_task_of_a_run_with_a_plan` | the snapshot with A approved and B on the pending plan |
 | `task_stopped.json` | `approval_tests::the_person_stops_one_task_and_only_they_start_it_again` | `answer`: the task `orchestration_task_stop` returns; `snapshot`: the ledger after it |
 | `held_by_reopen.json` | `workspaces::tests::a_reopened_task_does_not_start_until_its_notice_is_in_the_coordinators_chat` | the snapshot while the notice cannot be written |
 | `reopen_notice_delivered.json` | same test | the snapshot after the notice is confirmed |
-| `plan_after_failed.json`, `plan_after_blocked.json`, `plan_after_check_failed.json`, `plan_after_stopped.json` | not a test in the tree: the probe below, run in `approval_tests` | the snapshot with A approved, started and then failed / blocked / completed with a failed check / stopped by the person, and B added afterwards so the plan is pending again |
+| `plan_after_failed.json`, `plan_after_blocked.json`, `plan_after_check_failed.json`, `plan_after_stopped.json` | not a test in the tree: the probe below, run in `approval_tests` | the snapshot with A started and then failed / blocked / completed with a failed check / stopped by the person, and B added afterwards and never started |
 
 ## The failure and retry ledgers
 
@@ -120,7 +119,7 @@ println!("FACT <name> {}", serde_json::to_value(&snapshot).unwrap());
 
 ```bash
 cargo test --lib -- --nocapture --test-threads=1 facts_tests:: an_open_gate_says \
-  a_safety_card_waits held_by_plan_is_true the_person_stops_one_task \
+  a_safety_card_waits the_person_stops_one_task \
   a_reopened_task_does_not_start_until a_peer_requests_gate_waits claude_auto
 ```
 
@@ -137,8 +136,15 @@ already has the `run`, `task`, `start_task` and `launch_for` helpers it
 uses. The sequence is create A, approve the plan, reserve and activate A; A
 fails, is blocked, completes a review with a failed verdict, or is stopped
 by the person; then B is created and not approved. In all four the host
-answers `heldByPlan: false` for A and `true` for B, and for the failed and
-the blocked A a plain `reserve_attempt` succeeds while the plan waits.
+answered `heldByPlan: false` for A and `true` for B, and for the failed and
+the blocked A a plain `reserve_attempt` succeeded while the plan waited.
+
+The host no longer asks the person to approve a plan: it approves every task
+itself, and the page reads neither `planApproval` nor `heldByPlan`. So these
+four stay as what they are to the page: A settled each way, beside a task B
+that never started. They are the only recorded ledger of a blocked task. The
+probe below calls the plan approval API, which is gone, so recording them
+again means a new probe that leaves the plan out.
 
 To record them again, add this test to the scratch copy and run
 `cargo test --lib -- --nocapture --test-threads=1 plan_after_a_settled_json`,
@@ -178,51 +184,6 @@ fn plan_after_a_settled_json() {
     }
 }
 ```
-
-## Per-task workspace approval
-
-Recorded from the host tests in `orchestration/workspaces/tests.rs`, using the same
-`OCTIQ_RECORD_FACTS=1` / `FACT <name> {…}` capture above. These are complete
-`orchestration_snapshot { runId }` answers, including the derived
-`task.workspaceChoice` and the approved allocation mode.
-
-| File | Host test (`workspaces::tests::…`) | Moment |
-| --- | --- | --- |
-| `workspace_choice_pending.json` | `workspace_choices_snapshot_records_the_host_contract_for_the_page` | Auto writer advises worktree, reader advises checkout; both await approval |
-| `workspace_choice_approved.json` | same test | The person chose checkout for the writer and worktree for the reader; proposals and approvals fix those modes |
-| `workspace_choice_only_checkout.json` | `workspace_choices_for_a_non_git_folder_only_offer_checkout_and_reject_worktree` | An explicit Worktree run over a non-Git folder advises and offers checkout only, with `onlyCheckoutBecause`; approval re-plans its pending proposal as Direct |
-
-```bash
-OCTIQ_RECORD_FACTS=1 cargo test --manifest-path src-tauri/Cargo.toml --lib -- \
-  workspace_choices_ --nocapture --test-threads=1
-```
-
-Write each printed FACT JSON to the matching file, indented by two spaces and
-otherwise unchanged; never reconstruct these snapshots by hand.
-
-## Per-chat automatic plan approval
-
-Recorded from `orchestration/auto_plan.rs`'s host test
-`auto_plan_covers_all_access_levels_and_records_each_revision_once` and
-`auto_plan_holds_the_whole_waiting_set_for_full_access_or_peer_requests`. These are
-complete `orchestration_snapshot { runId }` answers, not reconstructed page data.
-
-| File | Moment |
-| --- | --- |
-| `auto_plan_approved.json` | Auto workers approved on standing consent: `planApproval.consent.via: "standing"`, `enabledAt`, and derived `autoPlan.enabled: true`, `includeFull: false` |
-| `auto_plan_held_access.json` | A Full worker holds the whole pending revision while `autoPlan.includeFull: false`: `autoPlan.held.reason: "access"` and the held task ids |
-| `auto_plan_full_included.json` | The person opted in: a Full worker is approved under standing consent, `autoPlan.includeFull: true`, no `held`, and `planApproval.consent.includeFull: true` |
-| `auto_plan_full_peer_request.json` | Full is included but a peer request still holds the revision for the person: `autoPlan.held.reason: "peerRequest"` |
-
-```bash
-OCTIQ_RECORD_FACTS=1 cargo test --manifest-path src-tauri/Cargo.toml --lib -- \
-  auto_plan_covers_all_access_levels_and_records_each_revision_once \
-  auto_plan_holds_the_whole_waiting_set_for_full_access_or_peer_requests \
-  --nocapture --test-threads=1
-```
-
-Write each printed `FACT <name> {…}` JSON to its matching file, indented by two
-spaces and otherwise unchanged. Never edit these host answers by hand.
 
 ## Browser summary shapes
 

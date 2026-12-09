@@ -189,9 +189,6 @@ fn recompute_run_completed_status_ignores_history_with_an_open_gate() {
                     },
                 )
                 .unwrap();
-            store
-                .approve_plan("chat:master", &run.id, None, None)
-                .unwrap();
             finish_attempt(&store, start_task(&store, &first.id), WorkerOutcome::Failed);
             let replacement = task(&store, &run, vec![]);
             store
@@ -201,9 +198,6 @@ fn recompute_run_completed_status_ignores_history_with_an_open_gate() {
         } else {
             first
         };
-        store
-            .approve_plan("chat:master", &run.id, None, None)
-            .unwrap();
         let attempt = start_task(&store, &current.id);
         let gate = store
             .create_gate("chat:master", run.id.clone(), None, "Decide".into(), vec![])
@@ -427,16 +421,10 @@ fn recompute_run_completion_survives_replaced_failure_withdrawal_and_reload() {
             },
         )
         .unwrap();
-    store
-        .approve_plan("chat:master", &run.id, None, None)
-        .unwrap();
     finish_attempt(&store, start_task(&store, &first.id), WorkerOutcome::Failed);
     let replacement = task(&store, &run, vec![]);
     store
         .supersede("chat:master", &first.id, &replacement.id)
-        .unwrap();
-    store
-        .approve_plan("chat:master", &run.id, None, None)
         .unwrap();
     finish_attempt(
         &store,
@@ -800,15 +788,6 @@ pub(crate) fn launch_for(task_id: &str) -> WorkerLaunch {
     }
 }
 
-/// What the run panel says a person had on screen when they decided.
-fn panel_view_after_two_seconds() -> CardView {
-    CardView {
-        surface: "panel".into(),
-        shown_ms: Some(2_000),
-        updated_ms: None,
-    }
-}
-
 /// [`launch_for`] in a worktree of its own.
 fn launch_in_worktree(task_id: &str) -> WorkerLaunch {
     WorkerLaunch {
@@ -907,50 +886,13 @@ fn a_plan_card_is_one_line_each_bounded_and_set_once() {
     assert_eq!(store.snapshot(Some(&run.id)).unwrap().tasks.len(), 2);
 }
 
+/// Plan approval was removed: every task the lead makes is approved by the
+/// host as it is made, with its destination fixed in the approval, and a
+/// task added while another runs starts without waiting for anyone.
 #[test]
-fn a_pending_plan_holds_every_worker_until_the_person_approves() {
+fn every_new_task_is_approved_by_the_host_with_its_destination() {
     let store = OrchestrationStore::default();
     let run = run(&store);
-    store.require_plan_approval(&run.id).unwrap();
-    // Nothing to approve before the lead has made a plan.
-    assert!(store
-        .approve_plan("chat:master", &run.id, None, None)
-        .is_err());
-    let first = task(&store, &run, Vec::new());
-    assert!(store
-        .reserve_attempt("chat:master", &launch_for(&first.id))
-        .unwrap_err()
-        .contains("not approved"));
-    assert!(store
-        .approve_plan("chat:worker", &run.id, None, None)
-        .is_err());
-    let approved = store
-        .approve_plan("chat:master", &run.id, None, None)
-        .unwrap();
-    assert!(!approved.awaiting_plan_approval());
-    assert_eq!(
-        approved.plan_approval.unwrap().consent.unwrap().via,
-        ConsentVia::Button
-    );
-    assert_eq!(
-        store
-            .approve_plan("chat:master", &run.id, None, None)
-            .unwrap()
-            .plan_approval
-            .unwrap()
-            .status,
-        PlanStatus::Approved
-    );
-    assert!(store
-        .reserve_attempt("chat:master", &launch_for(&first.id))
-        .is_ok());
-}
-
-#[test]
-fn approval_covers_the_plan_seen_and_new_lead_work_needs_it_again() {
-    let store = OrchestrationStore::default();
-    let run = run(&store);
-    store.require_plan_approval(&run.id).unwrap();
     let api = crate::git_ops::workflow::tests::Repo::new();
     let destination = TaskDestination {
         project_id: "shop".into(),
@@ -973,23 +915,20 @@ fn approval_covers_the_plan_seen_and_new_lead_work_needs_it_again() {
             Some(destination.clone()),
         )
         .unwrap();
-    // The destination is part of the persisted task.
+    // The destination is part of the persisted task, and of its approval.
     let stored = store.snapshot(None).unwrap().tasks.remove(0);
     assert_eq!(stored.destination.as_ref(), Some(&destination));
-    assert!(stored.approved_at.is_none());
-    // The person approves exactly what they saw, nothing else.
-    let stale = [first.id.clone(), "task_other".into()];
-    assert!(store
-        .approve_plan("chat:master", &run.id, Some(&stale), None)
-        .unwrap_err()
-        .contains("changed"));
-    store
-        .approve_plan("chat:master", &run.id, Some(&[first.id.clone()]), None)
-        .unwrap();
-    assert!(store.snapshot(None).unwrap().tasks[0].approved_at.is_some());
+    assert!(stored.approved_at.is_some());
+    let approved = stored.approved.as_ref().expect("approved as made");
+    assert_eq!(approved.by, approval::FixedBy::Host);
+    assert_eq!(approved.destination.as_ref(), Some(&destination));
+    assert_eq!(
+        approved.assignee.as_ref().map(|a| a.id.as_str()),
+        Some("agent_ada")
+    );
 
-    // The lead adds a task after approval: it waits for the person, and
-    // the approved destination of the first task is untouched.
+    // The lead adds a task while the first runs: it is approved too and
+    // starts, and the first task's destination is untouched.
     let (_, _, attempt, _) = store
         .reserve_attempt("chat:master", &launch_for(&first.id))
         .unwrap();
@@ -997,65 +936,72 @@ fn approval_covers_the_plan_seen_and_new_lead_work_needs_it_again() {
         .activate_attempt(&attempt.id, "/tmp".into(), "test".into(), true)
         .unwrap();
     let second = assigned(&store, &run, "chat:master", None, Vec::new()).unwrap();
+    assert_eq!(
+        second.approved.as_ref().map(|a| a.by),
+        Some(approval::FixedBy::Host)
+    );
     let snapshot = store.snapshot(None).unwrap();
-    assert!(snapshot.runs[0].awaiting_plan_approval());
     let first_now = snapshot.tasks.iter().find(|t| t.id == first.id).unwrap();
     assert_eq!(first_now.destination.as_ref(), Some(&destination));
-    assert!(store
-        .reserve_attempt("chat:master", &launch_for(&second.id))
-        .unwrap_err()
-        .contains("not approved"));
-    // Only the new task is awaiting approval now.
-    assert!(store
-        .approve_plan(
-            "chat:master",
-            &run.id,
-            Some(&[first.id.clone(), second.id.clone()]),
-            None
-        )
-        .is_err());
     store
-        .approve_plan("chat:master", &run.id, Some(&[second.id.clone()]), None)
+        .reserve_attempt("chat:master", &launch_for(&second.id))
         .unwrap();
 
-    // A manager's own split is not the top plan and needs no approval.
+    // A manager's own split goes by its parent's approval.
     let part = assigned(
         &store,
         &run,
         &attempt.worker_chat_key,
         Some(first.id.clone()),
         Vec::new(),
+    )
+    .unwrap();
+    assert_eq!(
+        part.approved.as_ref().map(|a| a.by),
+        Some(approval::FixedBy::Split)
     );
-    assert!(part.is_ok());
-    assert!(!store.snapshot(None).unwrap().runs[0].awaiting_plan_approval());
 }
 
+/// The host's approval fixes what a task runs as: a task made under the
+/// run's defaults is approved with that worker, starts through the reserve
+/// door as approved, and a start that asks for another access is refused.
+#[test]
+fn a_new_task_is_approved_by_the_host_and_starts_as_approved() {
+    let store = OrchestrationStore::default();
+    let run = run(&store);
+    enable_automatic_dispatch(&store, &run.id);
+    let made = task(&store, &run, Vec::new());
+    let approved = made.approved.as_ref().expect("approved as made");
+    assert_eq!(approved.by, approval::FixedBy::Host);
+    assert!(made.approved_at.is_some());
+    let worker = approved.worker.as_ref().expect("the run's defaults");
+    assert_eq!(worker.agent, ChatAgent::Codex);
+    assert_eq!(worker.model.as_deref(), Some("gpt-5.6-sol"));
+    assert_eq!(worker.access, Access::Auto);
+    let other = WorkerLaunch {
+        access: Access::Full,
+        ..host_launch(&store, &made.id)
+    };
+    let refused = store.reserve_attempt("chat:master", &other).unwrap_err();
+    assert!(refused.contains("access instead of"), "{refused}");
+    let attempt = start_as_planned(&store, &made.id);
+    assert_eq!(attempt.task_id, made.id);
+    assert_eq!(attempt.status, AttemptStatus::Running);
+}
+
+/// A run and one task, approved by the host as it was made.
 pub(super) fn pending_plan(store: &OrchestrationStore) -> (Run, Task) {
     let run = run(store);
-    store.require_plan_approval(&run.id).unwrap();
     let task = task(store, &run, Vec::new());
     (run, task)
 }
 
-pub(super) fn plan_of(store: &OrchestrationStore, run_id: &str) -> PlanApproval {
-    store
-        .snapshot(Some(run_id))
-        .unwrap()
-        .runs
-        .remove(0)
-        .plan_approval
-        .unwrap()
-}
-
-/// A plan the person approved with `count` ready tasks on it, oldest
+/// A run with `count` ready tasks on it, each approved by the host, oldest
 /// first.
 pub(super) fn approved_plan(store: &OrchestrationStore, count: usize) -> (Run, Vec<Task>) {
     let (run, first) = pending_plan(store);
     let mut tasks = vec![first];
     tasks.extend((1..count).map(|_| task(store, &run, Vec::new())));
-    store
-        .approve_plan("chat:master", &run.id, None, None)
-        .unwrap();
     // Created in one millisecond they would sort by their random ids.
     store
         .mutate(|data| {
@@ -1066,17 +1012,6 @@ pub(super) fn approved_plan(store: &OrchestrationStore, count: usize) -> (Run, V
         })
         .unwrap();
     (run, tasks)
-}
-
-pub(super) fn held(store: &OrchestrationStore, run_id: &str) -> BTreeSet<String> {
-    store
-        .snapshot(Some(run_id))
-        .unwrap()
-        .tasks
-        .into_iter()
-        .filter(|task| task.held_by_plan == Some(true))
-        .map(|task| task.id)
-        .collect()
 }
 
 pub(super) fn wave(store: &OrchestrationStore, run_id: &str) -> Vec<String> {
@@ -1091,157 +1026,48 @@ pub(super) fn ids(tasks: &[&Task]) -> BTreeSet<String> {
     tasks.iter().map(|task| task.id.clone()).collect()
 }
 
-/// The person's decision of 2026-10-11: a plan back in front of them
-/// holds only what they have not approved. On the run that prompted it,
-/// three approved tasks sat ready for 25 minutes behind two new ones.
+/// A resize holds nothing back (the host re-approves nothing and withdraws
+/// nothing), and the run's slot limit still counts every running worker.
 #[test]
-fn a_pending_revision_holds_only_what_the_person_has_not_approved() {
+fn a_resize_holds_nothing_and_the_slot_limit_still_counts() {
     let store = OrchestrationStore::default();
-    let (run, approved) = approved_plan(&store, 2);
-    let added = task(&store, &run, Vec::new());
-    let after_added = task(&store, &run, vec![added.id.clone()]);
-    assert!(plan_of(&store, &run.id).status == PlanStatus::Pending);
-
-    // What waits is the new task and what depends on it; the page and
-    // the coordinator read it off each task.
-    assert_eq!(held(&store, &run.id), ids(&[&added, &after_added]));
+    let (run, approved) = approved_plan(&store, 4);
+    assert_eq!(run.max_concurrent, 2);
+    for task in &approved[..2] {
+        store.set_task_size(&task.id, TaskSize::Large).unwrap();
+    }
     let snapshot = store.snapshot(Some(&run.id)).unwrap();
-    for task in &snapshot.tasks {
-        let json = serde_json::to_value(task).unwrap();
+    for task in &approved[..2] {
+        let resized = snapshot.tasks.iter().find(|t| t.id == task.id).unwrap();
         assert_eq!(
-            json.get("heldByPlan").and_then(|held| held.as_bool()),
-            Some(task.id == added.id || task.id == after_added.id),
+            resized.approved, task.approved,
+            "a resize keeps the approval"
         );
     }
-    // The host's wave is the approved ones, in order.
     assert_eq!(
         wave(&store, &run.id),
         [approved[0].id.clone(), approved[1].id.clone()]
     );
-    // And by the door every start goes through.
-    for new in [&added, &after_added] {
-        let refused = store
-            .reserve_attempt("chat:master", &launch_for(&new.id))
-            .unwrap_err();
-        assert!(
-            refused.contains("has not approved this task yet"),
-            "{refused}"
-        );
-    }
-    let started = start_task(&store, &approved[0].id);
-    assert_eq!(started.status, AttemptStatus::Running);
-    assert!(plan_of(&store, &run.id).status == PlanStatus::Pending);
-
-    // Approved, the new task starts and its dependant waits on it only.
-    store
-        .approve_plan("chat:master", &run.id, None, None)
-        .unwrap();
-    assert!(held(&store, &run.id).is_empty());
-    finish_attempt(&store, started, WorkerOutcome::Completed);
-    assert_eq!(
-        wave(&store, &run.id),
-        [approved[1].id.clone(), added.id.clone()]
-    );
-}
-
-/// A held task is left out before the wave is cut to the run's slots,
-/// so it never takes one from a task the person approved.
-#[test]
-fn a_held_task_takes_no_slot_and_the_limit_still_counts() {
-    let store = OrchestrationStore::default();
-    let (run, approved) = approved_plan(&store, 4);
-    assert_eq!(run.max_concurrent, 2);
-    // The two oldest are resized: their approval is withdrawn.
-    for task in &approved[..2] {
-        store.set_task_size(&task.id, TaskSize::Large).unwrap();
-    }
-    assert_eq!(held(&store, &run.id), ids(&[&approved[0], &approved[1]]));
-    assert_eq!(
-        wave(&store, &run.id),
-        [approved[2].id.clone(), approved[3].id.clone()]
-    );
     // maxConcurrent is unchanged: one running leaves one slot, two none.
-    start_task(&store, &approved[2].id);
-    assert_eq!(wave(&store, &run.id), [approved[3].id.clone()]);
-    start_task(&store, &approved[3].id);
-    assert!(wave(&store, &run.id).is_empty());
-    // Approving the resize does not start a third worker either.
-    store
-        .approve_plan("chat:master", &run.id, None, None)
-        .unwrap();
+    start_task(&store, &approved[0].id);
+    assert_eq!(wave(&store, &run.id), [approved[1].id.clone()]);
+    start_task(&store, &approved[1].id);
     assert!(wave(&store, &run.id).is_empty());
     let full = store
-        .reserve_attempt("chat:master", &launch_for(&approved[0].id))
+        .reserve_attempt("chat:master", &launch_for(&approved[2].id))
         .unwrap_err();
     assert!(full.contains("allowed workers active"), "{full}");
 }
 
-/// Whatever depends on an unapproved task waits with it, however far
-/// down, even where the ledger says the dependency has finished.
-#[test]
-fn what_depends_on_an_unapproved_task_waits_with_it() {
-    let store = OrchestrationStore::default();
-    let (run, base) = pending_plan(&store);
-    let next = task(&store, &run, vec![base.id.clone()]);
-    let last = task(&store, &run, vec![next.id.clone()]);
-    let apart = task(&store, &run, Vec::new());
-    store
-        .approve_plan("chat:master", &run.id, None, None)
-        .unwrap();
-    assert!(held(&store, &run.id).is_empty());
-    // The base is resized: only it is on the card, and three tasks wait.
-    store.set_task_size(&base.id, TaskSize::Large).unwrap();
-    let waiting: Vec<String> = {
-        let inner = store.inner.lock().unwrap();
-        awaiting_approval(&inner.data, &run.id)
-            .map(|task| task.id.clone())
-            .collect()
-    };
-    assert_eq!(waiting, [base.id.clone()]);
-    assert_eq!(held(&store, &run.id), ids(&[&base, &next, &last]));
-    // Not for want of a finished dependency alone: with the ledger made
-    // to say the base is done, the plan still holds what follows it.
-    store
-        .mutate(|data| {
-            data.tasks.get_mut(&base.id).unwrap().status = TaskStatus::Completed;
-            data.tasks.get_mut(&next.id).unwrap().status = TaskStatus::Ready;
-            Ok(())
-        })
-        .unwrap();
-    assert_eq!(wave(&store, &run.id), [apart.id.clone()]);
-    for dependant in [&next, &last] {
-        let refused = store
-            .reserve_attempt("chat:master", &launch_for(&dependant.id))
-            .unwrap_err();
-        assert!(
-            refused.contains("depends on \"Implement\", which the person has not approved yet"),
-            "{refused}"
-        );
-    }
-    store
-        .approve_plan("chat:master", &run.id, None, None)
-        .unwrap();
-    assert!(held(&store, &run.id).is_empty());
-    assert_eq!(
-        wave(&store, &run.id).into_iter().collect::<BTreeSet<_>>(),
-        ids(&[&next, &apart])
-    );
-}
-
-/// A manager's subtask is never on the plan card: it goes by the
-/// approval of the task it is part of. Only a split by that task's own
-/// manager is one (`Task::split_by`); the review of 018a40a (H2) made a
-/// "subtask" here as the coordinator, which is new work and is tested
-/// in `approval_tests`.
+/// A manager's subtask goes by the approval of the task it is part of
+/// (`FixedBy::Split`). Only a split by that task's own manager is one
+/// (`Task::split_by`); the review of 018a40a (H2) made a "subtask" here as
+/// the coordinator, which is new work and is tested in `approval_tests`.
 #[test]
 fn a_subtask_goes_by_its_parents_approval() {
     let store = OrchestrationStore::default();
     let run = run(&store);
-    store.require_plan_approval(&run.id).unwrap();
     let managed = assigned(&store, &run, "chat:master", None, Vec::new()).unwrap();
-    store
-        .approve_plan("chat:master", &run.id, None, None)
-        .unwrap();
     let manager = start_task(&store, &managed.id);
     let part = assigned(
         &store,
@@ -1252,17 +1078,13 @@ fn a_subtask_goes_by_its_parents_approval() {
     )
     .unwrap();
     assert_eq!(part.split_by.as_deref(), Some(manager.id.as_str()));
-    assert!(part.approved_at.is_none());
-    assert!(
-        plan_of(&store, &run.id).status == PlanStatus::Approved,
-        "a split does not put the plan back"
-    );
+    let split = part.approved.clone().expect("approved by its split");
+    assert_eq!(split.by, approval::FixedBy::Split);
     task(&store, &run, Vec::new());
-    assert!(plan_of(&store, &run.id).status == PlanStatus::Pending);
-    assert!(!held(&store, &run.id).contains(&part.id));
     assert!(wave(&store, &run.id).contains(&part.id));
-    // Its parent's approval withdrawn (the manager stopped, and the task
-    // changed hands), it waits with it.
+    // The parent changes hands after its manager stopped: the host
+    // approves the parent again for its new owner, and the part keeps the
+    // approval it was split with.
     finish_attempt(&store, manager, WorkerOutcome::Blocked);
     store
         .reassign_task(
@@ -1279,24 +1101,26 @@ fn a_subtask_goes_by_its_parents_approval() {
             "Bo takes it over.".into(),
         )
         .unwrap();
-    assert!(held(&store, &run.id).contains(&part.id));
-    let refused = store
-        .reserve_attempt("chat:master", &launch_for(&part.id))
-        .unwrap_err();
-    assert!(
-        refused.contains("part of \"Part\", which the person has not approved yet"),
-        "{refused}"
+    let snapshot = store.snapshot(Some(&run.id)).unwrap();
+    let parent = snapshot.tasks.iter().find(|t| t.id == managed.id).unwrap();
+    let parent_approval = parent.approved.as_ref().unwrap();
+    assert_eq!(parent_approval.by, approval::FixedBy::Host);
+    assert_eq!(
+        parent_approval.assignee.as_ref().map(|a| a.id.as_str()),
+        Some("agent_bo")
     );
+    let part_now = snapshot.tasks.iter().find(|t| t.id == part.id).unwrap();
+    assert_eq!(part_now.approved.as_ref(), Some(&split));
 }
 
-/// A task changed while it waits is still unapproved: the revision the
-/// person has not seen starts nothing.
+/// A task changed before it starts is approved again by the host, as it
+/// now stands, and starts on that approval.
 #[test]
-fn a_revised_task_waits_until_the_person_approves_its_revision() {
+fn a_revised_task_is_approved_again_by_the_host_and_starts() {
     let store = OrchestrationStore::default();
     let (run, approved) = approved_plan(&store, 1);
     let added = task(&store, &run, Vec::new());
-    let before = plan_of(&store, &run.id).revision;
+    let before = added.approved.clone().unwrap();
     store
         .revise_task(
             "chat:master",
@@ -1307,71 +1131,23 @@ fn a_revised_task_waits_until_the_person_approves_its_revision() {
             },
         )
         .unwrap();
-    assert!(plan_of(&store, &run.id).revision > before);
-    assert_eq!(held(&store, &run.id), ids(&[&added]));
-    assert!(store
-        .reserve_attempt("chat:master", &launch_for(&added.id))
-        .unwrap_err()
-        .contains("has not approved this task yet"));
-    assert_eq!(wave(&store, &run.id), [approved[0].id.clone()]);
-    // An approval of the revision they did not see is refused, and
-    // nothing starts on it.
-    assert!(store
-        .approve_plan("chat:master", &run.id, None, Some(before))
-        .is_err());
-    assert!(store
-        .reserve_attempt("chat:master", &launch_for(&added.id))
-        .is_err());
-    store
-        .approve_plan("chat:master", &run.id, None, None)
-        .unwrap();
+    let snapshot = store.snapshot(Some(&run.id)).unwrap();
+    let revised = snapshot.tasks.iter().find(|t| t.id == added.id).unwrap();
+    assert_eq!(revised.spec, "Do it another way");
+    let again = revised.approved.as_ref().unwrap();
+    assert_eq!(again.by, approval::FixedBy::Host);
+    assert!(again.at >= before.at);
+    assert_eq!(
+        wave(&store, &run.id),
+        [approved[0].id.clone(), added.id.clone()]
+    );
     start_task(&store, &added.id);
 }
 
-/// Rejecting an amendment withdraws the new work and leaves the plan
-/// the person approved before in force, its tasks starting as they did
-/// while the card waited.
-#[test]
-fn a_rejected_amendment_leaves_the_approved_tasks_starting() {
-    let store = OrchestrationStore::default();
-    let (run, approved) = approved_plan(&store, 2);
-    let added = task(&store, &run, Vec::new());
-    let running = start_task(&store, &approved[0].id);
-    store
-        .reject_plan_from_card(
-            "chat:master",
-            &run.id,
-            Some(&[added.id.clone()]),
-            Some(plan_of(&store, &run.id).revision),
-            None,
-            CardView {
-                surface: "chat".into(),
-                shown_ms: Some(5_000),
-                updated_ms: None,
-            },
-        )
-        .unwrap();
-    let snapshot = store.snapshot(Some(&run.id)).unwrap();
-    let by_id = |id: &str| snapshot.tasks.iter().find(|task| task.id == id).unwrap();
-    assert_eq!(by_id(&added.id).status, TaskStatus::Cancelled);
-    assert_eq!(by_id(&running.task_id).status, TaskStatus::Running);
-    assert_ne!(snapshot.runs[0].status, RunStatus::Stopped);
-    assert!(snapshot
-        .tasks
-        .iter()
-        .all(|task| task.held_by_plan == Some(false)));
-    assert_eq!(wave(&store, &run.id), [approved[1].id.clone()]);
-    start_task(&store, &approved[1].id);
-    assert!(store
-        .reserve_attempt("chat:master", &launch_for(&added.id))
-        .unwrap_err()
-        .contains("no longer accepts workers"));
-}
-
 /// A coordinator's retry is one of the ways an approved task comes to
-/// run again, and a card waiting for other work does not hold it.
+/// run again, and new work added meanwhile does not hold it.
 #[test]
-fn a_retry_of_an_approved_task_starts_while_a_revision_waits() {
+fn a_retry_of_an_approved_task_starts_while_new_work_is_added() {
     let store = OrchestrationStore::default();
     let (run, approved) = approved_plan(&store, 1);
     finish_attempt(
@@ -1379,16 +1155,14 @@ fn a_retry_of_an_approved_task_starts_while_a_revision_waits() {
         start_task(&store, &approved[0].id),
         WorkerOutcome::Failed,
     );
-    let added = task(&store, &run, Vec::new());
-    assert_eq!(held(&store, &run.id), ids(&[&added]));
+    task(&store, &run, Vec::new());
     let retry = start_task(&store, &approved[0].id);
     assert_eq!(retry.number, 2);
     finish_attempt(&store, retry, WorkerOutcome::Blocked);
     assert_eq!(start_task(&store, &approved[0].id).number, 3);
-    assert!(plan_of(&store, &run.id).status == PlanStatus::Pending);
 }
 
-/// Stopping a run stops its approved tasks too, a pending card or not.
+/// Stopping a run stops its approved tasks too.
 #[test]
 fn a_stopped_run_starts_nothing_however_approved() {
     let store = OrchestrationStore::default();
@@ -1405,18 +1179,17 @@ fn a_stopped_run_starts_nothing_however_approved() {
     assert!(refused.contains("no longer accepts workers"), "{refused}");
 }
 
-/// `orchestration_dispatch_ready` and the scheduler start the approved
-/// tasks of a plan that is back with the person, and only those.
+/// `orchestration_dispatch_ready` and the scheduler start the ready
+/// tasks of a run, up to its slots.
 #[test]
-fn dispatch_ready_starts_the_approved_tasks_of_a_pending_plan() {
+fn dispatch_ready_starts_the_ready_tasks_of_a_run() {
     let store = OrchestrationStore::default();
     let (run, approved) = approved_plan(&store, 2);
-    let added = task(&store, &run, Vec::new());
     enable_automatic_dispatch(&store, &run.id);
     // Where each would run is gone, so a start reserves an attempt and
     // launches no process: the test's stand-in for a launch. Written as
     // what was approved too, or the start would be refused for asking
-    // for a destination the person never saw.
+    // for a destination the host never approved.
     store
         .mutate(|data| {
             for task in data.tasks.values_mut() {
@@ -1432,7 +1205,6 @@ fn dispatch_ready_starts_the_approved_tasks_of_a_pending_plan() {
             Ok(())
         })
         .unwrap();
-    assert_eq!(held(&store, &run.id), ids(&[&added]));
     let workspaces =
         crate::workspaces::WorkspaceState::with_projects(vec![serde_json::from_value(json!({
             "id": "workspace", "name": "Project", "primary_path": "/tmp", "paths": [],
@@ -1465,30 +1237,6 @@ fn dispatch_ready_starts_the_approved_tasks_of_a_pending_plan() {
         )
         .unwrap();
     assert_eq!(asked(), before);
-}
-
-/// A one-part message and what was on screen when it was sent.
-fn said(turn: &str, text: &str, seen: &[(&str, u32)]) -> PersonTurn {
-    said_in_parts(turn, text, &[seen])
-}
-
-/// Coalesced follow-ups: what each part saw, part by part.
-fn said_in_parts(turn: &str, text: &str, parts: &[&[(&str, u32)]]) -> PersonTurn {
-    PersonTurn {
-        turn_id: turn.into(),
-        text: text.into(),
-        parts_seen: parts
-            .iter()
-            .map(|seen| {
-                seen.iter()
-                    .map(|(run_id, revision)| SeenPlan {
-                        run_id: (*run_id).into(),
-                        revision: *revision,
-                    })
-                    .collect()
-            })
-            .collect(),
-    }
 }
 
 fn kinded_task(
@@ -1618,10 +1366,9 @@ fn a_completed_check_task_without_a_verdict_never_releases_even_from_a_stored_re
 }
 
 #[test]
-fn a_task_kind_is_part_of_the_plan_the_person_approves_and_legacy_tasks_stay_work() {
+fn a_task_kind_can_be_revised_and_legacy_tasks_stay_work() {
     let store = OrchestrationStore::default();
-    let (run, first) = pending_plan(&store);
-    let before = plan_of(&store, &run.id).revision;
+    let (_, first) = pending_plan(&store);
     // Serialised without a kind, exactly as before kinds existed.
     let json = serde_json::to_value(&first).unwrap();
     assert!(json.get("kind").is_none());
@@ -1636,7 +1383,6 @@ fn a_task_kind_is_part_of_the_plan_the_person_approves_and_legacy_tasks_stay_wor
         )
         .unwrap();
     assert_eq!(revised.kind, TaskKind::Review);
-    assert_eq!(plan_of(&store, &run.id).revision, before + 1);
     let legacy: Task = serde_json::from_value(json).unwrap();
     assert_eq!(legacy.kind, TaskKind::Work);
     assert_eq!(legacy.verdict, None);
@@ -1719,7 +1465,7 @@ fn a_backup_takes_over_a_task_only_through_the_person_and_never_beside_a_live_wo
     // Feedback c890a843: the person asked Noah, Maya's designated
     // backup, to take over a ready task, and nothing could hand it over.
     let store = OrchestrationStore::default();
-    let (run, first) = pending_plan(&store);
+    let (_, first) = pending_plan(&store);
     let who = |id: &str, name: &str| TaskAssignee {
         id: id.into(),
         name: name.into(),
@@ -1739,12 +1485,10 @@ fn a_backup_takes_over_a_task_only_through_the_person_and_never_beside_a_live_wo
             "Start with Maya".into(),
         )
         .unwrap();
-    store
-        .approve_plan("chat:master", &run.id, None, None)
-        .unwrap();
 
-    // Maya's attempt is live: no second writer. It starts as approved
-    // for her; the handoff binds its first start to those settings.
+    // Maya's attempt is live: no second writer. It starts as the host
+    // approved it for her; the handoff binds its first start to those
+    // settings.
     let maya = WorkerLaunch {
         agent: ChatAgent::Claude,
         model: Some("opus".into()),
@@ -1797,13 +1541,22 @@ fn a_backup_takes_over_a_task_only_through_the_person_and_never_beside_a_live_wo
     assert_eq!(last.from.as_ref().map(|a| a.id.as_str()), Some("maya"));
     assert_eq!(last.to.id, "noah");
     assert!(last.reason.contains("take over"));
-    // The new owner is the person's to approve; nobody starts meanwhile.
-    assert_eq!(plan_of(&store, &run.id).status, PlanStatus::Pending);
-    assert!(store
+    // The host approves the task again for its new owner: a start as
+    // anything else is refused, and the start it approved goes through.
+    let again = task.approved.as_ref().expect("re-approved by the host");
+    assert_eq!(again.by, approval::FixedBy::Host);
+    assert_eq!(again.assignee.as_ref().map(|a| a.id.as_str()), Some("noah"));
+    let refused = store
         .reserve_attempt("chat:master", &launch_for(&first.id))
-        .unwrap_err()
-        .contains("not approved"));
+        .unwrap_err();
+    assert!(refused.contains("handed to Noah"), "{refused}");
     assert!(handoff().unwrap_err().contains("already has this task"));
+    let noah = WorkerLaunch {
+        agent: ChatAgent::Claude,
+        model: Some("sonnet".into()),
+        ..launch_for(&first.id)
+    };
+    store.reserve_attempt("chat:master", &noah).unwrap();
 }
 
 /// The coordinator hands `task_id` to Noah.
@@ -1840,15 +1593,14 @@ fn task_now(store: &OrchestrationStore, task_id: &str) -> Task {
         .unwrap()
 }
 
-/// A task the person stopped is theirs to start again. A new owner would put
-/// it back on the plan card, where an approval (a standing one too) clears
-/// the stop and the coordinator's own start goes through: the work restarted
-/// with nobody asked. So the coordinator's reassignment is refused, and
-/// nothing changes.
+/// A task the person stopped is theirs to start again. A new owner, and the
+/// host's approval that comes with it, is not the coordinator's way to
+/// restart work nobody asked for. So the coordinator's reassignment is
+/// refused, and nothing changes.
 #[test]
 fn a_task_the_person_stopped_does_not_change_hands_through_its_coordinator() {
     let store = OrchestrationStore::default();
-    let (run, task) = one_of_two_approved(&store);
+    let (_, task) = one_of_two_approved(&store);
     start_as_planned(&store, &task.id);
     store.stop_task(&task.id, None).unwrap();
     let before = task_now(&store, &task.id);
@@ -1862,16 +1614,16 @@ fn a_task_the_person_stopped_does_not_change_hands_through_its_coordinator() {
     assert!(kept.handoffs.is_empty());
     assert!(kept.approved.is_some());
     assert_eq!(kept.approved, before.approved);
-    assert_eq!(plan_of(&store, &run.id).status, PlanStatus::Approved);
+    assert_eq!(kept.retries_used, before.retries_used);
 }
 
 /// A failed task that used its automatic retries is the person's to decide:
-/// a new owner, and the approval that gives the retries back, is not the
+/// a new owner, and the host's approval that comes with it, is not the
 /// coordinator's way round the budget.
 #[test]
 fn a_failed_task_past_its_retries_does_not_change_hands_through_its_coordinator() {
     let store = OrchestrationStore::default();
-    let (run, task) = one_of_two_approved(&store);
+    let (_, task) = one_of_two_approved(&store);
     let attempt = start_as_planned(&store, &task.id);
     finish_attempt(&store, attempt, WorkerOutcome::Failed);
     store
@@ -1890,34 +1642,39 @@ fn a_failed_task_past_its_retries_does_not_change_hands_through_its_coordinator(
     assert_eq!(kept.assignee, before.assignee);
     assert!(kept.handoffs.is_empty());
     assert_eq!(kept.approved, before.approved);
-    assert_eq!(plan_of(&store, &run.id).status, PlanStatus::Approved);
+    assert_eq!(kept.retries_used, retry::RETRY_LIMIT);
 }
 
 /// The control: an approved task that failed with its retries left still
-/// changes hands at the coordinator's word, and goes to the person.
+/// changes hands at the coordinator's word, is re-approved by the host for
+/// its new owner, and keeps the retries it has spent.
 #[test]
 fn a_failed_task_with_retries_left_changes_hands_through_its_coordinator() {
     let store = OrchestrationStore::default();
-    let (run, task) = one_of_two_approved(&store);
+    let (_, task) = one_of_two_approved(&store);
     let attempt = start_as_planned(&store, &task.id);
     finish_attempt(&store, attempt, WorkerOutcome::Failed);
+    let before = task_now(&store, &task.id);
     let moved = coordinator_hands_to_noah(&store, &task.id).unwrap();
     assert_eq!(moved.assignee.as_ref().unwrap().id, "noah");
-    assert!(moved.approved.is_none());
-    assert_eq!(plan_of(&store, &run.id).status, PlanStatus::Pending);
+    let approved = moved.approved.as_ref().expect("re-approved by the host");
+    assert_eq!(approved.by, approval::FixedBy::Host);
+    assert_eq!(
+        approved.assignee.as_ref().map(|a| a.id.as_str()),
+        Some("noah")
+    );
+    assert_eq!(moved.retries_used, before.retries_used);
+    assert!(moved.stopped.is_none());
 }
 
 #[test]
 fn a_start_from_before_a_handoff_cannot_run_or_record_the_replaced_settings() {
     // Review of the mission page: a page holding the old snapshot of a
     // blocked task pressed Start retry after another page had handed the
-    // task to Codex at read access and the person approved it. Its request
-    // still named the old Claude attempt's settings, at full access.
+    // task to Codex at read access (approved by the host as handed). Its
+    // request still named the old Claude attempt's settings, at full access.
     let store = OrchestrationStore::default();
     let (run, first) = pending_plan(&store);
-    store
-        .approve_plan("chat:master", &run.id, None, None)
-        .unwrap();
     let old = WorkerLaunch {
         agent: ChatAgent::Claude,
         model: Some("opus".into()),
@@ -1951,9 +1708,6 @@ fn a_start_from_before_a_handoff_cannot_run_or_record_the_replaced_settings() {
             ),
             "Noah reviews it read-only instead.".into(),
         )
-        .unwrap();
-    store
-        .approve_plan("chat:master", &run.id, None, None)
         .unwrap();
 
     let current = |store: &OrchestrationStore| {
@@ -2026,7 +1780,7 @@ fn a_start_from_before_a_handoff_cannot_run_or_record_the_replaced_settings() {
 fn a_stale_page_retry_is_refused_however_the_new_owners_attempt_ended() {
     // Re-review of b0b47b3: page A still shows Maya's failed Claude/opus
     // attempt at full access. Page B hands the task to Noah on Codex/terra
-    // at read access and it is approved; Noah's attempt then fails, is
+    // at read access and the host approves it; Noah's attempt then fails, is
     // blocked, or fails before it has a workspace. A, never refreshed,
     // presses Start retry. The guard must not lapse once Noah has started.
     enum Ended {
@@ -2039,9 +1793,6 @@ fn a_stale_page_retry_is_refused_however_the_new_owners_attempt_ended() {
         let (run, first) = pending_plan(&store);
         // A second task keeps the run open when the first one fails.
         task(&store, &run, Vec::new());
-        store
-            .approve_plan("chat:master", &run.id, None, None)
-            .unwrap();
         let page = |store: &OrchestrationStore, launch: &WorkerLaunch, retry_of: Option<&str>| {
             store.reserve_attempt_for("chat:master", launch, StartedBy::Page { retry_of })
         };
@@ -2078,9 +1829,6 @@ fn a_stale_page_retry_is_refused_however_the_new_owners_attempt_ended() {
                 ),
                 "Noah reviews it read-only instead.".into(),
             )
-            .unwrap();
-        store
-            .approve_plan("chat:master", &run.id, None, None)
             .unwrap();
 
         // Before Noah starts, a page naming none is refused, and one naming
@@ -2185,6 +1933,10 @@ fn a_page_retry_on_a_task_never_handed_on_is_as_before() {
         .activate_attempt(&one.id, "/tmp".into(), "one".into(), true)
         .unwrap();
     finish_attempt(&store, one.clone(), WorkerOutcome::Blocked);
+    // The host approved the task as made, with no worker chosen: the first
+    // start chose one. The person's own retry may run it as something else:
+    // the host approves that in the same write (the review of e671818a,
+    // M1), and the next retry keeps to it.
     let (_, _, two, _) = page(
         &WorkerLaunch {
             agent: ChatAgent::Claude,
@@ -2195,349 +1947,21 @@ fn a_page_retry_on_a_task_never_handed_on_is_as_before() {
         Some(&one.id),
     )
     .unwrap();
+    let approved = task_now(&store, &first.id)
+        .approved
+        .unwrap()
+        .worker
+        .unwrap();
+    assert_eq!(
+        (approved.agent, approved.access),
+        (ChatAgent::Claude, Access::Full)
+    );
     let two = store
         .activate_attempt(&two.id, "/tmp".into(), "two".into(), true)
         .unwrap();
     finish_attempt(&store, two, WorkerOutcome::Failed);
     // An older attempt than the latest is still this owner's to retry.
     assert!(page(&launch_for(&first.id), Some(&one.id)).is_ok());
-}
-
-#[test]
-fn a_card_click_must_say_what_it_showed_and_for_how_long() {
-    // Feedback 713786e9: revision 6 was recorded as button-approved two
-    // seconds after the lead changed the plan, and the person never saw
-    // it. A click names its card and how long the revision had been on
-    // it; one that cannot say what it saw approves nothing.
-    let store = OrchestrationStore::default();
-    let (run, first) = pending_plan(&store);
-    let revision = plan_of(&store, &run.id).revision;
-    let seen = [first.id.clone()];
-    let view = |shown_ms: Option<u64>| CardView {
-        surface: "chat".into(),
-        shown_ms,
-        updated_ms: shown_ms,
-    };
-    assert!(store
-        .approve_plan_from_card(
-            "chat:master",
-            &run.id,
-            None,
-            Some(revision),
-            view(Some(9_000))
-        )
-        .unwrap_err()
-        .contains("Reload"));
-    assert!(store
-        .approve_plan_from_card("chat:master", &run.id, Some(&seen), None, view(Some(9_000)))
-        .unwrap_err()
-        .contains("Reload"));
-    assert!(store
-        .approve_plan_from_card(
-            "chat:master",
-            &run.id,
-            Some(&seen),
-            Some(revision),
-            view(Some(400))
-        )
-        .unwrap_err()
-        .contains("a moment before your click"));
-    assert!(plan_of(&store, &run.id).status == PlanStatus::Pending);
-    // Opened on this revision a moment ago is not a change under the
-    // reader; nothing is held for it.
-    let opened = CardView {
-        surface: "panel".into(),
-        shown_ms: Some(300),
-        updated_ms: None,
-    };
-    assert!(store
-        .approve_plan_from_card("chat:worker", &run.id, Some(&seen), Some(revision), opened)
-        .unwrap_err()
-        .contains("coordinator"));
-    let approved = store
-        .approve_plan_from_card(
-            "chat:master",
-            &run.id,
-            Some(&seen),
-            Some(revision),
-            view(Some(4_200)),
-        )
-        .unwrap();
-    let consent = approved.plan_approval.unwrap().consent.unwrap();
-    assert_eq!(consent.via, ConsentVia::Button);
-    assert_eq!(consent.revision, revision);
-    assert_eq!(consent.surface.as_deref(), Some("chat"));
-    assert_eq!(consent.shown_ms, Some(4_200));
-}
-
-#[test]
-fn rejecting_the_current_first_plan_stops_it_and_delivers_one_durable_record() {
-    let root = crate::test_dir::TestDir::new("plan-reject");
-    let path = root.join("orchestrations.json");
-    let store = OrchestrationStore::load(path.clone());
-    let (run, task) = pending_plan(&store);
-    let revision = plan_of(&store, &run.id).revision;
-    let seen = [task.id.clone()];
-    let gate = store
-        .create_gate(
-            "chat:master",
-            run.id.clone(),
-            None,
-            "Should this plan proceed?".into(),
-            vec!["Yes".into(), "No".into()],
-        )
-        .unwrap();
-    let view = || CardView {
-        surface: "chat".into(),
-        shown_ms: Some(4_000),
-        updated_ms: None,
-    };
-
-    let stale = revision.saturating_sub(1);
-    assert!(store
-        .reject_plan_from_card(
-            "chat:master",
-            &run.id,
-            Some(&seen),
-            Some(stale),
-            None,
-            view(),
-        )
-        .unwrap_err()
-        .contains("changed"));
-    assert!(store
-        .reject_plan_from_card(
-            "chat:master",
-            &run.id,
-            Some(&seen),
-            Some(revision),
-            Some("x".repeat(501)),
-            view(),
-        )
-        .unwrap_err()
-        .contains("too long"));
-    assert!(store
-        .reject_plan_from_card(
-            "chat:master",
-            &run.id,
-            Some(&seen),
-            Some(revision),
-            None,
-            CardView {
-                surface: "chat".into(),
-                shown_ms: Some(100),
-                updated_ms: Some(100),
-            },
-        )
-        .unwrap_err()
-        .contains("moment before"));
-    let rejected = store
-        .reject_plan_from_card(
-            "chat:master",
-            &run.id,
-            Some(&seen),
-            Some(revision),
-            Some("Do not spend time on this direction.".into()),
-            view(),
-        )
-        .unwrap();
-    assert_eq!(rejected.status, RunStatus::Stopped);
-    assert!(rejected
-        .stopped_reason
-        .as_deref()
-        .unwrap()
-        .contains("rejected by the person"));
-    let plan = rejected.plan_approval.unwrap();
-    assert_eq!(plan.status, PlanStatus::Rejected);
-    let rejection = plan.rejection.unwrap();
-    assert_eq!(rejection.by, "person");
-    assert_eq!(rejection.revision, revision);
-    assert_eq!(rejection.task_ids, seen);
-    assert_eq!(rejection.surface, "chat");
-    assert_eq!(
-        rejection.reason.as_deref(),
-        Some("Do not spend time on this direction.")
-    );
-    let snapshot = store.snapshot(Some(&run.id)).unwrap();
-    assert_eq!(snapshot.tasks[0].status, TaskStatus::Cancelled);
-    assert_eq!(
-        snapshot
-            .gates
-            .iter()
-            .find(|candidate| candidate.id == gate.id)
-            .unwrap()
-            .status,
-        GateStatus::Cancelled
-    );
-    assert!(snapshot.attempts.iter().all(|attempt| !matches!(
-        attempt.status,
-        AttemptStatus::Preparing | AttemptStatus::Running | AttemptStatus::Blocked
-    )));
-    assert!(store
-        .reserve_attempt("chat:master", &launch_for(&task.id))
-        .is_err());
-    let notices: Vec<_> = snapshot
-        .notifications
-        .iter()
-        .filter(|notice| notice.kind == "plan_rejected")
-        .collect();
-    assert_eq!(notices.len(), 1);
-    assert!(notices[0].body.contains("Do not spend time"));
-    assert!(notices[0].body.contains("not an instruction"));
-    let due = store.due_notifications(now_ms() + 1).unwrap();
-    assert_eq!(due.len(), 1, "the stopped run still delivers its rejection");
-    let delivered = store
-        .claim_notification(&due[0].id, now_ms() + 1)
-        .unwrap()
-        .unwrap();
-    store
-        .acknowledge_notification("chat:master", &delivered.id)
-        .unwrap();
-    assert!(store
-        .due_notifications(now_ms() + 120_000)
-        .unwrap()
-        .is_empty());
-
-    // A retry returns the recorded decision and cannot enqueue it twice.
-    let again = store
-        .reject_plan_from_card(
-            "chat:master",
-            &run.id,
-            Some(&seen),
-            Some(revision),
-            Some("different words".into()),
-            view(),
-        )
-        .unwrap();
-    assert_eq!(again.plan_approval.unwrap().rejection.unwrap(), rejection);
-    assert_eq!(
-        store
-            .snapshot(Some(&run.id))
-            .unwrap()
-            .notifications
-            .iter()
-            .filter(|notice| notice.kind == "plan_rejected")
-            .count(),
-        1
-    );
-
-    drop(store);
-    let saved = OrchestrationStore::load(path)
-        .snapshot(Some(&run.id))
-        .unwrap();
-    assert_eq!(saved.runs[0].status, RunStatus::Stopped);
-    assert_eq!(
-        saved.runs[0]
-            .plan_approval
-            .as_ref()
-            .unwrap()
-            .rejection
-            .as_ref(),
-        Some(&rejection)
-    );
-    assert!(saved.notifications.is_empty());
-}
-
-#[test]
-fn rejecting_an_amendment_withdraws_only_new_tasks_and_keeps_the_run_alive() {
-    let store = OrchestrationStore::default();
-    let (run, first) = pending_plan(&store);
-    let first_revision = plan_of(&store, &run.id).revision;
-    store
-        .approve_plan(
-            "chat:master",
-            &run.id,
-            Some(&[first.id.clone()]),
-            Some(first_revision),
-        )
-        .unwrap();
-    let second = task(&store, &run, Vec::new());
-    let revision = plan_of(&store, &run.id).revision;
-    let rejected = store
-        .reject_plan_from_card(
-            "chat:master",
-            &run.id,
-            Some(&[second.id.clone()]),
-            Some(revision),
-            None,
-            panel_view_after_two_seconds(),
-        )
-        .unwrap();
-    assert_eq!(rejected.status, RunStatus::Running);
-    assert_eq!(rejected.plan_approval.unwrap().status, PlanStatus::Rejected);
-    let snapshot = store.snapshot(Some(&run.id)).unwrap();
-    let by_id = |id: &str| snapshot.tasks.iter().find(|task| task.id == id).unwrap();
-    assert_eq!(by_id(&first.id).status, TaskStatus::Ready);
-    assert!(by_id(&first.id).approved_at.is_some());
-    assert_eq!(by_id(&second.id).status, TaskStatus::Cancelled);
-    assert!(store
-        .reserve_attempt("chat:master", &launch_for(&first.id))
-        .is_ok());
-    assert!(store
-        .reserve_attempt("chat:master", &launch_for(&second.id))
-        .is_err());
-}
-
-#[test]
-fn rejecting_new_work_on_a_legacy_approved_run_never_stops_its_worker() {
-    // Runs approved before consent evidence was introduced have approved
-    // tasks and attempts but no PlanConsent. That missing evidence must
-    // not turn a later amendment rejection into a whole-plan stop.
-    let store = OrchestrationStore::default();
-    let (run, approved_task) = pending_plan(&store);
-    let first_revision = plan_of(&store, &run.id).revision;
-    store
-        .approve_plan(
-            "chat:master",
-            &run.id,
-            Some(&[approved_task.id.clone()]),
-            Some(first_revision),
-        )
-        .unwrap();
-    store
-        .mutate(|data| {
-            data.runs
-                .get_mut(&run.id)
-                .unwrap()
-                .plan_approval
-                .as_mut()
-                .unwrap()
-                .consent = None;
-            Ok(())
-        })
-        .unwrap();
-    let (_, _, attempt, _) = store
-        .reserve_attempt("chat:master", &launch_for(&approved_task.id))
-        .unwrap();
-    let new_task = task(&store, &run, Vec::new());
-    let revision = plan_of(&store, &run.id).revision;
-
-    let rejected = store
-        .reject_plan_from_card(
-            "chat:master",
-            &run.id,
-            Some(&[new_task.id.clone()]),
-            Some(revision),
-            None,
-            panel_view_after_two_seconds(),
-        )
-        .unwrap();
-
-    assert_eq!(rejected.status, RunStatus::Running);
-    let snapshot = store.snapshot(Some(&run.id)).unwrap();
-    let by_id = |id: &str| snapshot.tasks.iter().find(|task| task.id == id).unwrap();
-    assert_eq!(by_id(&approved_task.id).status, TaskStatus::Running);
-    assert!(by_id(&approved_task.id).approved_at.is_some());
-    assert_eq!(by_id(&new_task.id).status, TaskStatus::Cancelled);
-    assert_eq!(
-        snapshot
-            .attempts
-            .iter()
-            .find(|candidate| candidate.id == attempt.id)
-            .unwrap()
-            .status,
-        AttemptStatus::Preparing
-    );
 }
 
 pub(super) fn start_task(store: &OrchestrationStore, task_id: &str) -> Attempt {
@@ -2609,695 +2033,8 @@ pub(super) fn enable_automatic_dispatch(store: &OrchestrationStore, run_id: &str
         .unwrap();
 }
 
-fn three_attempts_then_complete(store: &OrchestrationStore, task_id: &str) {
-    for outcome in [
-        WorkerOutcome::Failed,
-        WorkerOutcome::Failed,
-        WorkerOutcome::Completed,
-    ] {
-        let attempt = start_task(store, task_id);
-        finish_attempt(store, attempt, outcome);
-    }
-}
-
 #[test]
-fn rejecting_a_legacy_approved_plan_with_missing_markers_withdraws_only_new_work() {
-    let store = OrchestrationStore::default();
-    let (run, ready) = pending_plan(&store);
-    let completed = task(&store, &run, Vec::new());
-    let first_plan = plan_of(&store, &run.id);
-    store
-        .approve_plan(
-            "chat:master",
-            &run.id,
-            Some(&[ready.id.clone(), completed.id.clone()]),
-            Some(first_plan.revision),
-        )
-        .unwrap();
-    store
-        .mutate(|data| {
-            let plan = data
-                .runs
-                .get_mut(&run.id)
-                .unwrap()
-                .plan_approval
-                .as_mut()
-                .unwrap();
-            plan.consent = None;
-            data.tasks.get_mut(&ready.id).unwrap().approved_at = None;
-            data.tasks.get_mut(&completed.id).unwrap().approved_at = None;
-            Ok(())
-        })
-        .unwrap();
-    three_attempts_then_complete(&store, &completed.id);
-
-    let new_task = task(&store, &run, Vec::new());
-    let revision = plan_of(&store, &run.id).revision;
-    let rejected = store
-        .reject_plan_from_card(
-            "chat:master",
-            &run.id,
-            Some(&[new_task.id.clone()]),
-            Some(revision),
-            None,
-            panel_view_after_two_seconds(),
-        )
-        .unwrap();
-
-    assert_eq!(rejected.status, RunStatus::Running);
-    let snapshot = store.snapshot(Some(&run.id)).unwrap();
-    let by_id = |id: &str| snapshot.tasks.iter().find(|task| task.id == id).unwrap();
-    assert_eq!(by_id(&ready.id).status, TaskStatus::Ready);
-    assert_eq!(by_id(&completed.id).status, TaskStatus::Completed);
-    assert_eq!(by_id(&new_task.id).status, TaskStatus::Cancelled);
-    assert_eq!(snapshot.attempts.len(), 3);
-    assert!(by_id(&ready.id).approved_at.is_some());
-    assert!(by_id(&completed.id).approved_at.is_some());
-}
-
-#[test]
-fn loading_a_legacy_decided_plan_persists_approval_markers_and_approves_only_new_work() {
-    let root = crate::test_dir::TestDir::new("legacy-plan");
-    let path = root.join("orchestrations.json");
-    let store = OrchestrationStore::load(path.clone());
-    let (run, ready) = pending_plan(&store);
-    let completed = task(&store, &run, Vec::new());
-    let first_plan = plan_of(&store, &run.id);
-    let decided_at = store
-        .approve_plan(
-            "chat:master",
-            &run.id,
-            Some(&[ready.id.clone(), completed.id.clone()]),
-            Some(first_plan.revision),
-        )
-        .unwrap()
-        .plan_approval
-        .unwrap()
-        .decided_at
-        .unwrap();
-    three_attempts_then_complete(&store, &completed.id);
-    store
-        .mutate(|data| {
-            data.runs
-                .get_mut(&run.id)
-                .unwrap()
-                .plan_approval
-                .as_mut()
-                .unwrap()
-                .consent = None;
-            data.tasks.get_mut(&ready.id).unwrap().approved_at = None;
-            data.tasks.get_mut(&completed.id).unwrap().approved_at = None;
-            Ok(())
-        })
-        .unwrap();
-    drop(store);
-
-    let raw: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-    assert!(raw["tasks"][&ready.id].get("approvedAt").is_none());
-    assert!(raw["tasks"][&completed.id].get("approvedAt").is_none());
-
-    let store = OrchestrationStore::load(path.clone());
-    let migrated = store.snapshot(Some(&run.id)).unwrap();
-    let by_id = |id: &str| migrated.tasks.iter().find(|task| task.id == id).unwrap();
-    assert_eq!(by_id(&ready.id).approved_at, Some(decided_at));
-    assert_eq!(by_id(&completed.id).approved_at, Some(decided_at));
-    assert_eq!(by_id(&ready.id).status, TaskStatus::Ready);
-    assert_eq!(by_id(&completed.id).status, TaskStatus::Completed);
-    assert_eq!(migrated.attempts.len(), 3);
-    let persisted: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-    assert_eq!(persisted["tasks"][&ready.id]["approvedAt"], decided_at);
-    assert_eq!(persisted["tasks"][&completed.id]["approvedAt"], decided_at);
-
-    let new_task = task(&store, &run, Vec::new());
-    let before_approval = store.snapshot(Some(&run.id)).unwrap();
-    assert!(before_approval
-        .tasks
-        .iter()
-        .find(|task| task.id == new_task.id)
-        .unwrap()
-        .approved_at
-        .is_none());
-    let revision = plan_of(&store, &run.id).revision;
-    store
-        .approve_plan(
-            "chat:master",
-            &run.id,
-            Some(&[new_task.id.clone()]),
-            Some(revision),
-        )
-        .unwrap();
-    let approved = store.snapshot(Some(&run.id)).unwrap();
-    let by_id = |id: &str| approved.tasks.iter().find(|task| task.id == id).unwrap();
-    assert_eq!(by_id(&ready.id).approved_at, Some(decided_at));
-    assert_eq!(by_id(&completed.id).approved_at, Some(decided_at));
-    assert!(by_id(&new_task.id).approved_at.is_some());
-    assert_eq!(by_id(&completed.id).status, TaskStatus::Completed);
-}
-
-#[test]
-fn rejection_never_withdraws_terminal_active_or_history_bearing_tasks() {
-    // Snapshot failure routing reads the chat index. Keep another test's
-    // coordinator changes from changing that derived view mid-comparison.
-    let home = crate::test_dir::TestDir::new("rejection-keeps-tasks");
-    let _profile = crate::profile::started_in(&home);
-    let store = OrchestrationStore::default();
-    let (run, completed) = pending_plan(&store);
-    let failed = task(&store, &run, Vec::new());
-    let running = task(&store, &run, Vec::new());
-    let history_bearing = task(&store, &run, Vec::new());
-    let plan = plan_of(&store, &run.id);
-    let approved_ids = [
-        completed.id.clone(),
-        failed.id.clone(),
-        running.id.clone(),
-        history_bearing.id.clone(),
-    ];
-    store
-        .approve_plan(
-            "chat:master",
-            &run.id,
-            Some(&approved_ids),
-            Some(plan.revision),
-        )
-        .unwrap();
-    finish_attempt(
-        &store,
-        start_task(&store, &completed.id),
-        WorkerOutcome::Completed,
-    );
-    finish_attempt(
-        &store,
-        start_task(&store, &failed.id),
-        WorkerOutcome::Failed,
-    );
-    finish_attempt(
-        &store,
-        start_task(&store, &history_bearing.id),
-        WorkerOutcome::Failed,
-    );
-    store
-        .mutate(|data| {
-            data.tasks.get_mut(&history_bearing.id).unwrap().status = TaskStatus::Ready;
-            Ok(())
-        })
-        .unwrap();
-    let _running_attempt = start_task(&store, &running.id);
-    let new_task = task(&store, &run, Vec::new());
-    store
-        .mutate(|data| {
-            data.runs
-                .get_mut(&run.id)
-                .unwrap()
-                .plan_approval
-                .as_mut()
-                .unwrap()
-                .consent = None;
-            for id in &approved_ids {
-                data.tasks.get_mut(id).unwrap().approved_at = None;
-            }
-            Ok(())
-        })
-        .unwrap();
-    let before = store.snapshot(Some(&run.id)).unwrap();
-    let protected: BTreeMap<_, _> = approved_ids
-        .iter()
-        .map(|id| {
-            // What is stored, not `held_by_plan`: that is derived from
-            // the pending plan, which the rejection ends.
-            let task = Task {
-                held_by_plan: None,
-                ..before
-                    .tasks
-                    .iter()
-                    .find(|task| task.id == *id)
-                    .unwrap()
-                    .clone()
-            };
-            (id.clone(), serde_json::to_value(task).unwrap())
-        })
-        .collect();
-
-    let revision = plan_of(&store, &run.id).revision;
-    let rejected = store
-        .reject_plan_from_card(
-            "chat:master",
-            &run.id,
-            Some(&[new_task.id.clone()]),
-            Some(revision),
-            None,
-            panel_view_after_two_seconds(),
-        )
-        .unwrap();
-
-    assert_eq!(rejected.status, RunStatus::Running);
-    let after = store.snapshot(Some(&run.id)).unwrap();
-    for (id, expected) in protected {
-        let task = after.tasks.iter().find(|task| task.id == id).unwrap();
-        // Derived on both sides, and `false` once the plan is decided.
-        assert_eq!(task.held_by_plan, Some(false));
-        let stored = Task {
-            held_by_plan: None,
-            ..task.clone()
-        };
-        assert_eq!(serde_json::to_value(stored).unwrap(), expected);
-    }
-    assert_eq!(
-        after
-            .tasks
-            .iter()
-            .find(|task| task.id == new_task.id)
-            .unwrap()
-            .status,
-        TaskStatus::Cancelled
-    );
-}
-
-#[test]
-fn rejecting_a_resize_restores_the_approved_size_and_dependency_flow() {
-    let root = crate::test_dir::TestDir::new("plan-rollback");
-    let path = root.join("orchestrations.json");
-    let store = OrchestrationStore::load(path.clone());
-    let (run, first) = pending_plan(&store);
-    let dependant = task(&store, &run, vec![first.id.clone()]);
-    let plan = plan_of(&store, &run.id);
-    store
-        .approve_plan(
-            "chat:master",
-            &run.id,
-            Some(&[first.id.clone(), dependant.id.clone()]),
-            Some(plan.revision),
-        )
-        .unwrap();
-    enable_automatic_dispatch(&store, &run.id);
-    let first_attempt = start_task(&store, &first.id);
-    store.set_task_size(&dependant.id, TaskSize::Large).unwrap();
-    let revision = plan_of(&store, &run.id).revision;
-    finish_attempt(&store, first_attempt, WorkerOutcome::Completed);
-    drop(store);
-    let store = OrchestrationStore::load(path);
-
-    store
-        .reject_plan_from_card(
-            "chat:master",
-            &run.id,
-            Some(&[dependant.id.clone()]),
-            Some(revision),
-            None,
-            panel_view_after_two_seconds(),
-        )
-        .unwrap();
-
-    let snapshot = store.snapshot(Some(&run.id)).unwrap();
-    let restored = snapshot
-        .tasks
-        .iter()
-        .find(|task| task.id == dependant.id)
-        .unwrap();
-    assert_eq!(restored.size, Some(TaskSize::Medium));
-    assert_eq!(restored.status, TaskStatus::Ready);
-    assert!(restored.approved_at.is_some());
-    assert_eq!(
-        snapshot
-            .tasks
-            .iter()
-            .find(|task| task.id == first.id)
-            .unwrap()
-            .status,
-        TaskStatus::Completed
-    );
-    let wave = automation::ready_wave(&snapshot, &snapshot.runs[0]);
-    assert_eq!(
-        wave.iter().map(|task| &task.id).collect::<Vec<_>>(),
-        [&dependant.id]
-    );
-}
-
-#[test]
-fn rejecting_a_reassignment_restores_the_approved_owner_and_dependency_flow() {
-    let store = OrchestrationStore::default();
-    let (run, first) = pending_plan(&store);
-    let dependant = task(&store, &run, vec![first.id.clone()]);
-    let assignee = |id: &str, name: &str| TaskAssignee {
-        id: id.into(),
-        name: name.into(),
-    };
-    let worker = |model: &str| automation::WorkerSettings {
-        agent: ChatAgent::Claude,
-        access: Access::Auto,
-        model: Some(model.into()),
-        effort: None,
-        recovery: None,
-    };
-    enable_automatic_dispatch(&store, &run.id);
-    store
-        .reassign_task(
-            "chat:master",
-            &dependant.id,
-            (Some(worker("opus")), Some(assignee("maya", "Maya")), None),
-            "Maya owns the approved work.".into(),
-        )
-        .unwrap();
-    let plan = plan_of(&store, &run.id);
-    store
-        .approve_plan(
-            "chat:master",
-            &run.id,
-            Some(&[first.id.clone(), dependant.id.clone()]),
-            Some(plan.revision),
-        )
-        .unwrap();
-    let first_attempt = start_as_planned(&store, &first.id);
-    store
-        .reassign_task(
-            "chat:master",
-            &dependant.id,
-            (Some(worker("sonnet")), Some(assignee("noah", "Noah")), None),
-            "Try a different owner.".into(),
-        )
-        .unwrap();
-    let revision = plan_of(&store, &run.id).revision;
-    finish_attempt(&store, first_attempt, WorkerOutcome::Completed);
-
-    store
-        .reject_plan_from_card(
-            "chat:master",
-            &run.id,
-            Some(&[dependant.id.clone()]),
-            Some(revision),
-            Some("Keep the original assignment.".into()),
-            CardView {
-                surface: "chat".into(),
-                shown_ms: Some(2_000),
-                updated_ms: None,
-            },
-        )
-        .unwrap();
-
-    let snapshot = store.snapshot(Some(&run.id)).unwrap();
-    let restored = snapshot
-        .tasks
-        .iter()
-        .find(|task| task.id == dependant.id)
-        .unwrap();
-    assert_eq!(restored.assignee.as_ref().unwrap().id, "maya");
-    assert_eq!(
-        restored.worker.as_ref().unwrap().model.as_deref(),
-        Some("opus")
-    );
-    assert_eq!(restored.handoffs.len(), 1);
-    assert_eq!(restored.status, TaskStatus::Ready);
-    assert!(restored.approved_at.is_some());
-    let wave = automation::ready_wave(&snapshot, &snapshot.runs[0]);
-    assert_eq!(
-        wave.iter().map(|task| &task.id).collect::<Vec<_>>(),
-        [&dependant.id]
-    );
-}
-
-#[test]
-fn opposite_plan_decisions_are_errors_but_identical_retries_are_idempotent() {
-    let view = || CardView {
-        surface: "chat".into(),
-        shown_ms: Some(2_000),
-        updated_ms: None,
-    };
-
-    let rejected_store = OrchestrationStore::default();
-    let (rejected_run, rejected_task) = pending_plan(&rejected_store);
-    let rejected_revision = plan_of(&rejected_store, &rejected_run.id).revision;
-    let rejected_seen = [rejected_task.id.clone()];
-    rejected_store
-        .reject_plan_from_card(
-            "chat:master",
-            &rejected_run.id,
-            Some(&rejected_seen),
-            Some(rejected_revision),
-            None,
-            view(),
-        )
-        .unwrap();
-    assert!(rejected_store
-        .reject_plan_from_card(
-            "chat:master",
-            &rejected_run.id,
-            Some(&rejected_seen),
-            Some(rejected_revision),
-            None,
-            view(),
-        )
-        .is_ok());
-    assert_eq!(
-        rejected_store
-            .approve_plan_from_card(
-                "chat:master",
-                &rejected_run.id,
-                Some(&rejected_seen),
-                Some(rejected_revision),
-                view(),
-            )
-            .unwrap_err(),
-        "The person rejected this plan; nothing was approved"
-    );
-    let turn = said(
-        "user-after-reject",
-        "approve this plan",
-        &[(&rejected_run.id, rejected_revision)],
-    );
-    assert_eq!(
-            rejected_store
-                .approve_plan_in_conversation(
-                    "chat:master",
-                    &rejected_run.id,
-                    rejected_revision,
-                    &turn,
-                )
-                .unwrap_err(),
-            "The person rejected this plan; nothing was approved"
-        );
-
-    let approved_store = OrchestrationStore::default();
-    let (approved_run, approved_task) = pending_plan(&approved_store);
-    let approved_revision = plan_of(&approved_store, &approved_run.id).revision;
-    let approved_seen = [approved_task.id.clone()];
-    approved_store
-        .approve_plan_from_card(
-            "chat:master",
-            &approved_run.id,
-            Some(&approved_seen),
-            Some(approved_revision),
-            view(),
-        )
-        .unwrap();
-    assert!(approved_store
-        .approve_plan_from_card(
-            "chat:master",
-            &approved_run.id,
-            Some(&approved_seen),
-            Some(approved_revision),
-            view(),
-        )
-        .is_ok());
-    assert_eq!(
-        approved_store
-            .reject_plan_from_card(
-                "chat:master",
-                &approved_run.id,
-                Some(&approved_seen),
-                Some(approved_revision),
-                None,
-                view(),
-            )
-            .unwrap_err(),
-        "The person approved this plan; nothing was rejected"
-    );
-}
-
-#[test]
-fn concurrent_approve_and_reject_record_exactly_one_decision() {
-    let store = Arc::new(OrchestrationStore::default());
-    let (run, task) = pending_plan(&store);
-    let revision = plan_of(&store, &run.id).revision;
-    let seen = vec![task.id.clone()];
-    let approve_store = store.clone();
-    let approve_run = run.id.clone();
-    let approve_seen = seen.clone();
-    let approve = std::thread::spawn(move || {
-        approve_store.approve_plan(
-            "chat:master",
-            &approve_run,
-            Some(&approve_seen),
-            Some(revision),
-        )
-    });
-    let reject_store = store.clone();
-    let reject_run = run.id.clone();
-    let reject = std::thread::spawn(move || {
-        reject_store.reject_plan_from_card(
-            "chat:master",
-            &reject_run,
-            Some(&seen),
-            Some(revision),
-            None,
-            panel_view_after_two_seconds(),
-        )
-    });
-    let approved_view = approve.join().unwrap();
-    let rejected_view = reject.join().unwrap();
-    let status = plan_of(&store, &run.id).status;
-    match status {
-        PlanStatus::Approved => {
-            assert_eq!(
-                approved_view.unwrap().plan_approval.unwrap().status,
-                PlanStatus::Approved
-            );
-            assert_eq!(
-                rejected_view.unwrap_err(),
-                "The person approved this plan; nothing was rejected"
-            );
-        }
-        PlanStatus::Rejected => {
-            assert_eq!(
-                rejected_view.unwrap().plan_approval.unwrap().status,
-                PlanStatus::Rejected
-            );
-            assert_eq!(
-                approved_view.unwrap_err(),
-                "The person rejected this plan; nothing was approved"
-            );
-        }
-        PlanStatus::Pending => panic!("one decision must win"),
-    }
-    assert!(matches!(
-        status,
-        PlanStatus::Approved | PlanStatus::Rejected
-    ));
-    let snapshot = store.snapshot(Some(&run.id)).unwrap();
-    assert_ne!(
-        snapshot.runs[0]
-            .plan_approval
-            .as_ref()
-            .unwrap()
-            .consent
-            .is_some(),
-        snapshot.runs[0]
-            .plan_approval
-            .as_ref()
-            .unwrap()
-            .rejection
-            .is_some()
-    );
-}
-
-#[test]
-fn every_change_to_a_waiting_plan_is_a_new_revision() {
-    let store = OrchestrationStore::default();
-    let (run, first) = pending_plan(&store);
-    let one = plan_of(&store, &run.id).revision;
-    assert!(one > 0);
-    let changed = |revision: TaskRevision| {
-        store
-            .revise_task("chat:master", &first.id, revision)
-            .unwrap();
-        plan_of(&store, &run.id).revision
-    };
-    let two = changed(TaskRevision {
-        title: Some("Implement it properly".into()),
-        ..TaskRevision::default()
-    });
-    assert_eq!(two, one + 1);
-    let three = changed(TaskRevision {
-        card: Some(Some(TaskCard {
-            problem: "p".into(),
-            goal: "g".into(),
-            acceptance: vec!["a".into()],
-        })),
-        ..TaskRevision::default()
-    });
-    assert_eq!(three, two + 1);
-    let four = changed(TaskRevision {
-        route: Some((
-            None,
-            Some(TaskAssignee {
-                id: "agent_bo".into(),
-                name: "Bo".into(),
-            }),
-            None,
-        )),
-        ..TaskRevision::default()
-    });
-    assert_eq!(four, three + 1);
-    // A write that changes nothing the plan shows leaves it alone.
-    store
-        .record_message(
-            "chat:master",
-            run.id.clone(),
-            "coordinator".into(),
-            "status".into(),
-            "s".into(),
-            "b".into(),
-        )
-        .ok();
-    assert_eq!(plan_of(&store, &run.id).revision, four);
-
-    // The button names the revision it showed; an older one is refused.
-    let seen = [first.id.clone()];
-    assert!(store
-        .approve_plan("chat:master", &run.id, Some(&seen), Some(three))
-        .unwrap_err()
-        .contains("changed"));
-    let approved = store
-        .approve_plan("chat:master", &run.id, Some(&seen), Some(four))
-        .unwrap();
-    let consent = approved.plan_approval.unwrap().consent.unwrap();
-    assert_eq!((consent.via, consent.revision), (ConsentVia::Button, four));
-
-    // An approved task is fixed; new work re-opens the plan at a new
-    // revision that covers only the new task.
-    assert!(store
-        .revise_task(
-            "chat:master",
-            &first.id,
-            TaskRevision {
-                title: Some("Sneaky".into()),
-                ..TaskRevision::default()
-            }
-        )
-        .is_err());
-    let second = task(&store, &run, Vec::new());
-    let plan = plan_of(&store, &run.id);
-    assert_eq!(plan.status, PlanStatus::Pending);
-    assert!(plan.revision > four);
-    assert!(store
-        .approve_plan("chat:master", &run.id, Some(&seen), Some(plan.revision))
-        .is_err());
-    store
-        .approve_plan(
-            "chat:master",
-            &run.id,
-            Some(&[second.id.clone()]),
-            Some(plan.revision),
-        )
-        .unwrap();
-}
-
-#[test]
-fn revision_survives_a_restart_unchanged() {
-    let dir = crate::test_dir::TestDir::new("plan");
-    let path = dir.join("orchestrations.json");
-    let store = OrchestrationStore::load(path.clone());
-    let (run, _) = pending_plan(&store);
-    let before = plan_of(&store, &run.id);
-    drop(store);
-    let reloaded = OrchestrationStore::load(path);
-    let after = plan_of(&reloaded, &run.id);
-    assert_eq!(
-        (after.revision, after.revised_at),
-        (before.revision, before.revised_at)
-    );
-}
-
-#[test]
-fn a_withdrawn_task_leaves_the_plan_and_its_dependants_hold_it() {
+fn a_task_others_depend_on_is_not_withdrawn_and_only_the_coordinator_revises() {
     let store = OrchestrationStore::default();
     let (run, first) = pending_plan(&store);
     let second = task(&store, &run, vec![first.id.clone()]);
@@ -3327,314 +2064,11 @@ fn a_withdrawn_task_leaves_the_plan_and_its_dependants_hold_it() {
     assert!(store
         .revise_task("chat:worker", &first.id, withdraw)
         .is_err());
-    let approved = store
-        .approve_plan("chat:master", &run.id, Some(&[first.id.clone()]), None)
-        .unwrap();
-    assert!(!approved.awaiting_plan_approval());
     let tasks = store.snapshot(Some(&run.id)).unwrap().tasks;
     let withdrawn = tasks.iter().find(|t| t.id == second.id).unwrap();
     assert_eq!(withdrawn.status, TaskStatus::Cancelled);
-    assert!(withdrawn.approved_at.is_none());
-}
-
-#[test]
-fn a_plain_approval_in_chat_approves_the_plan_it_saw() {
-    let store = OrchestrationStore::default();
-    let (run, _) = pending_plan(&store);
-    let revision = plan_of(&store, &run.id).revision;
-    let turn = said("user-1", "Approve this plan", &[(&run.id, revision)]);
-    let approved = store
-        .approve_plan_in_conversation("chat:master", &run.id, revision, &turn)
-        .unwrap();
-    let plan = approved.plan_approval.unwrap();
-    assert_eq!(plan.status, PlanStatus::Approved);
-    let consent = plan.consent.unwrap();
-    assert_eq!(consent.via, ConsentVia::Conversation);
-    assert_eq!(consent.revision, revision);
-    assert_eq!(consent.turn_id.as_deref(), Some("user-1"));
-    assert_eq!(consent.words.as_deref(), Some("Approve this plan"));
-    // The same message again returns the recorded decision without
-    // changing it or creating a second decision.
-    assert_eq!(
-        store
-            .approve_plan_in_conversation("chat:master", &run.id, revision, &turn)
-            .unwrap()
-            .plan_approval
-            .unwrap()
-            .consent
-            .unwrap()
-            .turn_id
-            .as_deref(),
-        Some("user-1")
-    );
-}
-
-#[test]
-fn a_message_that_is_not_just_approval_approves_nothing() {
-    let store = OrchestrationStore::default();
-    let (run, _) = pending_plan(&store);
-    let revision = plan_of(&store, &run.id).revision;
-    for text in [
-        "approve\nbut change the branch name",
-        "approve if the tests pass",
-        "don't approve yet",
-        "should I approve?",
-        "ok",
-        "go ahead",
-        "> approve this plan",
-        "approve and deploy it",
-    ] {
-        let turn = said("user-1", text, &[(&run.id, revision)]);
-        assert!(
-            store
-                .approve_plan_in_conversation("chat:master", &run.id, revision, &turn)
-                .is_err(),
-            "{text:?}"
-        );
-    }
-    assert!(store.snapshot(None).unwrap().runs[0].awaiting_plan_approval());
-}
-
-#[test]
-fn chat_approval_needs_the_plan_on_screen_at_its_current_revision() {
-    let store = OrchestrationStore::default();
-    let (run, first) = pending_plan(&store);
-    let old = plan_of(&store, &run.id).revision;
-    // Not on screen at all.
-    let unseen = said("user-1", "approve", &[]);
-    assert!(store
-        .approve_plan_in_conversation("chat:master", &run.id, old, &unseen)
-        .unwrap_err()
-        .contains("not on the person's screen"));
-    // The lead changes the plan after the person looked.
-    store
-        .revise_task(
-            "chat:master",
-            &first.id,
-            TaskRevision {
-                title: Some("A different task".into()),
-                ..TaskRevision::default()
-            },
-        )
-        .unwrap();
-    let new = plan_of(&store, &run.id).revision;
-    let stale = said("user-2", "approve this plan", &[(&run.id, old)]);
-    // The lead names the old revision, or the current one the person did
-    // not see: refused both ways, each saying which.
-    assert!(store
-        .approve_plan_in_conversation("chat:master", &run.id, old, &stale)
-        .unwrap_err()
-        .contains(&format!("You named revision {old}")));
-    assert!(store
-        .approve_plan_in_conversation("chat:master", &run.id, new, &stale)
-        .unwrap_err()
-        .contains(&format!(
-            "they saw revision {old}, and it is now revision {new}"
-        )));
-    // Parts of one turn that saw different revisions are not one view.
-    // "approve" typed at the old revision, "thanks" at the new one: the
-    // later look does not vouch for the earlier words.
-    let mixed = said_in_parts(
-        "user-3",
-        "approve\nthanks",
-        &[&[(&run.id, old)], &[(&run.id, new)]],
-    );
-    assert!(store
-        .approve_plan_in_conversation("chat:master", &run.id, new, &mixed)
-        .unwrap_err()
-        .contains("changed"));
-    // Nor does a part that saw no plan at all.
-    let blind = said_in_parts("user-3b", "approve\nthanks", &[&[], &[(&run.id, new)]]);
-    assert!(store
-        .approve_plan_in_conversation("chat:master", &run.id, new, &blind)
-        .unwrap_err()
-        .contains("not on the person's screen"));
-    // The lead cannot claim a revision the person did not see.
-    let current = said("user-4", "approve", &[(&run.id, new)]);
-    assert!(store
-        .approve_plan_in_conversation("chat:master", &run.id, old, &current)
-        .is_err());
-    store
-        .approve_plan_in_conversation("chat:master", &run.id, new, &current)
-        .unwrap();
-}
-
-#[test]
-fn one_message_never_approves_twice() {
-    let store = OrchestrationStore::default();
-    let (run, _) = pending_plan(&store);
-    let revision = plan_of(&store, &run.id).revision;
-    let turn = said("user-1", "approve", &[(&run.id, revision)]);
-    store
-        .approve_plan_in_conversation("chat:master", &run.id, revision, &turn)
-        .unwrap();
-    // New work re-opens the plan. A retry or replay of the old message —
-    // even one claiming to have seen the new revision — is refused.
-    task(&store, &run, Vec::new());
-    let reopened = plan_of(&store, &run.id).revision;
-    let replay = said("user-1", "approve", &[(&run.id, reopened)]);
-    assert!(store
-        .approve_plan_in_conversation("chat:master", &run.id, reopened, &replay)
-        .unwrap_err()
-        .contains("already approved an earlier version"));
-    assert!(store.snapshot(None).unwrap().runs[0].awaiting_plan_approval());
-}
-
-#[test]
-fn with_several_plans_waiting_the_person_names_one() {
-    let store = OrchestrationStore::default();
-    let (a, _) = pending_plan(&store);
-    let (b, _) = pending_plan(&store);
-    let (ra, rb) = (
-        plan_of(&store, &a.id).revision,
-        plan_of(&store, &b.id).revision,
-    );
-    let both = [(a.id.as_str(), ra), (b.id.as_str(), rb)];
-    let vague = said("user-1", "approve this plan", &both);
-    assert!(store
-        .approve_plan_in_conversation("chat:master", &a.id, ra, &vague)
-        .unwrap_err()
-        .contains("More than one plan"));
-    let handle_b = consent::plan_handle(&b.id);
-    let for_b = said("user-2", &format!("approve plan {handle_b}"), &both);
-    // Named B: it cannot approve A.
-    if consent::plan_handle(&a.id) != handle_b {
-        assert!(store
-            .approve_plan_in_conversation("chat:master", &a.id, ra, &for_b)
-            .is_err());
-        store
-            .approve_plan_in_conversation("chat:master", &b.id, rb, &for_b)
-            .unwrap();
-        let snapshot = store.snapshot(None).unwrap();
-        let waiting = |id: &str| {
-            snapshot
-                .runs
-                .iter()
-                .find(|run| run.id == id)
-                .unwrap()
-                .awaiting_plan_approval()
-        };
-        assert!(waiting(&a.id));
-        assert!(!waiting(&b.id));
-    }
-}
-
-#[test]
-fn chat_approval_is_the_coordinators_and_stays_in_its_run() {
-    let store = OrchestrationStore::default();
-    let (run, _) = pending_plan(&store);
-    let revision = plan_of(&store, &run.id).revision;
-    let turn = said("user-1", "approve", &[(&run.id, revision)]);
-    assert!(store
-        .approve_plan_in_conversation("chat:worker", &run.id, revision, &turn)
-        .is_err());
-    // Another chat's run, with the plan this chat saw.
-    let other = store
-        .create_run(
-            "chat:other".into(),
-            "Other".into(),
-            "ws".into(),
-            "/tmp".into(),
-            None,
-        )
-        .unwrap();
-    store.require_plan_approval(&other.id).unwrap();
-    task_as(&store, &other, "chat:other");
-    let theirs = plan_of(&store, &other.id).revision;
-    assert!(store
-        .approve_plan_in_conversation("chat:master", &other.id, theirs, &turn)
-        .is_err());
-    assert!(store
-        .approve_plan_in_conversation("chat:other", &other.id, theirs, &turn)
-        .unwrap_err()
-        .contains("not on the person's screen"));
-}
-
-fn task_as(store: &OrchestrationStore, run: &Run, actor: &str) -> Task {
-    store
-        .create_task(
-            actor,
-            run.id.clone(),
-            "Other work".into(),
-            "Do it".into(),
-            Vec::new(),
-            None,
-            None,
-        )
-        .unwrap()
-}
-
-#[test]
-fn an_approval_racing_a_new_task_never_covers_it() {
-    for _ in 0..25 {
-        let store = Arc::new(OrchestrationStore::default());
-        let (run, first) = pending_plan(&store);
-        let revision = plan_of(&store, &run.id).revision;
-        let seen = vec![first.id.clone()];
-        let approver = {
-            let store = store.clone();
-            let run_id = run.id.clone();
-            std::thread::spawn(move || {
-                store
-                    .approve_plan("chat:master", &run_id, Some(&seen), Some(revision))
-                    .is_ok()
-            })
-        };
-        let adder = {
-            let store = store.clone();
-            let run = run.clone();
-            std::thread::spawn(move || task(&store, &run, Vec::new()).id)
-        };
-        let approved = approver.join().unwrap();
-        let added = adder.join().unwrap();
-        let snapshot = store.snapshot(None).unwrap();
-        let new = snapshot.tasks.iter().find(|t| t.id == added).unwrap();
-        assert!(new.approved_at.is_none(), "a task nobody saw was approved");
-        // Either way, the new task is waiting for the person.
-        assert!(snapshot.runs[0].awaiting_plan_approval());
-        let old = snapshot.tasks.iter().find(|t| t.id == first.id).unwrap();
-        assert_eq!(old.approved_at.is_some(), approved);
-    }
-}
-
-#[test]
-fn an_approval_racing_a_revision_is_one_or_the_other() {
-    for _ in 0..25 {
-        let store = Arc::new(OrchestrationStore::default());
-        let (run, first) = pending_plan(&store);
-        let revision = plan_of(&store, &run.id).revision;
-        let turn = said("user-1", "approve this plan", &[(&run.id, revision)]);
-        let approver = {
-            let (store, run_id) = (store.clone(), run.id.clone());
-            std::thread::spawn(move || {
-                store
-                    .approve_plan_in_conversation("chat:master", &run_id, revision, &turn)
-                    .is_ok()
-            })
-        };
-        let reviser = {
-            let (store, task_id) = (store.clone(), first.id.clone());
-            std::thread::spawn(move || {
-                store
-                    .revise_task(
-                        "chat:master",
-                        &task_id,
-                        TaskRevision {
-                            title: Some("Something else".into()),
-                            ..TaskRevision::default()
-                        },
-                    )
-                    .is_ok()
-            })
-        };
-        let (approved, revised) = (approver.join().unwrap(), reviser.join().unwrap());
-        // Approved first: the task is fixed. Revised first: the person
-        // saw another revision. Never both.
-        assert_ne!(approved, revised);
-        let task = store.snapshot(None).unwrap().tasks.remove(0);
-        assert_eq!(task.approved_at.is_some(), approved);
-        assert_eq!(task.title == "Something else", revised);
-    }
+    // With its dependant gone, the first task still starts.
+    start_task(&store, &first.id);
 }
 
 #[test]

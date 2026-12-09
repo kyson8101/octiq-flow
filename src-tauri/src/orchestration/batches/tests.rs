@@ -32,7 +32,6 @@ pub(super) fn assigned(store: &OrchestrationStore, run: &Run, at: i64) -> Task {
             });
             task.worker = Some(worker());
             task.workspace_proposal = Some(proposal.clone());
-            task.approved_at = Some(at);
             task.updated_at = at;
             if let Some(plan) = task
                 .workspace_proposal
@@ -41,6 +40,13 @@ pub(super) fn assigned(store: &OrchestrationStore, run: &Run, at: i64) -> Task {
             {
                 plan.mode = WorkspaceMode::Agent;
             }
+            // The host approves a task as it is changed: fix the new shape
+            // (agent, worker, workspace) as `at`.
+            let defaults = data
+                .runs
+                .get(&task.run_id)
+                .and_then(|run| run.worker_defaults.clone());
+            approval::host_approve(task, defaults.as_ref(), at);
             Ok(task.clone())
         })
         .unwrap()
@@ -605,12 +611,16 @@ fn held_tasks_never_enter_a_lane() {
     let store = OrchestrationStore::default();
     let run = super::super::tests::run(&store);
     let task = assigned(&store, &run, 1);
-    store.require_plan_approval(&run.id).unwrap();
+    // A task the person stopped is held: no lane may pick it up again
+    // until the person starts it.
     store
         .mutate(|data| {
             let t = data.tasks.get_mut(&task.id).unwrap();
-            t.approved_at = None;
-            t.approved = None;
+            t.stopped = Some(TaskStop {
+                at: 2,
+                attempt_id: "attempt_gone".into(),
+                reason: None,
+            });
             Ok(())
         })
         .unwrap();

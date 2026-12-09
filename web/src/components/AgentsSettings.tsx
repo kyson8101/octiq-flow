@@ -250,7 +250,7 @@ export function AgentsSettings({ on, onToggle, projects }: {
       <div className="settings-control-row team-choice-row">
         <div className="settings-control-copy">
           <h3>Talk to</h3>
-          <p>The lead you talk to from any project. It picks the project, repository and teammate for each part of the work, and you approve the plan first.</p>
+          <p>The lead you talk to from any project. It picks the project, repository and teammate for each part of the work.</p>
         </div>
         <select
           className="team-head-select"

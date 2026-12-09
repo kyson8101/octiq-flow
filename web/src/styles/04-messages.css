@@ -15,13 +15,13 @@
    column's gap and now would replace it. */
 .msgs-inner.msgs-inner > * + * { margin-top: 18px; }
 
-/* The host's one-line rows (plan auto-approved, host notifications) are one
+/* The host's one-line rows (host notifications) are one
    line each and read as part of the turn around them: a short step in, one
    straight under the other, and a short step out. Their own height (28/32px,
    44px on a touch screen) already carries the space inside the line. */
-.msgs-inner.msgs-inner > * + :is(.msg-event, .msg-host) { margin-top: var(--space-1); }
-.msgs-inner.msgs-inner > :is(.msg-event, .msg-host) + * { margin-top: var(--space-2); }
-.msgs-inner.msgs-inner > :is(.msg-event, .msg-host) + :is(.msg-event, .msg-host) { margin-top: 0; }
+.msgs-inner.msgs-inner > * + .msg-host { margin-top: var(--space-1); }
+.msgs-inner.msgs-inner > .msg-host + * { margin-top: var(--space-2); }
+.msgs-inner.msgs-inner > .msg-host + .msg-host { margin-top: 0; }
 
 /* Two lines that used to sit inside the old 18px gap with a margin of their
    own: the stop mark (-6px, so 12px in all) and the compaction rule (6px, so 24px). */

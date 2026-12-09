@@ -8,10 +8,9 @@
 // host that does not say, which is what the first half's ledgers are (they
 // were recorded before it did, and carry no `retryLimit`), every failure is
 // shown as one: present, named, in the danger colour, counted as failed.
-// This file is the proof of both. Five ledgers, each with
-// an unapproved task on a pending plan and with no plan at all, and for each
-// one EVERY surface that says anything of a task or of a run's tasks is
-// asked the same things:
+// This file is the proof of both. Five ledgers, and for each one EVERY
+// surface that says anything of a task or of a run's tasks is asked the same
+// things:
 //
 //   - how many tasks are done, where the surface draws that count;
 //   - how many failed, where it draws or says that;
@@ -32,10 +31,9 @@
 //   mission      a mission's stage                   missionState
 //
 // The ledgers are the host's own (`__fixtures__/host/plan_after_*`): A was
-// approved, started, and then failed, was blocked, completed a review with a
-// failed check, or was stopped by the person; B was added afterwards, so the
-// plan is with the person again. What is changed in a copy is said where it
-// is changed.
+// started, and then failed, was blocked, completed a review with a failed
+// check, or was stopped by the person. Each is read with A alone (`alone`).
+// What is changed in a copy is said where it is changed.
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 
@@ -64,9 +62,9 @@ import {
 } from "./orchestration";
 import { runStages } from "./runAcceptance";
 import { attentionLabel, attentionSpoken, attentionTone, runAttention, runPeople } from "./runPanel";
-import { chatStrip, COORDINATOR_WORD, failureNote, planStandsIn, RETRYING_WORD, runCounts, runProgress, runTally, stripLine } from "./runProgress";
+import { chatStrip, COORDINATOR_WORD, failureNote, RETRYING_WORD, runCounts, runProgress, runTally, stripLine } from "./runProgress";
 import { runWaits } from "./runWaits";
-import { reopenControl, STOPPED_LABEL } from "./taskHold";
+import { REOPEN_DETAIL, reopenControl, STOPPED_LABEL } from "./taskHold";
 import { OrchestrationPanel } from "../components/OrchestrationPanel";
 import { RunProgressStrip } from "../components/RunProgressStrip";
 import agentsCss from "../components/AgentsDashboard.css?raw";
@@ -105,16 +103,16 @@ function finished(): OrchestrationSnapshot {
   return snapshot;
 }
 
-/** The same ledger with no plan at all. Changed in the copy: B, the task
- *  the person has not approved, is removed; the run carries no plan
- *  approval and A no `heldByPlan`, which is how the host sends a run that
- *  never had one (the key is left out). The run's status is left as the
- *  host recorded it. */
-function noPlan(snapshot: OrchestrationSnapshot): OrchestrationSnapshot {
+/** The same ledger with A alone. Changed in the copy: B, the task the
+ *  recording added after A settled, is removed, and so are the run's
+ *  `planApproval` and A's `heldByPlan`, which the host no longer sends (it
+ *  approves every task itself). The run's status is left as the host
+ *  recorded it. */
+function alone(snapshot: OrchestrationSnapshot): OrchestrationSnapshot {
   const copy = JSON.parse(JSON.stringify(snapshot)) as OrchestrationSnapshot;
   copy.tasks = copy.tasks.slice(0, 1);
-  delete copy.runs[0].planApproval;
-  delete copy.tasks[0].heldByPlan;
+  delete (copy.runs[0] as Record<string, unknown>).planApproval;
+  delete (copy.tasks[0] as Record<string, unknown>).heldByPlan;
   return copy;
 }
 
@@ -137,16 +135,10 @@ const EXPECTED: Record<Kind, { done: number; failed: number; word: string | null
   finished: { done: 1, failed: 0, word: null },
 };
 
-type Scene = { name: string; kind: Kind; plan: boolean; ledger: OrchestrationSnapshot; total: number };
-/** Distinct shapes only. A plan beside the task changes the line, the
- *  decisions and the totals, so it is asked of the kinds that show each
- *  difference; "blocked" and "check failed" differ from "failed" by their
- *  word and are asked beside a plan only. The Rust summary projection
- *  (only evidence text disappeared) is asked of two shapes. */
-const SHAPES: [Kind, boolean][] = [
-  ["failed", true], ["failed", false], ["blocked", true], ["checkFailed", true], ["checkFailed", false],
-  ["stopped", true], ["stopped", false], ["finished", true], ["finished", false],
-];
+type Scene = { name: string; kind: Kind; ledger: OrchestrationSnapshot; total: number };
+/** Distinct shapes only: one per kind. The Rust summary projection (only
+ *  evidence text disappeared) is asked of two shapes. */
+const SHAPES: Kind[] = ["failed", "blocked", "checkFailed", "stopped", "finished"];
 const summaryOf = (kind: Kind) => {
   const summary = kind === "finished" ? summaryFact(hostFacts.planAfterFailed()) : summaryFact(KINDS[kind]());
   if (kind === "finished") {
@@ -156,12 +148,9 @@ const summaryOf = (kind: Kind) => {
   return summary;
 };
 const SCENES: Scene[] = [
-  ...SHAPES.map(([kind, plan]) => ({
-    name: `${kind}, ${plan ? "beside a pending plan" : "with no plan"}`, kind, plan,
-    ledger: placed(plan ? KINDS[kind]() : noPlan(KINDS[kind]())), total: plan ? 2 : 1,
-  })),
-  { name: "summary checkFailed, beside a pending plan", kind: "checkFailed", plan: true, ledger: placed(summaryOf("checkFailed")), total: 2 },
-  { name: "summary failed, with no plan", kind: "failed", plan: false, ledger: placed(noPlan(summaryOf("failed"))), total: 1 },
+  ...SHAPES.map((kind) => ({ name: kind, kind, ledger: placed(alone(KINDS[kind]())), total: 1 })),
+  { name: "summary checkFailed", kind: "checkFailed", ledger: placed(alone(summaryOf("checkFailed"))), total: 1 },
+  { name: "summary failed", kind: "failed", ledger: placed(alone(summaryOf("failed"))), total: 1 },
 ];
 
 /** A moment after the ledger's latest stamp. */
@@ -190,12 +179,8 @@ function surfaces(snapshot: OrchestrationSnapshot) {
     coordinatorKey={MAIN} initialSnapshot={snapshot} onOpenChat={() => {}} onClose={() => {}} />);
   const tile = /<dt>Tasks<\/dt><dd>(\d+) \/ (\d+)<\/dd>/.exec(panelHtml);
   const drawnRows = panelHtml.split('<article class="orch-task').slice(1).map((part) => part.slice(0, part.indexOf("</article>")));
-  // A plan that stands in for the run draws neither rows nor totals: there
-  // is nothing else to show (`planStandsIn`), which is true only while
-  // everything else finished well.
-  const stoodIn = planStandsIn(run, progress.rows);
-  expect(drawnRows.length, "the panel draws every row, or the plan alone").toBe(stoodIn ? 0 : progress.rows.length);
-  expect(!!tile, "the panel draws its totals with its rows").toBe(!stoodIn);
+  expect(drawnRows.length, "the panel draws every row").toBe(progress.rows.length);
+  expect(!!tile, "the panel draws its totals with its rows").toBe(true);
 
   // The whole panel, whose picker lists every run with its count.
   const wholeHtml = renderToStaticMarkup(<OrchestrationPanel project={{ id: "p1", name: "Project" }} coordinatorKey={MAIN}
@@ -224,7 +209,7 @@ function surfaces(snapshot: OrchestrationSnapshot) {
 
   vi.useRealTimers();
   return {
-    a, line, dev, mine, summary, people, crew, stripHtml, panelHtml, drawnRows, stoodIn,
+    a, line, dev, mine, summary, people, crew, stripHtml, panelHtml, drawnRows,
     attention: runAttention(run, snapshot.tasks, snapshot.attempts, waits),
     stage: missionState({ ...run, workspaceMode: "mission" }, snapshot.tasks),
     counts: {
@@ -233,8 +218,7 @@ function surfaces(snapshot: OrchestrationSnapshot) {
       tiles: { ...progress.tiles.tasks, failed: null },
       tileDrawn: { done: tile ? Number(tile[1]) : null, total: tile ? Number(tile[2]) : null, failed: null },
       rows: { done: progress.rows.filter((row) => row.state === "done").length, total: progress.rows.length, failed: progress.rows.filter((row) => row.state === "failed").length },
-      rowsDrawn: stoodIn ? { done: null, total: null, failed: null }
-        : { done: drawnRows.filter((row) => row.includes('data-state="done"')).length, total: drawnRows.length, failed: drawnRows.filter((row) => row.includes('data-state="failed"')).length },
+      rowsDrawn: { done: drawnRows.filter((row) => row.includes('data-state="done"')).length, total: drawnRows.length, failed: drawnRows.filter((row) => row.includes('data-state="failed"')).length },
       runLine: { done: board.done, total: board.total, failed: null },
       runList: { done: picker ? Number(picker[1]) : null, total: picker ? Number(picker[2]) : null, failed: null },
       sidebar: { done: lineDone ? Number(lineDone[1]) : null, total: lineDone ? Number(lineDone[2]) : null, failed: count(/(\d+) failed/.exec(line)?.[1]) },
@@ -246,7 +230,7 @@ function surfaces(snapshot: OrchestrationSnapshot) {
 }
 
 describe("the ledgers", () => {
-  it("are the host's, A settled each way and B on the pending plan", () => {
+  it("are the host's, A settled each way", () => {
     expect(hostFacts.planAfterFailed().tasks[0]).toMatchObject({ status: "failed" });
     expect(hostFacts.planAfterBlocked().tasks[0]).toMatchObject({ status: "blocked" });
     expect(hostFacts.planAfterCheckFailed().tasks[0]).toMatchObject({ status: "completed", kind: "review", verdict: "fail" });
@@ -254,7 +238,6 @@ describe("the ledgers", () => {
     expect(finished().tasks[0]).toMatchObject({ status: "completed" });
     for (const scene of SCENES) {
       expect(scene.ledger.tasks, scene.name).toHaveLength(scene.total);
-      expect(scene.ledger.runs[0].planApproval?.status, scene.name).toBe(scene.plan ? "pending" : undefined);
       // Live in every one: what the Agents page calls current work.
       expect(scene.ledger.runs[0].status, scene.name).toBe("running");
     }
@@ -264,7 +247,7 @@ describe("the ledgers", () => {
 describe("every surface says the same of a task that failed, was held by the person, or finished well", () => {
   // One test per distinct shape. The rules are decided in `runProgress`,
   // `taskHold` and `agentsDashboard`; this asks each other surface once.
-  it.each(SCENES)("$name", ({ kind, plan, ledger, total }) => {
+  it.each(SCENES)("$name", ({ kind, ledger, total }) => {
     const { counts, a, drawnRows, dev, mine, summary, line, attention, people, crew } = surfaces(ledger);
     const want = EXPECTED[kind];
     for (const [surface, said] of Object.entries(counts) as [string, Counts][]) {
@@ -289,53 +272,51 @@ describe("every surface says the same of a task that failed, was held by the per
       expect([mine!.state as string, mine!.tone as string]).toEqual(["failed", "danger"]);
       expect(dev.activities[0].taskId).toBe(mine!.taskId);
       expect([dev.state as string, dev.stateLabel]).toEqual(["failed", want.word]);
-      expect(dev.counts).toEqual(plan ? { failed: 1, queued: 1 } : { failed: 1 });
+      expect(dev.counts).toEqual({ failed: 1 });
       expect(summary).toEqual({ failed: 1 });
-      expect(line).toBe(plan ? `Needs you · 1 failed · 0/${total} done` : `1 failed · 0/${total} done`);
-      expect(attention).toMatchObject({ blocked: 1, failed: 1, decisions: plan ? 1 : 0 });
-      expect(attentionLabel(attention)).toBe(plan ? "Approval needed" : "1 failed");
-      expect(attentionTone(attention)).toBe(plan ? "decision" : "failed");
-      expect(attentionSpoken(attention)).toBe(plan ? "1 decision waiting, 1 task failed" : "1 task failed");
+      expect(line).toBe(`1 failed · 0/${total} done`);
+      expect(attention).toMatchObject({ blocked: 1, failed: 1, decisions: 0 });
+      expect(attentionLabel(attention)).toBe("1 failed");
+      expect(attentionTone(attention)).toBe("failed");
+      expect(attentionSpoken(attention)).toBe("1 task failed");
       expect(people.map((person) => person.state as string)).toEqual(["failed"]);
       expect(crew.map((member) => member.state as string)).toEqual(["failed"]);
     } else if (kind === "stopped") {
       expect(a).toMatchObject({ state: "planned", why: STOPPED_LABEL });
       expect(mine).toMatchObject({ state: "queued", label: STOPPED_LABEL });
       expect(dev.state).toBe("queued");
-      expect(line).toBe(plan ? `Needs you · 0/${total} done` : `Running · 0/${total} done`);
+      expect(line).toBe(`Running · 0/${total} done`);
       expect(attention.blocked).toBe(0);
       expect(people.map((person) => person.state as string)).toEqual(["assigned"]);
     } else {
       expect(a).toMatchObject({ state: "done", group: "finished", why: null, tone: null });
       // The Agents page shows no successful history.
       expect(mine).toBeUndefined();
-      expect(dev.state).toBe(plan ? "queued" : "idle");
-      expect(summary).toEqual(plan ? { queued: 1 } : { idle: 1 });
-      expect(line).toBe(plan ? `Needs you · 1/${total} done` : `Running · 1/${total} done`);
+      expect(dev.state).toBe("idle");
+      expect(summary).toEqual({ idle: 1 });
+      expect(line).toBe(`Running · 1/${total} done`);
       expect(attention.blocked).toBe(0);
-      expect(people.map((person) => person.state as string)).toEqual([plan ? "assigned" : "done"]);
+      expect(people.map((person) => person.state as string)).toEqual(["done"]);
     }
   });
 });
 
 describe("a mission's stage", () => {
-  const stage = (kind: Kind, plan: boolean) => surfaces(placed(plan ? KINDS[kind]() : noPlan(KINDS[kind]()))).stage;
+  const stage = (kind: Kind) => surfaces(placed(alone(KINDS[kind]()))).stage;
 
-  it("is never Ready to merge, or a draft, while an approved check has failed", () => {
+  it("is never Ready to merge, or a draft, while a check has failed", () => {
     // Everything that could take a worker is settled or held, and a review
-    // of approved work did not pass: under review, and waiting on someone.
-    expect(stage("checkFailed", false)).toMatchObject({ stage: "review", blocked: true });
-    expect(stage("checkFailed", true)).toMatchObject({ stage: "review", blocked: true });
+    // of the work did not pass: under review, and waiting on someone.
+    expect(stage("checkFailed")).toMatchObject({ stage: "review", blocked: true });
   });
 
   it("is Ready to merge once everything finished well", () => {
-    expect(stage("finished", false)).toMatchObject({ stage: "ready", blocked: false });
+    expect(stage("finished")).toMatchObject({ stage: "ready", blocked: false });
   });
 
-  it("keeps the stage of approved work that failed, is blocked or was stopped", () => {
+  it("keeps the stage of work that failed, is blocked or was stopped", () => {
     for (const kind of ["failed", "blocked", "stopped"] as const) {
-      expect(stage(kind, true).stage, kind).toBe("building");
-      expect(stage(kind, false).stage, kind).toBe("building");
+      expect(stage(kind).stage, kind).toBe("building");
     }
   });
 });
@@ -380,9 +361,9 @@ describe("how a task ended is read in one place", () => {
   it("holds a task that depends on a failed check, and says after what", () => {
     // Changed in a copy of the host's ledger: B depends on A, and is not
     // ready (the host leaves a task pending while a dependency holds it).
-    const snapshot = placed(noPlan(hostFacts.planAfterCheckFailed()));
+    const snapshot = placed(alone(hostFacts.planAfterCheckFailed()));
     const b: OrchestrationTask = { ...hostFacts.planAfterCheckFailed().tasks[1], status: "pending", dependsOn: [snapshot.tasks[0].id] };
-    delete b.heldByPlan;
+    delete (b as Record<string, unknown>).heldByPlan;
     const both = { ...snapshot, tasks: [snapshot.tasks[0], b] };
     expect(runProgress(both, both.runs[0], after(both)).rows[1].after).toEqual([snapshot.tasks[0].title]);
     // Once the check passes, nothing holds it.
@@ -396,7 +377,7 @@ describe("the counts are one function's", () => {
     const failedRun = (kind: Kind) => {
       // Changed in a copy: the run's status is what the host's
       // `recompute_run` gives a run whose only task failed.
-      const ledger = placed(noPlan(KINDS[kind]()));
+      const ledger = placed(alone(KINDS[kind]()));
       ledger.runs[0].status = "failed";
       return runCounts(ledger, ledger.runs[0]);
     };
@@ -407,16 +388,15 @@ describe("the counts are one function's", () => {
 
 describe("the chat list's lines", () => {
   it("draw a decision in the decision colour and a failure in the danger colour, never the accent", () => {
-    const tone = (kind: Kind, plan: boolean) => {
-      const { ledger } = SCENES.find((scene) => scene.kind === kind && scene.plan === plan)!;
+    const tone = (kind: Kind) => {
+      const { ledger } = SCENES.find((scene) => scene.name === kind)!;
       const scoped = chatSnapshot(ledger, MAIN);
       return chatRunLine(scoped, rowRun(scoped)!).tone;
     };
-    expect(tone("checkFailed", true)).toBe("decide");
-    expect(tone("checkFailed", false)).toBe("danger");
-    expect(tone("failed", false)).toBe("danger");
-    expect(tone("stopped", false)).toBeNull();
-    expect(tone("finished", false)).toBeNull();
+    expect(tone("checkFailed")).toBe("danger");
+    expect(tone("failed")).toBe("danger");
+    expect(tone("stopped")).toBeNull();
+    expect(tone("finished")).toBeNull();
     const rules = workflowBarCss.replace(/\/\*[\s\S]*?\*\//g, "");
     expect(rules).toMatch(/\.chat-workflow-status\[data-tone="danger"\]\s*\{\s*color:\s*var\(--danger\);/);
     expect(rules).toMatch(/\.chat-workflow-status\[data-tone="decide"\]\s*\{\s*color:\s*var\(--decide\);/);
@@ -485,7 +465,7 @@ describe("a run that is over", () => {
   // until the run is archived, stopped or closed.
   const over = (kind: Kind, status: "completed" | "failed") => {
     // Changed in a copy: the run's status, to what the host gives it.
-    const ledger = placed(noPlan(KINDS[kind]()));
+    const ledger = placed(alone(KINDS[kind]()));
     ledger.runs[0].status = status;
     return surfaces(ledger);
   };
@@ -1030,7 +1010,7 @@ describe("whose move a failure is has one reader", () => {
     expect(failureNote(failed("time_limit"), start, null)!.note).toBe(`This peer request used up its working time. Open this row for Start retry, or ${put}.`);
     expect(failureNote(failed("escalated"), null, "Replace it?")!.note).toBe(`Its coordinator asks you: Replace it? Answer it under Needs you above, or ${put}.`);
     // A start the host would refuse says why, and that is what moves it.
-    expect(failureNote(failed("retries_used"), { label: "Start retry", blocked: "The plan is with you." }, null)!.note).toBe("Its 2 automatic retries are used. The plan is with you.");
+    expect(failureNote(failed("retries_used"), { label: "Start retry", blocked: REOPEN_DETAIL }, null)!.note).toBe(`Its 2 automatic retries are used. ${REOPEN_DETAIL}`);
     // A reason this page does not know still ends in what moves it.
     expect(failureNote(failed(undefined), start, null)!.note).toBe(`This failure waits on you. Open this row for Start retry, or ${put}.`);
     // Every one of them is a whole sentence that ends in something to do.
@@ -1065,7 +1045,6 @@ type Allowed = Record<string, { why: string }>;
 const COMPLETED: Allowed = {
   "./orchestration.ts": { why: "the status types of a run, a task, an attempt and an execution; isSettled, the one comparison of a task's status with the word; and shownRunStatus, of a RUN the host calls completed while work is queued or a failure is still somebody's move" },
   "./taskHold.ts": { why: "a RUN that completed offers no start; an ATTEMPT that completed leaves a ready task its next attempt; the raw ledger status says Completed without claiming the task finished well" },
-  "./agentsDashboard.ts": { why: "a RUN that is over has no plan waiting" },
   "./runProgress.ts": { why: "a RUN that ended on a failed check nobody is asked about is not said to be Running" },
   "./missionPage.ts": { why: "a RUN that has ended hands no task on" },
   "../components/OrchestrationPanel.tsx": { why: "a RUN that completed offers to archive its workers" },

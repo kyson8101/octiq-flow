@@ -59,6 +59,13 @@ fn switching_to_tasks_keeps_queued_person_and_agent_allocation_as_single_task_ba
                 name: "Other".into(),
             });
             task.worker = Some(chosen.clone());
+            // A change to the task is approved again by the host.
+            let defaults = data
+                .runs
+                .get(&run.id)
+                .and_then(|run| run.worker_defaults.clone());
+            let task = data.tasks.get_mut(&ordinary.id).unwrap();
+            approval::host_approve(task, defaults.as_ref(), now_ms());
             Ok(())
         })
         .unwrap();

@@ -3,8 +3,6 @@
 // lines that used to add a margin of their own to the old 18px gap still do.
 import { describe, expect, it } from "vitest";
 import stylesCss from "./stylesText";
-import autoPlanCss from "../components/AutoPlan.css?raw";
-import messageListSource from "../components/MessageList.tsx?raw";
 import { lf } from "./sourceText";
 
 const css = lf(stylesCss);
@@ -21,9 +19,9 @@ describe("transcript gaps", () => {
   });
 
   it("keeps host lines close to what is around them", () => {
-    expect(rule(".msgs-inner.msgs-inner > * + :is(.msg-event, .msg-host)")).toMatch(/margin-top: var\(--space-1\)/);
-    expect(rule(".msgs-inner.msgs-inner > :is(.msg-event, .msg-host) + *")).toMatch(/margin-top: var\(--space-2\)/);
-    expect(rule(".msgs-inner.msgs-inner > :is(.msg-event, .msg-host) + :is(.msg-event, .msg-host)")).toMatch(/margin-top: 0/);
+    expect(rule(".msgs-inner.msgs-inner > * + .msg-host")).toMatch(/margin-top: var\(--space-1\)/);
+    expect(rule(".msgs-inner.msgs-inner > .msg-host + *")).toMatch(/margin-top: var\(--space-2\)/);
+    expect(rule(".msgs-inner.msgs-inner > .msg-host + .msg-host")).toMatch(/margin-top: 0/);
   });
 
   it("gives the lines that had their own margin the same total as before", () => {
@@ -34,13 +32,7 @@ describe("transcript gaps", () => {
     expect(rule(".msgs-inner.msgs-inner > * + .compacted")).toMatch(/margin-top: 24px/);
   });
 
-  it("drops the reply's extra copy-row margin and the fold line's own margin", () => {
+  it("drops the reply's extra copy-row margin", () => {
     expect(rule(".msg-foot")).toMatch(/margin-top: 0;/);
-    expect(lf(autoPlanCss)).toMatch(/\.auto-plan-approved \.card-fold-line \{ margin-top: 0;/);
-  });
-
-  it("marks only the plan auto-approved line as an event row", () => {
-    expect(lf(messageListSource)).toMatch(/blocks\.every\(\(b\) => b\.kind === "planAutoApproved"\)/);
-    expect(lf(messageListSource)).toMatch(/eventLine \? "msg-event" : ""/);
   });
 });

@@ -1,9 +1,8 @@
 // Who a run is waiting on.
 //
 // "Needs you" is a fact or it is not said. A wait is the person's in exactly
-// four cases:
+// three cases:
 //
-// - the run's plan has a revision to approve;
 // - a task's failure is theirs to decide, as the host says
 //   (`orchestration.failureMove`): its retries are used, its coordinator put
 //   it to them or is gone. It is one decision: the gate the coordinator
@@ -36,7 +35,6 @@ import {
   failureMove, isPeerRequestGate, type Awaits, type NativeDecision, type OrchestrationGate, type OrchestrationRun,
   type OrchestrationSnapshot, type OrchestrationTask,
 } from "./orchestration";
-import { planTasks } from "./planReview";
 
 export type WaitsOn = Awaits | "unsaid";
 
@@ -62,16 +60,6 @@ export function decisionWaitsOn(decision: Pick<NativeDecision, "awaits">): Waits
   return said(decision.awaits) ?? "unsaid";
 }
 
-const LIVE_RUNS = new Set(["planning", "running", "waiting"]);
-
-/** The key of the plan revision a run has waiting for approval, or `null`.
- *  An empty plan cannot be approved yet: the lead is still writing it. */
-export function planWaits(run: OrchestrationRun, tasks: readonly OrchestrationTask[]): string | null {
-  if (run.planApproval?.status !== "pending" || !LIVE_RUNS.has(run.status) || run.archivedAt != null) return null;
-  if (planTasks(tasks.filter((task) => task.runId === run.id)).length === 0) return null;
-  return `plan:${run.id}:${run.planApproval.revision ?? 0}`;
-}
-
 /** A card the page holds for the person, under the host's identity for it
  *  (`lib/pendingActions`). */
 export type Held = { key: string; kind: string };
@@ -79,7 +67,7 @@ export type Held = { key: string; kind: string };
 /** The cards the page holds, per task. */
 export type Waiting = ReadonlyMap<string, readonly Held[]>;
 
-export type WaitKind = "plan" | "gate" | "failure" | "permission" | "safety" | "outage" | "question" | "delivery" | "handover" | "native";
+export type WaitKind = "gate" | "failure" | "permission" | "safety" | "outage" | "question" | "delivery" | "handover" | "native";
 
 /** One thing a run waits for. `key` is the host's identity for it, the one a
  *  badge and a card carry, so the same decision is never counted twice.
@@ -95,7 +83,7 @@ export type Waits = { person: Wait[]; coordinator: Wait[]; nobody: Wait[]; unsai
 
 export type RunWaits = Waits & {
   /** The same waits, for the task they belong to. A wait of the run itself
-   *  (its plan, a gate with no task) is in the lists above only. */
+   *  (a gate with no task) is in the lists above only. */
   tasks: ReadonlyMap<string, Waits>;
   /** The tasks an open gate is parked on, whoever it waits on and whatever
    *  became of the run: such a task is held by its decision, not stuck. */
@@ -109,15 +97,14 @@ const none = (): Waits => ({ person: [], coordinator: [], nobody: [], unsaid: []
 
 export const NO_WAITS: Waits = none();
 
-/** The kinds of card the page holds. A gate and a plan are read off the
- *  ledger here, whatever a list of cards says of them. */
+/** The kinds of card the page holds. A gate is read off the ledger here,
+ *  whatever a list of cards says of it. */
 const CARDS: ReadonlySet<string> = new Set(["permission", "safety", "outage", "question", "delivery", "handover"]);
 
 /** Everything one run waits for, and on whom. The table:
  *
  *  | what is waiting                              | on          |
  *  |----------------------------------------------|-------------|
- *  | plan revision pending (run live, plan drawn) | person      |
  *  | a card the page holds for a worker           | person      |
  *  | open gate, `awaits: "person"`                | person      |
  *  | open gate on a peer request, no `awaits`     | person      |
@@ -132,7 +119,7 @@ const CARDS: ReadonlySet<string> = new Set(["permission", "safety", "outage", "q
  *  | pending native decision, `awaits: "nobody"`  | nobody      |
  *  | pending native decision, no `awaits`, no card | unsaid     |
  *
- *  What the ledger alone records (a plan, a gate, a native decision) is
+ *  What the ledger alone records (a gate, a native decision) is
  *  history once the run is stopped, closed or archived: it retries nothing.
  *  A card the page still holds is not: its buttons are on the person's
  *  screen, so it is theirs whatever became of the run. */
@@ -168,8 +155,6 @@ export function runWaits(snapshot: OrchestrationSnapshot, run: OrchestrationRun,
     return { ...all, tasks, gated, ended: true };
   }
 
-  const plan = planWaits(run, own);
-  if (plan) add({ key: plan, kind: "plan", on: "person", runId: run.id });
   // A gate the coordinator opened about a failed task is no task's own
   // (nothing of the task waits on it, so it is not in `gated`), and it is
   // that task's decision: said on its row, and counted once, as the gate.

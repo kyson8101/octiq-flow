@@ -216,15 +216,11 @@ describe("pending actions", () => {
     expect(pendingActions(input(ledger(), { questions: { main: [{ id: "q2" }] } })).map((a) => a.key)).toEqual(["question:q2"]);
   });
 
-  it("clears a settled request, gate or plan", () => {
+  it("clears a settled request or gate", () => {
     expect(pendingActions(input(ledger(), { asks: { w1: [] }, questions: {} }))).toEqual([]);
     for (const status of ["resolved", "cancelled"] as const) {
       expect(pendingActions(input(ledger({ gates: [gate("g1", "r1", { status })] })))).toEqual([]);
     }
-    const approved = ledger({ runs: [run("r1", { planApproval: { status: "approved", requestedAt: 1, revision: 2 } })] });
-    expect(pendingActions(input(approved))).toEqual([]);
-    const rejected = ledger({ runs: [run("r1", { planApproval: { status: "rejected", requestedAt: 1, revision: 2 } })] });
-    expect(pendingActions(input(rejected))).toEqual([]);
   });
 
   it("asks for a waiting handover on the chat that asked for it, and only while it waits", () => {
@@ -246,26 +242,6 @@ describe("pending actions", () => {
     ];
     expect(pendingActions(input(ledger(), { handovers })))
       .toEqual([{ key: "handover:h1", kind: "handover", rowId: "main", openChatId: "main", surface: "chat", chatId: "main" }]);
-  });
-
-  it("keys a plan by revision, so a revision after approval is a new action", () => {
-    const pending = (revision: number) => pendingActions(input(ledger({
-      runs: [run("r1", { planApproval: { status: "pending", requestedAt: 1, revision } })],
-    })));
-    expect(pending(2)).toEqual([{ key: "plan:r1:2", kind: "plan", rowId: "main", openChatId: "main", surface: "chat", runId: "r1" }]);
-    expect(pending(3)[0].key).toBe("plan:r1:3");
-    expect(pendingLabel(pending(3))).toBe("Plan approval");
-  });
-
-  it("does not ask for a plan that cannot be approved", () => {
-    const planned = (over: Partial<OrchestrationRun>, tasks = [task("t1", "r1", { status: "pending" })]) => pendingActions(input(ledger({
-      runs: [run("r1", { planApproval: { status: "pending", requestedAt: 1, revision: 1 }, ...over })], tasks,
-    })));
-    expect(planned({})).toHaveLength(1);
-    expect(planned({}, [])).toEqual([]); // still being written
-    expect(planned({}, [task("t1", "r1", { status: "cancelled" })])).toEqual([]); // withdrawn
-    expect(planned({ status: "stopped" })).toEqual([]);
-    expect(planned({ status: "completed", archivedAt: 5 })).toEqual([]);
   });
 
   it("ignores gates of an archived run and records with no identity", () => {

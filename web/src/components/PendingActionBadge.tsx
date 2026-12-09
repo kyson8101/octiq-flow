@@ -1,4 +1,4 @@
-// "Plan approval", "Permission needed", "Action needed · 3": what a chat row or
+// "Permission needed", "Answer needed", "Action needed · 3": what a chat row or
 // a task row is waiting on you for, and the way straight to it.
 //
 // A button of its own, beside the row's button rather than inside it, so the

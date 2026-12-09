@@ -9,7 +9,6 @@ import { ToolGroup } from "./ToolGroup";
 import { StepCard } from "./StepCard";
 import type { Step } from "../lib/stepList";
 import { MemoryNote } from "./MemoryNote";
-import { PlanAutoApprovedNote } from "./PlanAutoApprovedNote";
 import { ReopenedNote } from "./ReopenedNote";
 import { AnsweredInline, AskInline, AskPlacesContext } from "./InlineQuestions";
 import { askAnswer, isAskTool } from "../lib/askAnswer";
@@ -67,7 +66,6 @@ function BlockView({
   if (block.kind === "notice") return <Notice text={block.text} />;
   if (block.kind === "peer") return <PeerNote block={block} />;
   if (block.kind === "memory") return <MemoryNote activity={block.activity} />;
-  if (block.kind === "planAutoApproved") return <PlanAutoApprovedNote record={block.record} />;
   if (block.kind === "reopened") return <ReopenedNote reopened={block.reopened} />;
   // A question whose answer was handed over while its call waited, from the
   // host's line in the record: drawn here unless a call above is its own.

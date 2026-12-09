@@ -2,8 +2,8 @@ import { ActionIcon } from "./ActionIcon";
 // Agents mode's dashboard, a main-area page opened from the sidebar: every
 // registered agent across every project, and what each is doing right now.
 // Registering and editing agents stays in Settings (Manage agents). A lead's
-// plan waiting for approval is reviewed in its Run panel (`PlanReview`); this
-// page only says it is waiting and opens it.
+// decision waiting on the person is answered in its own chat or Run panel;
+// this page only says it is waiting and opens it.
 import { Fragment, useEffect, useMemo, useState } from "react";
 import "./AgentsSettings.css";
 import "./AgentsDashboard.css";

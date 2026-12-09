@@ -39,7 +39,7 @@ Detail lives in `docs/agents/`, moved verbatim from this file. **An agent MUST r
 | Access request, auto-mode refusal | `docs/agents/access-and-safety-cards.md` | `access_request.rs`, `request_access`, `SafetyBlock`, `SafetyToast`, `chat_set_access` |
 | Questions UI | `docs/agents/questions-ui.md` | `ask_user`, `question_store`, `question_media.rs`, `InlineQuestions`, `lib/questionBlock` |
 | Reply media, diagrams, now-playing | `docs/agents/reply-media-and-diagrams.md` | `octiq-media` / `octiq-diagram` blocks, `lib/nowPlaying`, `ReviewVideo` |
-| Decision cards | `docs/agents/decision-cards.md` | permission, plan and access cards, `lib/cardFold`, `CardFold`, `lib/pressGuard` |
+| Decision cards | `docs/agents/decision-cards.md` | permission and access cards, `lib/cardFold`, `CardFold`, `lib/pressGuard` |
 | Handover cards | `docs/agents/handover-cards.md` | `HandoverCards`, `handover.rs`, `lib/identityTravel` |
 | Page chrome, status rows above the composer | `docs/agents/page-chrome-and-status-rows.md` | `App.tsx` `barActions`, `ActionBar`, `UsageRow`, `ChatStatus`, `ChatNotices` |
 | Composer runtime chip and composer fit | `docs/agents/composer-and-runtime-chip.md` | `AgentIdentityChip`, `RuntimeSheet`, `lib/chatSettings`, `lib/composerFit` |
@@ -51,7 +51,7 @@ Detail lives in `docs/agents/`, moved verbatim from this file. **An agent MUST r
 | Jobs and attention alerts | `docs/agents/jobs-and-alerts.md` | `chat_jobs.rs`, `job_wrapper.rs`, `job_progress.rs`, `octiq-job`, OSC scanning in `pty.rs` |
 | Appearance modes | `docs/agents/appearance-modes.md` | `web/src/lib/themes/`, `theme.ts`, `themeStore.ts` |
 | Scheduling orientation and batches | `docs/agents/scheduling-and-batches.md` | `scheduling.rs`, agent lanes, `orchestration_batch_claim`, `workspace_cleanup_request` |
-| Plan approval, retries, reopen, agent removal, peer requests | `docs/agents/plan-approval-retries-and-removal.md` | `orchestration/approval.rs`, `orchestration/retry.rs`, `reserve_attempt_for`, `agent_work.rs`, `team.rs` delete, a task's approved `workerServers` |
+| Host approval, retries, reopen, agent removal, peer requests | `docs/agents/plan-approval-retries-and-removal.md` | `orchestration/approval.rs`, `orchestration/retry.rs`, `reserve_attempt_for`, `agent_work.rs`, `team.rs` delete, a task's approved `workerServers` |
 | Lead threads | `docs/agents/lead-threads.md` | `lead_threads`, `lead_thread_open`, `chat:lead-` keys |
 | Worktree lifespan and removal paths | `docs/agents/worktree-lifespan-and-removal.md` | `worktree_lifespan.rs`, `worktree_lifespan/quarantine.rs`, `remove_proven`, Cleanup, Close, Abandon, Archive |
 | Conventions and gotchas (the rest) | `docs/agents/conventions.md` | hooks that can write, transcripts and receipts, `profile` saves, source-text tests, browser scripts |
@@ -62,12 +62,12 @@ One line each; the full rule, its reasons and the reviews that found it are in t
 
 - The profile dir is pinned at startup; folders are made only through `profile::create_dir_all` / `make_dir`, and a store's file is read with `profile::read`, never `std`'s `create_dir_all` or `NotFound => default`. `docs/agents/profile-folder-rules.md`
 - An action that ends work or answers a waiting agent never waits on a save (rules A–D: no `?` on a save ahead of the act, say it `unsaved`, owe it; raising a level needs its record, lowering never waits). `docs/agents/conventions.md`
-- Every start of a task goes through `reserve_attempt_for`; an approval fixes what a task runs as (`Task::approved`, `approval::keeps_to`). `docs/agents/plan-approval-retries-and-removal.md`
+- Every start of a task goes through `reserve_attempt_for`; the host's approval at creation or change fixes what a task runs as (`Task::approved`, `approval::keeps_to`) and never clears a stop or a spent retry budget. `docs/agents/plan-approval-retries-and-removal.md`
 - Every physical worktree removal goes through `quarantine::remove` / `remove_proven`; no door enumerates writers. `docs/agents/worktree-lifespan-and-removal.md`
 - A hook that can write refuses workers by durable identity (`is_worker_chat` / `require_user_chat`), never by `active_task`, and refuses room seats. `docs/agents/conventions.md`
 - A check of what an agent CLI supports asks the exact program the launch runs, has a time limit (on timeout: launch without the option), and cleans up only its own processes. `docs/agents/conventions.md`
 - Lock order is roster (`team.rs` `LOCK`) then ledger, and no chat lock is taken under the ledger. `docs/agents/plan-approval-retries-and-removal.md` and `docs/agents/scheduling-and-batches.md`
-- Derived facts the page reads (`heldByPlan`, `failure`, `retrying`, `awaits`, `coordinatesRun`, ...) are never stored and never taken from an agent. `docs/agents/plan-approval-retries-and-removal.md`
+- Derived facts the page reads (`heldByReopen`, `failure`, `retrying`, `awaits`, `coordinatesRun`, ...) are never stored and never taken from an agent. `docs/agents/plan-approval-retries-and-removal.md`
 - The MCP server's instructions and each tool description stay under 4,096 characters (`scripts/mcp/instructions.test.cjs`). `docs/agents/chat-status-and-folder-recovery.md`
 - Restart the backend only by touching `~/.octiqflow/restart.request`, never by running `install-service.sh` from a chat, and ask first: it stops every live agent chat. See **Commands** below.
 

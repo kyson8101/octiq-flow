@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import {
-  forgetHolds, PLAN_LABEL, REOPEN_DETAIL, REOPEN_LABEL, REOPEN_LASTED_DETAIL, REOPEN_LASTED_LABEL, REOPEN_LASTED_MS, reopenOwedSince,
+  forgetHolds, REOPEN_DETAIL, REOPEN_LABEL, REOPEN_LASTED_DETAIL, REOPEN_LASTED_LABEL, REOPEN_LASTED_MS, reopenOwedSince,
   seeHolds, stopBlocker, STOPPED_DETAIL, STOPPED_LABEL, taskHold,
 } from "./taskHold";
 import type { OrchestrationTask } from "./orchestration";
@@ -18,15 +18,14 @@ const task = (over: Partial<OrchestrationTask> = {}): OrchestrationTask => ({
 const reopen = (over: Partial<NonNullable<OrchestrationTask["reopens"]>[number]> = {}) => ({
   byChatKey: "chat:master", at: AT, attempt: 2, previousSpec: "Make the requested change", spec: "Address review", noticeDelivered: false, ...over,
 });
-const hold = (over: Partial<OrchestrationTask>, now = AT, plan?: "pending" | "approved") =>
-  taskHold(task(over), plan ? { planApproval: { status: plan, requestedAt: AT } } : {}, [task(over)], now);
+const hold = (over: Partial<OrchestrationTask>, now = AT) => taskHold(task(over), [task(over)], now);
 
 describe("what holds a task that has not started", () => {
   it("is nothing for a task that is free to start, running, settled or replaced", () => {
     expect(hold({})).toBeNull();
     expect(hold({ status: "pending" })).toBeNull();
     for (const status of ["running", "blocked", "completed", "cancelled", "failed"] as const) {
-      expect(hold({ status, heldByReopen: true, heldByPlan: true })).toBeNull();
+      expect(hold({ status, heldByReopen: true })).toBeNull();
     }
     expect(hold({ supersededBy: "task_2", heldByReopen: true })).toBeNull();
     expect(hold({ status: "failed", supersededBy: "task_2", stopped: { at: AT, attemptId: "attempt_1" } })).toBeNull();
@@ -49,8 +48,8 @@ describe("what holds a task that has not started", () => {
     expect(REOPEN_DETAIL).toContain("The notice may already be on screen in that chat.");
     expect(host).toContain("the coordinator's chat was deleted or its transcript cannot be written or synced to disk");
     expect(REOPEN_LASTED_DETAIL).toContain("its transcript cannot be written or synced to disk");
-    expect(ledger).toContain("The person stopped this task's worker, so only they start it again: Start on its row in the run panel, or their approval of a plan it is put back on.");
-    expect(STOPPED_DETAIL).toBe("You stopped this task's worker, so only you start it again: Start on its row, or your approval of a plan it is put back on.");
+    expect(ledger).toContain("The person stopped this task's worker, so only they start it again: Start on its row in the run panel");
+    expect(STOPPED_DETAIL).toBe("You stopped this task's worker, so only you start it again: Start on its row.");
   });
 
   it("takes the warning colour only once the hold has lasted past the host's back-off", () => {
@@ -97,22 +96,6 @@ describe("what holds a task that has not started", () => {
       .toBe(`${STOPPED_DETAIL} Your reason: Not these instructions`);
     // A task that failed on its own is not held by anything.
     expect(hold({ status: "failed" })).toBeNull();
-  });
-
-  it("gives a stopped task put back on a plan to the plan, whose approval releases it", () => {
-    const stopped = { at: AT, attemptId: "attempt_1" };
-    expect(hold({ status: "pending", stopped, heldByPlan: true }, AT, "pending")).toMatchObject({ kind: "plan", label: PLAN_LABEL });
-    expect(hold({ status: "ready", stopped, heldByPlan: false }, AT, "pending")).toMatchObject({ kind: "stopped" });
-  });
-
-  it("says the plan holds a task only while the host says so, and before a reopen", () => {
-    expect(hold({ heldByPlan: true }, AT, "pending")).toMatchObject({ kind: "plan", label: PLAN_LABEL, tone: null });
-    expect(hold({ heldByPlan: false }, AT, "pending")).toBeNull();
-    // A host that does not say: the run's own approval, as before.
-    expect(hold({}, AT, "pending")).toMatchObject({ kind: "plan" });
-    expect(hold({}, AT, "approved")).toBeNull();
-    // Both: the plan is the one the person can do something about.
-    expect(hold({ heldByPlan: true, heldByReopen: true, reopens: [reopen()] }, AT + 120_000, "pending")).toMatchObject({ kind: "plan", tone: null });
   });
 });
 

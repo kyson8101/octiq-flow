@@ -372,13 +372,6 @@ pub(super) fn ready_wave(snapshot: &Snapshot, run: &Run) -> Vec<Task> {
         .tasks
         .iter()
         .filter(|t| t.status == TaskStatus::Ready)
-        // A plan back with the person holds only what they have not
-        // approved; the rest of the wave goes on. Before the filters below,
-        // so a held task takes neither a slot nor a mission's worktree.
-        .filter(|t| {
-            let find = |id: &str| snapshot.tasks.iter().find(|other| other.id == id);
-            super::held_by_plan(run, t, &find).is_none()
-        })
         // Nor one that was reopened and whose notice is not confirmed on
         // disk in the coordinator's chat yet: its start would be refused.
         .filter(|t| super::workspaces::untold_reopen(t).is_none())
@@ -480,9 +473,6 @@ pub fn start_scheduler(
         }
         // Before the ready wave below: a reopened task joins it once its
         // notice is in the coordinator's chat.
-        if let Err(error) = store.deliver_auto_plan_notices() {
-            eprintln!("orchestration: automatic plan approval notices failed: {error}");
-        }
         if let Err(error) = store.deliver_reopen_notices(now_ms()) {
             eprintln!("orchestration: reopen notices failed: {error}");
         }
@@ -633,7 +623,6 @@ mod tests {
         for model in ["fable", "claude-fable-5", "CLAUDE-FABLE-5-20260924"] {
             let store = OrchestrationStore::default();
             let run = super::super::tests::run(&store);
-            store.require_plan_approval(&run.id).unwrap();
             let assignee = TaskAssignee {
                 id: "agent_fable".into(),
                 name: "Fable dev".into(),
@@ -660,13 +649,15 @@ mod tests {
                 new_worktree: None,
                 base_branch: String::new(),
             };
-            assert!(store
-                .reserve_attempt("chat:master", &launch)
-                .unwrap_err()
-                .contains("has not approved"));
-            store
-                .approve_plan("chat:master", &run.id, None, None)
+            // The host approved the task as it was created, model included.
+            let fixed = store.inner.lock().unwrap().data.tasks[&task.id]
+                .approved
+                .clone()
                 .unwrap();
+            assert_eq!(
+                fixed.worker.as_ref().and_then(|w| w.model.as_deref()),
+                Some(model)
+            );
             let (_, task, attempt, _) = store.reserve_attempt("chat:master", &launch).unwrap();
             assert_eq!(task.assignee, Some(assignee.clone()));
             assert_eq!(attempt.assignee, Some(assignee));
@@ -936,7 +927,7 @@ mod tests {
     }
 
     #[test]
-    fn retries_reject_coordinator_models_and_save_the_new_execution_choice() {
+    fn retries_reject_coordinator_models_and_keep_to_the_approved_worker() {
         let store = OrchestrationStore::default();
         let run = super::super::tests::run(&store);
         let first = super::super::tests::running_worker(&store, &run);
@@ -962,15 +953,27 @@ mod tests {
             new_worktree: Some(false),
             base_branch: String::new(),
         };
-        assert!(store.reserve_attempt("chat:master", &launch).is_err());
+        let error = store.reserve_attempt("chat:master", &launch).unwrap_err();
+        assert!(
+            error.contains("Astra is reserved for main agents"),
+            "{error}"
+        );
         assert_eq!(store.snapshot(Some(&run.id)).unwrap().attempts.len(), 1);
+        // A retry runs as the task was approved: another worker is refused
+        // and nothing is saved; changing it is a reassignment.
         launch.model = Some("fable".into());
-        let (_, task, retry, previous) = store.reserve_attempt("chat:master", &launch).unwrap();
+        let error = store.reserve_attempt("chat:master", &launch).unwrap_err();
+        assert!(error.contains("Start it as approved"), "{error}");
+        assert_eq!(store.snapshot(Some(&run.id)).unwrap().attempts.len(), 1);
+        launch.agent = first.agent;
+        launch.model = first.model.clone();
+        launch.effort = first.effort.clone();
+        launch.new_worktree = Some(true);
+        let (_, _, retry, previous) = store.reserve_attempt("chat:master", &launch).unwrap();
         assert_eq!(retry.number, 2);
         assert_eq!(previous.unwrap().id, first.id);
-        assert_eq!(task.worker.unwrap().model, retry.model);
-        assert_eq!(retry.agent, ChatAgent::Claude);
-        assert_eq!(retry.model.as_deref(), Some("fable"));
+        assert_eq!(retry.agent, first.agent);
+        assert_eq!(retry.model, first.model);
     }
 
     #[test]

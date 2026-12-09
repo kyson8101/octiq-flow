@@ -11,11 +11,11 @@ Merged/Released steps come from git only, and a Close/Abandon approved by the
 person (`orchestration/mission.rs`). A worker settling, code being pushed, a PR being merged, and
 a workspace being eligible for cleanup are separate states. Retry and review
 fixes reuse the task's persisted workspace with a new attempt ID. Current
-checkout mode never deletes a directory. The plan card may override the run's advice
-per task with New worktree or Current checkout; approval fixes that mode, and
-writers sharing a checkout take turns (a mission's worktree choice shares its
-mission worktree). Non-Git folders offer and advise checkout only in every run
-mode; approval without a choice re-plans them as Direct and fixes that mode.
+checkout mode never deletes a directory. The host's advised mode for each task
+(`workspaces::advised_mode`) is fixed by its approval at creation, and writers
+sharing a checkout take turns (a mission's tasks share its mission worktree).
+A non-Git folder is advised the current checkout (Direct), and the approval
+fixes that.
 The main chat coordinates while a
 worker owns the write lease; it must not also edit that checkout.
 
@@ -89,8 +89,8 @@ queue without using an additional retry; their changes remain in the checkout.
 The MCP worker role follows the durable `chat:orch-` key even before a claim or
 after a saved resume environment drops its attempt marker.
 
-`WorkspaceMode::Agent` is offered on the plan card and fixed by approval.
-New assigned proposals in Agents orientation advise it. Git worktrees live
+`WorkspaceMode::Agent` is advised for new assigned proposals in Agents
+orientation and fixed by the host's approval. Git worktrees live
 under the existing managed root as `agent-<stable agent id slug>`, one per
 agent/repository; batches take `agent/<slug>/<batch short id>` branches from
 the approved base, with a fresh session in the reused checkout. Reopened or

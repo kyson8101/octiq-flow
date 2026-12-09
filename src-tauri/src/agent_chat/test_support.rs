@@ -168,9 +168,6 @@ impl ChatSession {
             cut_off: CutOff::No,
             stop_unanswered: false,
             turn_stopped: false,
-            auto_plan_refused: false,
-            auto_plan_turn: AutoPlanTurn::default(),
-            auto_plan_attribution: AutoPlanAttribution::Ready,
             leaving: None,
             first_turn_held: false,
         }
@@ -354,15 +351,6 @@ impl ChatManager {
         let mut session = session.lock().unwrap();
         session.stdin.take();
         let _ = session.child.wait();
-    }
-
-    pub(crate) fn test_clean_turn_end(&self, key: &str) -> CleanTurnEnd {
-        let session = self.sessions.lock().unwrap().get(key).cloned().unwrap();
-        let mut session = session.lock().unwrap();
-        session.busy = true;
-        end_turn_for_auto_plan(self, key, key, &mut session, true, false)
-            .1
-            .unwrap()
     }
 
     /// End a stand-in from `test_launch`, as the chat ending would.

@@ -16,7 +16,7 @@ are read by `lib/runProgress` off the ledger this tab already holds.
   A failure's reason is `1 failed`, which says the state's word again
   beside `Failed`, so there the reason IS the word and the counts are what
   is left (`runProgress.stripLine`): `1 failed ▬▬ 10/22 · 2 working`. Needs
-  you keeps its word, and its reason (`1 decision`, `Plan to approve`) says
+  you keeps its word, and its reason (`1 decision`) says
   what is asked. A run with nothing to count draws no bar. What is spoken
   and the tooltip are whole, as before (`stripSpoken`, `stripTitle`).
 
@@ -27,7 +27,7 @@ are read by `lib/runProgress` off the ledger this tab already holds.
   there is no Tokens tile. Both fields are typed and read, so they appear
   when the host sends them.
 - **"Needs you" is a fact, decided in one place** (`lib/runWaits.runWaits`).
-  A wait is the person's when the plan has a revision to approve, when the
+  A wait is the person's when the
   page itself holds a card for the worker (permission, safety, question, an
   undelivered answer, a handover), or when the host says so: an open gate
   or a pending native decision whose `awaits` is `"person"`, and a task's
@@ -99,7 +99,7 @@ are read by `lib/runProgress` off the ledger this tab already holds.
   is a failure that waits on the person with nothing else waiting on them:
   every decision of the line is a failure's own (`RunStrip.failures`), the
   dot is the danger colour and the line's word is `1 failed`. Beside a card
-  or a plan it is Needs you, and what failed is still said (`2 decisions ·
+  it is Needs you, and what failed is still said (`2 decisions ·
   1 failed`). A failure its coordinator is fixing is neither: the line is
   Running, in grey, and says so only in its tooltip (`1 failure with the
   coordinator, which is fixing it: nothing is asked of you.`). On a host
@@ -120,11 +120,10 @@ are read by `lib/runProgress` off the ledger this tab already holds.
   or `No tasks left`, never `No tasks yet`.
 - **A task the host would refuse to start says what holds it**
   (`lib/taskHold`, one function for every surface that names a task's
-  state). Three things hold a task that has not started, each a fact the
+  state). Two things hold a task that has not started, each a fact the
   host sends and each said in the words of the host's own refusal:
   `stopped` (the person stopped its worker: `Stopped by you`, and only their
-  Start starts it again), `heldByPlan` (`Waiting for plan approval`), and
-  `heldByReopen` (`Reopened · notice not yet saved`: it was reopened and the
+  Start starts it again) and `heldByReopen` (`Reopened · notice not yet saved`: it was reopened and the
   notice of that is not confirmed on disk). None is a decision asked of the
   person: no Needs you, no count, no badge. The row sits with what has not
   started, first in its group, with a Held mark, the hold as its line and
@@ -156,7 +155,7 @@ are read by `lib/runProgress` off the ledger this tab already holds.
     failure on the strip, and its row offers the one start the host
     accepts, `Start it again` (`retryOf` the stopped attempt). The strip
     says `1 stopped` as its second count where no other run, failure or
-    worker takes it, with or without a plan to approve.
+    worker takes it.
 - **One reader decides whether the page may start a task**
   (`taskHold.startControl`, `startBlocker`). A task has at most one control
   that starts an attempt, and `StartButton` draws every one of them: `Start
@@ -165,9 +164,7 @@ are read by `lib/runProgress` off the ledger this tab already holds.
   attempt completed), `Start retry` (failed or blocked, with nothing open
   that holds it). A start the host would refuse stays on the page switched
   off (`aria-disabled`, no handler) with the reason beside it, asked in the
-  host's own order (`reserve_attempt_for`): the plan holds the task
-  (`heldByPlan`, which the host says of a failed or blocked task too), its
-  reopen is not told yet (`heldByReopen`), it was replaced. A run that is
+  host's own order (`reserve_attempt_for`): its reopen is not told yet (`heldByReopen`), it was replaced. A run that is
   stopped, closed, completed or archived offers none. A new control that
   starts an attempt is a `StartKind` there, never a button of its own:
   Task details used to offer an enabled `Start next attempt` on a reopened
@@ -326,8 +323,7 @@ are read by `lib/runProgress` off the ledger this tab already holds.
     danger colour (`data-tone`); nothing to count is left out, never "0/0".
   - `finishedWell.surfaces.test.tsx` asks every surface the same done and
     failed counts, one test per distinct shape: the host's four
-    `plan_after_*` and one that finished well, each beside a pending plan
-    and with no plan, plus two summary-read ledgers; then over the host's
+    `plan_after_*` and one that finished well, plus two summary-read ledgers; then over the host's
     failure ledgers (`failure_*`, `retry_executing`), where the rule lives
     in `runProgress` and `orchestration.failureMove` and every ledger is
     asked there (the counts, the row and the row as drawn), while the
@@ -351,7 +347,7 @@ are read by `lib/runProgress` off the ledger this tab already holds.
   A heading says what it counts (`groupHeading`): Needs you counts the
   decisions of its rows, like the strip (`Needs you · 2 decisions` for two
   cards of one worker), and the others their tasks (`Running · 4`, spoken
-  `Running, 4 tasks`). A decision of the run itself, its plan or a gate
+  `Running, 4 tasks`). A decision of the run itself, a gate
   with no task, is no row and is drawn in its own box above the groups.
   Finished is the only one that folds and starts folded; Finished and
   Planned show three rows and a line for the rest, which is a disclosure
@@ -417,8 +413,8 @@ are read by `lib/runProgress` off the ledger this tab already holds.
   A new row opens on `Steps`: the checklist with its current step and its
   count line; a task with no reported steps says `No steps reported yet`
   there. Returning to a cached chat restores the person's chosen tab.
-  `Details` is every other field: the plan card
-  (project, branch, work directory, worktree, owner, model, effort, size,
+  `Details` is every other field: the task's card (`TaskPlanCard`:
+  project, branch, work directory, worktree, owner, model, effort, size,
   problem, goal, acceptance), peer help and the Task details disclosure.
   Once the row's attempt has reported on the criteria (`attempt.criteria`,
   read only through `lib/taskCriteria`), each acceptance line carries a
@@ -453,43 +449,6 @@ are read by `lib/runProgress` off the ledger this tab already holds.
   `chatWorkflow.chatSnapshot` keeps everything `runWaits` reads for the
   chat's runs, the native decisions included; a field added to that
   reading is kept there too.
-- **What the plan holds is the task's to say** (`taskHeldByPlan`): a task
-  is `Waiting for plan approval`, and a mission with a pending plan is a
-  draft, only while the host's `heldByPlan` says the plan holds it. A host
-  that sends the field for no task of the run leaves both reading the
-  run's own approval, as before.
-- **A plan waiting for approval never hides work the person must see, and
-  never says nothing can start while the host would start something.** Two
-  facts, two readers, and neither stands in for the other:
-  - *Whether the plan stands in for the run's rows* is asked of the rows
-    themselves (`runProgress.planStandsIn`): every row is done (completed
-    without a failed check), closed (cancelled or replaced), or has not
-    started because the plan holds it. A task that failed, is blocked,
-    completed with a failed check, was stopped by the person, is running,
-    waits on anybody, or is approved and waiting its turn is a row, and the
-    plan is then drawn beside the rows and the run's totals: what failed
-    by whose move it is (under Needs you in the danger colour when it is
-    the person's), a stopped task with `Stopped by you` and its `Start it
-    again`. A mission draws its rows always, and
-    its totals by this rule too. `planHoldsRun` counted failed,
-    completed-with-a-failed-check and stopped as finished, and hid all
-    three behind the card.
-  - *Whether nothing starts* is the host's to say
-    (`taskHold.planHoldsEveryStart`): only while nothing is running and
-    `heldByPlan` is true of every task that could take a worker (unstarted,
-    failed or blocked; a completed, cancelled or replaced task takes none).
-    Then the card says `No worker starts until you approve.` and the line
-    under it `The tasks start once the plan above is approved.`; otherwise
-    `What you approved before goes on. The rest waits for this.` and `The
-    tasks you have not approved start once the plan above is approved. The
-    ones you approved before go on.` A mission is a Draft only while this
-    holds. The host starts a retry of an approved task that failed while
-    the plan waits, and the card used to say no worker starts.
-  A new place that chooses between the plan and the rows asks the first; a
-  new sentence about what starts asks the second. A host that says
-  `heldByPlan` of no task reads as before for the sentence (a pending plan
-  holds every start) and for an unstarted task's row; a task of its that
-  failed, is blocked or was stopped is a row all the same.
 - **Whether an attempt can go on is the host's sentence, not the page's**
   (`runWaits.decisionSummary`). `continuation: "unavailable"` was read as
   `cannot resume; a new attempt is needed`. The host sends it for a safety
@@ -646,7 +605,7 @@ starts or decides something takes the ones that apply:
   control** (`lib/inFlight`: `once`, `useInFlight`). A control unmounts: a
   panel is shut and opened, a view is switched, a second surface draws the
   same thing. A request that is out is kept outside every component, under
-  a key that names the thing (`planFlight(chat)`, `gateFlight(gate)`). The
+  a key that names the thing (`gateFlight(gate)`, `taskFlight(task)`). The
   sender takes the key in the same step as it asks and refuses while it is
   taken, and every control for that thing draws itself from it. A new
   action that must not be sent twice is sent through `once`; `busy` in a

@@ -82,7 +82,7 @@ export type ProgressRow = {
    *  for a task that is not in failure. */
   failure: RowFailure | null;
   /** What holds a task that has not started, when the host would refuse a
-   *  start of it (`lib/taskHold`): the person's stop, the plan, a reopen
+   *  start of it (`lib/taskHold`): the person's stop, a reopen
    *  whose notice is not confirmed yet. Its label is the row's `why`. */
   hold: TaskHold | null;
   /** The worker's checklist as counts. */
@@ -133,8 +133,6 @@ export type RunStrip = {
    *  says is the person's, or the gate its coordinator opened about it. When
    *  every decision is one, the line's state is `failed`. */
   failures: number;
-  /** The only thing waiting on the person is the plan. */
-  planOnly: boolean;
   failed: number;
   /** Tasks the person stopped and has not started again: said on the line
    *  only where no failure, worker or other run takes the second count. */
@@ -281,7 +279,7 @@ export function tasksLabel(tasks: { done: number; total: number }): string {
 
 /** What a row under Needs you says, by what is waiting. */
 const PERSON_WORD: Record<WaitKind, string> = {
-  plan: "Plan to approve", gate: "Asks a decision", failure: "Failed", question: "Asks a question", delivery: "Answer not delivered",
+  gate: "Asks a decision", failure: "Failed", question: "Asks a question", delivery: "Answer not delivered",
   permission: "Awaiting approval", safety: "Awaiting review", native: "Awaiting review", outage: "Safety check was down",
   handover: "Asks a handover",
 };
@@ -488,7 +486,7 @@ export function progressRow(
 ): ProgressRow {
   const attempt = currentAttempt(snapshot, task);
   const mineWaits = waits.tasks.get(task.id) ?? NO_WAITS;
-  const hold = taskHold(task, run, snapshot.tasks, now);
+  const hold = taskHold(task, snapshot.tasks, now);
   const reading = taskReading(run, task, attempt, mineWaits, hold);
   const group = groupOf(task, reading.state);
   // What the row says of its failure, with the start the page would offer
@@ -535,23 +533,6 @@ export function progressRow(
     tokens: sumUsage(mine),
     context: live && attempt && task.activeAttemptId === attempt.id ? contextPercent(attempt.context) : null,
   };
-}
-
-/** Whether a plan waiting for the person may stand in for the run's rows:
- *  only when there is nothing else they would be shown. That is asked of the
- *  rows themselves, so it cannot disagree with them: every task is finished
- *  (completed without a failed check), closed (cancelled or replaced), or
- *  has not started because the plan holds it. A task that failed, is
- *  blocked, completed with a failed check, was stopped by the person, is
- *  running, waits on anybody, or is approved and merely waiting its turn is
- *  a row they have to see, and the plan is then drawn beside the rows and
- *  the run's totals. */
-export function planStandsIn(
-  run: Pick<OrchestrationRun, "planApproval">,
-  rows: readonly Pick<ProgressRow, "state" | "hold">[],
-): boolean {
-  if (run.planApproval?.status !== "pending") return false;
-  return rows.every((row) => row.state === "done" || row.state === "closed" || (row.state === "planned" && row.hold?.kind === "plan"));
 }
 
 /** Rows in the order a group lists them. The ledger's order is kept, which
@@ -606,7 +587,7 @@ export function groupHeading(group: ProgressGroup): { label: string; spoken: str
 
 /** The counts beside the bar: the reason for the state first, said whole,
  *  then one more. A zero is left out. */
-function stripSide(strip: Pick<RunStrip, "state" | "needs" | "planOnly" | "failed" | "stopped" | "working" | "runs">, elapsedMs: number | null): StripSide[] {
+function stripSide(strip: Pick<RunStrip, "state" | "needs" | "failed" | "stopped" | "working" | "runs">, elapsedMs: number | null): StripSide[] {
   const workers: StripSide | null = strip.working ? { text: `${strip.working} working`, strong: false } : null;
   // Beside decisions of other kinds, what failed is still said: it is one
   // of them, and the only one that is a failure.
@@ -615,11 +596,11 @@ function stripSide(strip: Pick<RunStrip, "state" | "needs" | "planOnly" | "faile
   // them, and the count is what keeps the others from being forgotten.
   const runs: StripSide | null = strip.runs > 1 ? { text: `${strip.runs} runs`, strong: false } : null;
   // A task the person stopped is theirs to start again. It takes a count
-  // only where nothing more urgent does, so a plan to approve, or a run
+  // only where nothing more urgent does, so a run
   // that is otherwise quiet, does not leave it out of the line.
   const stopped: StripSide | null = strip.stopped ? { text: `${strip.stopped} stopped`, strong: false } : null;
   const side: (StripSide | null)[] = strip.state === "needs"
-    ? [{ text: strip.planOnly ? "Plan to approve" : plural(strip.needs, "decision", "decisions"), strong: true }, runs ?? failed ?? workers ?? stopped]
+    ? [{ text: plural(strip.needs, "decision", "decisions"), strong: true }, runs ?? failed ?? workers ?? stopped]
     : strip.state === "failed" ? [{ text: `${strip.failed} failed`, strong: true }, runs ?? workers ?? stopped]
     : strip.state === "done" ? [elapsedMs !== null && elapsedMs > 0 ? { text: minutesLabel(elapsedMs), strong: false } : null, runs]
     : [workers, runs ?? stopped];
@@ -631,8 +612,7 @@ function stripSide(strip: Pick<RunStrip, "state" | "needs" | "planOnly" | "faile
  *
  *  A failure's reason is "1 failed", which says the state's own word again
  *  beside "Failed". So there the reason is the word, and the counts are what
- *  is left. Needs you keeps its word: its reason ("1 decision", "Plan to
- *  approve") says what is asked, not the state a second time. What is spoken
+ *  is left. Needs you keeps its word: its reason ("1 decision") says what is asked, not the state a second time. What is spoken
  *  and what the tooltip says are not this function's: they stay whole. */
 export function stripLine(strip: Pick<RunStrip, "state" | "word" | "side">): { word: string; side: StripSide[] } {
   const [reason, ...rest] = strip.side;
@@ -690,7 +670,7 @@ export function runCounts(
 ): { done: number; total: number; failed: number } {
   return runTally(run, snapshot.tasks.filter((task) => task.runId === run.id).map((task) => {
     // A hold only ever says "held": whether one has lasted is not asked.
-    const hold = taskHold(task, run, snapshot.tasks, 0);
+    const hold = taskHold(task, snapshot.tasks, 0);
     const { state } = taskReading(run, task, currentAttempt(snapshot, task), waits.tasks.get(task.id) ?? NO_WAITS, hold);
     // As a row carries it: a hold is the reading of a planned task only.
     return { task, state, hold: state === "planned" ? hold : null };
@@ -759,7 +739,7 @@ export function runProgress(
       ...holdNotes(rows),
     ].filter((note): note is string => !!note);
     const stopped = rows.filter((row) => row.hold?.kind === "stopped").length;
-    const counts = { state, needs, failures, planOnly: needs === 1 && waits.person[0].kind === "plan", failed, stopped, working, runs: 1 };
+    const counts = { state, needs, failures, failed, stopped, working, runs: 1 };
     // Neither done nor failed and not running either: its capacity wait, or
     // a run that ended on a failed check nobody is asked about.
     const shown = state === "running" ? shownRunStatus(run, tasks) : null;
@@ -828,13 +808,11 @@ export function chatStrip(
     ?? live[0];
   const needs = live.reduce((sum, item) => sum + item.strip.needs, 0);
   const failures = live.reduce((sum, item) => sum + item.strip.failures, 0);
-  const asking = live.filter((item) => item.strip.needs > 0);
   // Asked of every run's decisions, like the count: a failure in one run
   // and a card in another is "Needs you", and two failures are both said.
   const state: StripState = needs ? (failures === needs ? "failed" : "needs") : picked.strip.state;
   const counts = {
     state, needs, failures,
-    planOnly: needs === 1 && asking[0].strip.planOnly,
     // What failed and waits on the person is counted across the runs, like
     // the decisions it is among. Anything else is the drawn run's own.
     failed: failures ? live.reduce((sum, item) => sum + (item.strip.failures ? item.strip.failed : 0), 0) : picked.strip.failed,

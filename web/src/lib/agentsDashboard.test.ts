@@ -2,11 +2,11 @@ import { describe, expect, it, vi } from "vitest";
 
 vi.mock("./bridge", () => ({ bridge: { invoke: async () => [] } }));
 import {
-  agentRoster, orgChart, pendingPlan, rosterSummary, teamBadge, workingTaskCount,
+  agentRoster, orgChart, rosterSummary, teamBadge, workingTaskCount,
   type ChatActivity, type LeadRecord, type RosterInput,
 } from "./agentsDashboard";
 import {
-  EMPTY_ORCHESTRATION, taskHeldByPlan,
+  EMPTY_ORCHESTRATION,
   type OrchestrationAttempt, type OrchestrationRun, type OrchestrationSnapshot, type OrchestrationTask,
 } from "./orchestration";
 import type { TeamAgent } from "./agentsMode";
@@ -18,7 +18,7 @@ const agent = (id: string, name: string, over: Partial<TeamAgent> = {}): TeamAge
 const run = (over: Partial<OrchestrationRun> = {}): OrchestrationRun => ({
   id: "run_1", objective: "Ship", coordinatorChatKey: "chat:lead", workspaceId: "home", rootPath: "/r",
   status: "running", maxConcurrent: 2, createdAt: 1, updatedAt: 1,
-  planApproval: { status: "approved", requestedAt: 1, decidedAt: 2 }, ...over,
+  ...over,
 });
 
 const task = (id: string, status: OrchestrationTask["status"], assignee?: string, over: Partial<OrchestrationTask> = {}): OrchestrationTask => ({
@@ -218,53 +218,15 @@ describe("agents dashboard", () => {
     expect(rows.bo.state).toBe("idle");
   });
 
-  it("holds tasks of a plan awaiting approval as waiting, and the lead as the one who needs you", () => {
+  it("says the lead needs the person while its chat waits on them, and leaves its task's state to the task", () => {
     const leads: LeadRecord[] = [{ chatKey: "chat:lead", leadId: "ada", leadName: "Ada", projectId: "p1", createdAt: 1 }];
     const rows = byId(roster({
-      leads,
-      snapshot: snap({ runs: [run({ planApproval: { status: "pending", requestedAt: 1 } })], tasks: [task("a", "pending", "bo")] }),
+      leads, waitingOn: (key) => key === "chat:lead" ? 1 : 0,
+      snapshot: snap({ tasks: [task("a", "pending", "bo")] }),
     }));
-    expect(rows.ada).toMatchObject({ state: "needs_you", stateLabel: "Plan awaiting approval" });
+    expect(rows.ada).toMatchObject({ state: "needs_you", stateLabel: "Needs your answer" });
     expect(rows.ada.activities[0]).toMatchObject({ kind: "lead", chatKey: "chat:lead", project: { name: "octiq-flow" } });
-    expect(rows.bo).toMatchObject({ state: "queued", stateLabel: "Waiting for plan approval" });
-  });
-
-  it("says a task waits for plan approval only when the host says the plan holds that task", () => {
-    // A plan that went back for approval for one task's sake: the task the
-    // person already approved is not held by it.
-    const pending = run({ planApproval: { status: "pending", requestedAt: 1 } });
-    const label = (tasks: OrchestrationTask[]) => {
-      const rows = byId(roster({ snapshot: snap({ runs: [pending], tasks }) }));
-      return [rows.ada?.stateLabel, rows.bo?.stateLabel];
-    };
-    expect(label([task("a", "ready", "ada", { heldByPlan: false }), task("b", "pending", "bo", { heldByPlan: true })]))
-      .toEqual(["Ready to start", "Waiting for plan approval"]);
-    // A host that sends the field only where it is true: the task without it
-    // is not held, because another task of the run says the host speaks it.
-    expect(label([task("a", "pending", "ada"), task("b", "ready", "bo", { heldByPlan: true })]))
-      .toEqual(["Queued", "Waiting for plan approval"]);
-    // A host that does not say at all: every unstarted task of the pending
-    // plan reads as before.
-    expect(label([task("a", "ready", "ada"), task("b", "pending", "bo")]))
-      .toEqual(["Waiting for plan approval", "Waiting for plan approval"]);
-    // Held with the plan already approved (a task added later): the host's
-    // word, not the run's.
-    const approved = run({ planApproval: { status: "approved", requestedAt: 1 } });
-    expect(byId(roster({ snapshot: snap({ runs: [approved], tasks: [task("a", "ready", "ada", { heldByPlan: true })] }) })).ada.stateLabel)
-      .toBe("Waiting for plan approval");
-  });
-
-  it("reads who holds a task from the task, then its run's other tasks, then the run", () => {
-    const pending = { planApproval: { status: "pending" as const, requestedAt: 1 } };
-    const of = (heldByPlan?: boolean, runId = "r") => ({ runId, ...(heldByPlan === undefined ? {} : { heldByPlan }) });
-    expect(taskHeldByPlan(of(true), {}, [])).toBe(true);
-    expect(taskHeldByPlan(of(false), pending, [])).toBe(false);
-    expect(taskHeldByPlan(of(), pending, [of(), of(true)])).toBe(false);
-    // Another run's tasks say nothing about this one.
-    expect(taskHeldByPlan(of(), pending, [of(true, "other")])).toBe(true);
-    expect(taskHeldByPlan(of(), pending, [of()])).toBe(true);
-    expect(taskHeldByPlan(of(), {}, [of()])).toBe(false);
-    expect(taskHeldByPlan(of(), undefined, [])).toBe(false);
+    expect(rows.bo).toMatchObject({ state: "queued", stateLabel: "Queued" });
   });
 
   it("reads a direct lead conversation's turn: working while busy, idle once it ends", () => {
@@ -350,21 +312,6 @@ describe("agents dashboard", () => {
     expect(rows.some((row) => row.id === "gone")).toBe(false);
   });
 
-  it("finds the plan waiting in this chat, and only a live one", () => {
-    const pending = run({ planApproval: { status: "pending", requestedAt: 1 } });
-    const snapshot: OrchestrationSnapshot = { ...EMPTY_ORCHESTRATION, runs: [pending], tasks: [task("a", "ready", "ada")] };
-    expect(pendingPlan(snapshot, "chat:lead")?.tasks).toHaveLength(1);
-    expect(pendingPlan(snapshot, "chat:lead")?.approvable).toBe(true);
-    // F3: a pending plan the lead has put no task on yet. Its card is still
-    // drawn (it says the lead is drafting), and nothing awaits approval.
-    const empty = pendingPlan({ ...snapshot, tasks: [] }, "chat:lead");
-    expect(empty).toMatchObject({ tasks: [], approvable: false });
-    // The same for a plan whose only task the lead withdrew.
-    expect(pendingPlan({ ...snapshot, tasks: snapshot.tasks.map((item) => ({ ...item, status: "cancelled" as const })) }, "chat:lead")?.approvable).toBe(false);
-    expect(pendingPlan(snapshot, "chat:other")).toBeNull();
-    expect(pendingPlan({ ...snapshot, runs: [{ ...pending, status: "stopped" }] }, "chat:lead")).toBeNull();
-    expect(pendingPlan({ ...snapshot, runs: [run()] }, "chat:lead")).toBeNull();
-  });
 });
 
 describe("working tasks, for the chat row's running ring", () => {

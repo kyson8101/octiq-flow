@@ -323,50 +323,6 @@ pub struct WorkspaceProposal {
     pub proposed_at: i64,
 }
 
-/// The person's vocabulary; storage fixes the actual workflow mode separately.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum WorkspaceChoice {
-    Agent,
-    Worktree,
-    Checkout,
-}
-
-impl WorkspaceChoice {
-    pub(super) fn of(mode: WorkspaceMode) -> Self {
-        if mode == WorkspaceMode::Agent {
-            Self::Agent
-        } else if mode.is_worktree() {
-            Self::Worktree
-        } else {
-            Self::Checkout
-        }
-    }
-
-    fn mode(self, run: &Run) -> WorkspaceMode {
-        match self {
-            Self::Agent => WorkspaceMode::Agent,
-            Self::Checkout => WorkspaceMode::Direct,
-            Self::Worktree if run.workspace_mode == WorkspaceMode::Mission => {
-                WorkspaceMode::Mission
-            }
-            Self::Worktree => WorkspaceMode::Worktree,
-        }
-    }
-}
-
-/// Snapshot only: never stored or accepted back from a caller.
-#[derive(Clone, Debug, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct WorkspaceChoiceFact {
-    pub advised: WorkspaceChoice,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub chosen: Option<WorkspaceChoice>,
-    pub options: Vec<WorkspaceChoice>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub only_checkout_because: Option<String>,
-}
-
 fn advised_first_mode(run: &Run, task: &Task) -> WorkspaceMode {
     if task
         .workspace_proposal
@@ -390,120 +346,6 @@ pub(super) fn advised_mode(run: &Run, task: &Task) -> WorkspaceMode {
         run.workspace_mode,
         task_root(run, task.destination.as_ref()),
     )
-}
-
-pub(super) fn choice_fact(run: &Run, task: &Task, git: bool) -> WorkspaceChoiceFact {
-    WorkspaceChoiceFact {
-        advised: if !git {
-            WorkspaceChoice::Checkout
-        } else {
-            WorkspaceChoice::of(advised_first_mode(run, task))
-        },
-        chosen: task
-            .approved
-            .as_ref()
-            .and_then(|a| a.workspace_mode)
-            .map(WorkspaceChoice::of),
-        options: if git && advised_first_mode(run, task) == WorkspaceMode::Agent {
-            vec![
-                WorkspaceChoice::Agent,
-                WorkspaceChoice::Worktree,
-                WorkspaceChoice::Checkout,
-            ]
-        } else if git {
-            vec![WorkspaceChoice::Worktree, WorkspaceChoice::Checkout]
-        } else {
-            vec![WorkspaceChoice::Checkout]
-        },
-        only_checkout_because: (!git)
-            .then(|| "This folder has no Git history, so a worktree cannot be created.".into()),
-    }
-}
-
-/// Validate and plan every override and checkout-only default before the
-/// approval changes anything.
-pub(super) fn apply_choices(
-    data: &mut Stored,
-    run_id: &str,
-    waiting: &BTreeSet<String>,
-    choices: &BTreeMap<String, WorkspaceChoice>,
-) -> Result<(), String> {
-    let run = data.runs.get(run_id).ok_or("The run does not exist.")?;
-    let mut choices = choices.clone();
-    for id in waiting {
-        let task = data.tasks.get(id).ok_or("The task does not exist.")?;
-        // An omitted choice accepts the only available option, even when an
-        // explicit Worktree run left an invalid proposal. Persisted workspaces
-        // and approvals keep their allocation; this only plans new work.
-        if !choices.contains_key(id)
-            && task.approved_at.is_none()
-            && task.approved.is_none()
-            && task.workspace.is_none()
-            && task.active_attempt_id.is_none()
-            && !task_has_attempt(data, id)
-            && !workflow::has_git(task_root(run, task.destination.as_ref()))
-        {
-            choices.insert(id.clone(), WorkspaceChoice::Checkout);
-        }
-    }
-    let mut proposals = Vec::new();
-    for (id, choice) in &choices {
-        let task = data
-            .tasks
-            .get(id)
-            .filter(|t| t.run_id == run_id && waiting.contains(id))
-            .ok_or("A workspace choice names a task outside the plan revision being approved.")?;
-        if task.approved_at.is_some()
-            || task.approved.is_some()
-            || task.workspace.is_some()
-            || task.active_attempt_id.is_some()
-            || task_has_attempt(data, id)
-        {
-            return Err(
-                "A workspace choice cannot change an already approved or started task.".into(),
-            );
-        }
-        let root = task_root(run, task.destination.as_ref());
-        if matches!(choice, WorkspaceChoice::Worktree | WorkspaceChoice::Agent)
-            && !workflow::has_git(root)
-        {
-            return Err("This task's folder has no Git history; choose Current checkout.".into());
-        }
-        let mode = choice.mode(run);
-        let old = task.workspace_proposal.as_ref();
-        let plan = if old
-            .and_then(|p| p.plan.as_ref())
-            .is_some_and(|p| p.mode == mode)
-        {
-            old.unwrap().plan.clone().unwrap()
-        } else {
-            if mode == WorkspaceMode::Agent {
-                let agent = task
-                    .assignee
-                    .as_ref()
-                    .ok_or("Agent workspace mode requires a registered assignee.")?;
-                workflow::agent_plan(root, "", &agent.id, "batch_pending", None)?
-            } else {
-                workflow::plan(root, "", workspace_key(run, id, mode), mode)?
-            }
-        };
-        let conflict = workflow::occupied(&plan);
-        proposals.push((
-            id.clone(),
-            WorkspaceProposal {
-                new_branch: plan.managed && conflict.is_none(),
-                conflict,
-                plan: Some(plan),
-                error: None,
-                provisional: false,
-                proposed_at: now_ms(),
-            },
-        ));
-    }
-    for (id, proposal) in proposals {
-        data.tasks.get_mut(&id).unwrap().workspace_proposal = Some(proposal);
-    }
-    Ok(())
 }
 
 /// Approval alone selects a task's mode. A legacy allocation flag never
@@ -927,7 +769,7 @@ impl OrchestrationStore {
                 && writable
                 && launch.new_worktree == Some(false)
             {
-                return Err("A first writing attempt in Auto mode uses an isolated worktree. Choose Current checkout on the plan card to edit it directly.".into());
+                return Err("A first writing attempt in Auto mode uses an isolated worktree. Set the run's workspace mode to Direct to edit the checkout directly.".into());
             }
             let root = task_root(run, task.destination.as_ref());
             // What the person approved is what gets allocated. A task from

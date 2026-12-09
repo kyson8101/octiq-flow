@@ -7,7 +7,7 @@ import statusCss from "./ChatStatus.css?raw";
 
 const strip = (over: Partial<RunStrip> = {}): RunStrip => ({
   state: "running", word: "Running", done: 13, total: 22, percent: 59, label: "13/22",
-  side: [{ text: "4 working", strong: false }], live: true, needs: 0, failures: 0, planOnly: false, failed: 0, stopped: 0, working: 4, runs: 1,
+  side: [{ text: "4 working", strong: false }], live: true, needs: 0, failures: 0, failed: 0, stopped: 0, working: 4, runs: 1,
   notes: [], signature: "run_1:running:13/22:0:0", ...over,
 });
 
@@ -96,11 +96,11 @@ describe("the run's line above the composer", () => {
 
   it("draws no bar for a run with nothing to count, and says why in the count's place", () => {
     const html = render(strip({
-      state: "needs", word: "Needs you", done: 0, total: 0, percent: 0, label: "No tasks yet", live: false, needs: 1, planOnly: true,
-      side: [{ text: "Plan to approve", strong: true }],
+      state: "needs", word: "Needs you", done: 0, total: 0, percent: 0, label: "No tasks yet", live: false, needs: 1,
+      side: [{ text: "1 decision", strong: true }],
     }));
     expect(html).not.toContain("run-strip-meter");
-    expect(words(html)).toBe("Needs you No tasks yet · Plan to approve");
+    expect(words(html)).toBe("Needs you No tasks yet · 1 decision");
   });
 
   it("is one button that opens the agents, and one that hides the line", () => {

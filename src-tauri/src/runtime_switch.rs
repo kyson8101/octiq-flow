@@ -589,7 +589,7 @@ fn try_settle_now(
                 return Ok(false);
             }
             manager.questions.detach_launch(&old.launch_id);
-            manager.revoke_auto_plan(key);
+            manager.revoke_launch(key);
             stop_process(manager, key, &mut old);
             drop(old);
             sessions.remove(key);
@@ -876,7 +876,7 @@ fn apply_with(
             return;
         };
         manager.questions.detach_launch(&old.launch_id);
-        manager.revoke_auto_plan(session_key);
+        manager.revoke_launch(session_key);
         let next = manager.take_queued_turn(session_key);
         if let Ok(mut handoffs) = manager.handoffs.lock() {
             handoffs.insert(session_key.to_string());

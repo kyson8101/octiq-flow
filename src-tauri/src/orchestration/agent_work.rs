@@ -11,7 +11,7 @@
 //! - it is the agent's and the host is preparing or cleaning up its
 //!   workspace;
 //! - it is a peer request in flight that the agent asked for or is asked to
-//!   do: waiting on the plan card, ready, running, or one of the above.
+//!   do: waiting on dependencies, ready, running, or one of the above.
 //!
 //! Two more things are work in progress that no task records (review of
 //! 018a40a, H4), asked of the conversations the agent speaks in as itself
@@ -119,7 +119,7 @@ impl AgentWork {
 /// (`reserve_attempt_for`).
 pub(super) fn gone_reason(name: &str) -> String {
     format!(
-        "{name} is no longer a registered agent: it was removed, and nothing starts as an agent that is gone. Hand this task to another agent with orchestration_task_reassign, which goes to the person on the plan card."
+        "{name} is no longer a registered agent: it was removed, and nothing starts as an agent that is gone. Hand this task to another agent with orchestration_task_reassign, which the host fixes as handed over."
     )
 }
 

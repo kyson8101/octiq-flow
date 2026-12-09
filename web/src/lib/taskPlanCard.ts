@@ -1,4 +1,4 @@
-// The standard plan card: every task in a plan answers the same questions in
+// The standard task card: every task in a run answers the same questions in
 // the same order, as labels and short values rather than prose.
 //
 //   where    project · branch · work directory · worktree
@@ -13,8 +13,6 @@
 // state chip, on the Worktree row, says how far that has got — Planned,
 // Confirmed, Removed, or Conflict — so the rows above it are not each tagged.
 import { modelFromReported } from "./agentProviders";
-import { planDestination } from "./planReview";
-import { CHECKOUT_WRITER_NOTE, readWorkspaceChoice, WORKSPACE_CHOICE_LABEL, type WorkspaceChoice } from "./workspaceChoice";
 import type { OrchestrationAttempt, OrchestrationRun, OrchestrationTask } from "./orchestration";
 
 export type CardState = "confirmed" | "planned" | "pending" | "removed" | "conflict" | "unplanned";
@@ -54,36 +52,12 @@ export function taskCardRows(
   run: Pick<OrchestrationRun, "workspaceId" | "rootPath">,
   attempt?: OrchestrationAttempt | null,
   projectName?: (id: string) => string | undefined,
-  selected?: WorkspaceChoice,
 ): CardRow[] {
   const where = planDestination(task, run, projectName);
   const rows: CardRow[] = [
     { key: "project", label: "Project", value: where.project, copy: { text: where.path, name: "project path" } },
   ];
   rows.push(...whereRows(task, attempt));
-  const choice = readWorkspaceChoice(task);
-  if (choice) {
-    const value = choice.chosen ?? selected ?? choice.advised;
-    const changed = !choice.chosen && value !== choice.advised && !task.workspace;
-    // A local override has no host proposal yet. Do not label the advised
-    // worktree's branch/path as the selected checkout (or the reverse).
-    if (changed) {
-      for (const row of rows) {
-        if (row.key === "branch" || row.key === "directory") {
-          row.value = row.key === "directory" && value === "checkout" ? where.path : "Planned on approval";
-          row.copy = undefined;
-          row.code = row.key === "directory" && value === "checkout";
-        }
-      }
-    }
-    const row = rows.find((row) => row.key === "worktree");
-    const worktree: CardRow = {
-      key: "worktree", label: "Worktree", value: WORKSPACE_CHOICE_LABEL[value], state: row?.state,
-      note: [choice.onlyCheckoutBecause, value === "checkout" && choice.writer ? CHECKOUT_WRITER_NOTE : undefined, changed ? undefined : row?.note].filter(Boolean).join(" ") || undefined,
-    };
-    if (row) Object.assign(row, worktree);
-    else rows.push(worktree);
-  }
 
   const worker = task.worker;
   rows.push({ key: "owner", label: "Owner", value: task.assignee?.name ?? "Chosen by the lead" });
@@ -93,8 +67,7 @@ export function taskCardRows(
     rows.push({ key: "model", label: "Model", value: model });
     if (worker.effort) rows.push({ key: "effort", label: "Effort", value: worker.effort });
   }
-  // Also part of what is approved: this task judges, and only its pass
-  // releases what depends on it.
+  // This task judges, and only its pass releases what depends on it.
   if (task.kind && task.kind !== "work") {
     const name = { check: "Check", review: "Review", acceptance: "Acceptance check" }[task.kind];
     rows.push({ key: "kind", label: "Kind", value: `${name}: settles only with a pass or fail verdict; only a pass releases what depends on it` });
@@ -163,6 +136,25 @@ function whereRows(task: OrchestrationTask, attempt?: OrchestrationAttempt | nul
       : proposal?.provisional ? "Provisional: a read-only worker runs in the current checkout instead." : undefined,
   });
   return rows;
+}
+
+/** Where a task runs: its own destination, else the run's checkout (every
+ *  task made before destinations existed). `repository` is a folder name,
+ *  `path` the full one for a tooltip. */
+export function planDestination(
+  task: OrchestrationTask,
+  run: Pick<OrchestrationRun, "workspaceId" | "rootPath">,
+  projectName?: (id: string) => string | undefined,
+): { project: string; repository: string; path: string } {
+  const path = task.destination?.repository ?? run.rootPath;
+  const project = task.destination?.projectName
+    ?? projectName?.(run.workspaceId)
+    ?? "This project";
+  return { project, repository: folderName(path), path };
+}
+
+function folderName(path: string): string {
+  return path.split(/[\\/]/).filter(Boolean).pop() ?? path;
 }
 
 /** Where an attempt ran, straight off the attempt, for a task with no plan. */

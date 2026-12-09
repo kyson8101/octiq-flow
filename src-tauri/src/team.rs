@@ -66,7 +66,7 @@ pub struct TeamAgent {
     /// browser and computer-use route (the `cua_repl` / `node_repl` servers and
     /// the plugins that carry them) instead of the isolation every worker
     /// starts with. It widens what a worker can do, so the person approves it
-    /// on the card. Off in files written before it existed.
+    /// on the card that registers the agent. Off in files written before it existed.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub desktop_tools: bool,
     /// Claude and Codex only: the person's own MCP servers, by the name their
@@ -1391,7 +1391,7 @@ fn peer_request_brief(limit: usize, per: &str) -> String {
         DEFAULT_MINUTES, MAX_MINUTES, MAX_REQUEST_CHARS, TIME_LIMIT_TERMS,
     };
     format!(
-        " Work is orchestration_peer_request: one bounded piece of work a teammate fits better than you, with a defined result. Pass peer (their id or name), title, request (the work, at most {MAX_REQUEST_CHARS} characters), output (the result you expect back), and optionally project, repository and maxMinutes (default {DEFAULT_MINUTES}, at most {MAX_MINUTES}: minutes of {TIME_LIMIT_TERMS}). It becomes one task for that teammate, running as their own registered agent where they may work, and it waits on the plan card: nothing starts until the person approves it. Their report comes back to you and stays on the task in orchestration_snapshot. It changes nobody's manager. At most {limit} {per}; a peer request cannot be split or passed on."
+        " Work is orchestration_peer_request: one bounded piece of work a teammate fits better than you, with a defined result. Pass peer (their id or name), title, request (the work, at most {MAX_REQUEST_CHARS} characters), output (the result you expect back), and optionally project, repository and maxMinutes (default {DEFAULT_MINUTES}, at most {MAX_MINUTES}: minutes of {TIME_LIMIT_TERMS}). It becomes one task for that teammate, running as their own registered agent where they may work, and the host starts it at once as asked. Their report comes back to you and stays on the task in orchestration_snapshot. It changes nobody's manager. At most {limit} {per}; a peer request cannot be split or passed on."
     )
 }
 
@@ -2537,8 +2537,8 @@ fn lead_brief(
 1. Do it yourself: it fits your role and is one coherent piece of work. Do it directly in this chat. Do not create an orchestration run.\n\
 2. Pass it on: one of your direct reports fits it clearly better. Delegate the whole task to them as one task.\n\
 3. Split it: it has separable parts. Split it into tasks and give each to the best-suited direct report. You may keep a part for yourself and do it in this chat, but never write in a checkout a worker has.\n\n\
-To pass on or split, call orchestration_run_create once with objective = the task, workspaceMode \"auto\" and workerDefaults {{\"access\": \"auto\"}}, then follow the masterBrief it returns. Create each task with orchestration_task_create and set `assignee` to the agent's id. The host applies that agent's provider, model and access, and its effort unless you pass `effort`. Choose effort by the task's size and risk; the person approves it on the plan card. You can assign only to your direct reports, listed below; the host refuses anyone else. A report that manages agents of its own may split its task once more among them; nothing goes deeper than that.{routing}\n\n\
-The person approves your plan before any worker starts. Create every task first, then reply with the plan as one short list (task, who, project and repository, why) and end your turn. The host starts the workers once the person approves. If they ask for changes, adjust the plan and end your turn again; a task added after approval waits for the person to approve it too. After that, the host tells you when work reports. When every task is complete, check the results and tell the person the outcome.\n\n\
+To pass on or split, call orchestration_run_create once with objective = the task, workspaceMode \"auto\" and workerDefaults {{\"access\": \"auto\"}}, then follow the masterBrief it returns. Create each task with orchestration_task_create and set `assignee` to the agent's id. The host applies that agent's provider, model and access, and its effort unless you pass `effort`. Choose effort by the task's size and risk. You can assign only to your direct reports, listed below; the host refuses anyone else. A report that manages agents of its own may split its task once more among them; nothing goes deeper than that.{routing}\n\n\
+Workers start as soon as their task is created and its dependencies allow, so create each task deliberately and in order: review tasks and tasks that depend on others after the work they wait for. If the person asks for changes, revise or add tasks; a stopped task stays stopped until the person starts it. The host tells you when work reports. When every task is complete, check the results and tell the person the outcome.\n\n\
 Your direct reports:\n{roster}"
         )
     };

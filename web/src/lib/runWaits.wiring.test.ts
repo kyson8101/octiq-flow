@@ -37,10 +37,6 @@ const SITES: { name: string; has: RegExp }[] = [
   // The chat list and the run panel, which take it from the context.
   { name: "the context's held", has: /makePendingActionsView\(pendingByRow\(pendingList\), pendingTasks, pendingHeld, revealPending\)/ },
   { name: "the context is provided", has: /<PendingActionsContext\.Provider value=\{pendingView\}>/ },
-  // The phone's Tasks tab says "plan awaiting approval" only of a plan with
-  // something to approve (`planWaits`, through `pendingPlan(...).approvable`):
-  // an empty pending plan is the lead still drafting (F3).
-  { name: "the tab's plan label", has: /planPending=\{!!plan\?\.approvable\}/ },
 ];
 
 /** What is missing from `source`, by name. */
@@ -63,14 +59,12 @@ describe("the app's hand-off of the cards the page holds", () => {
     expect(missing(app.replace("chatStrip(currentWorkflow, Date.now(), pendingHeld)", "chatStrip(currentWorkflow, Date.now())"))).toEqual(["the strip"]);
     expect(missing(app.replace("taskColumnCounts(runWorkflow, pendingHeld)", "taskColumnCounts(runWorkflow, new Map())"))).toEqual(["the Tasks button"]);
     expect(missing(app.replace("pendingTasks, pendingHeld, revealPending)", "pendingTasks, new Map(), revealPending)"))).toEqual(["the context's held"]);
-    // The tab reads the run's approval itself again.
-    expect(missing(app.replace("planPending={!!plan?.approvable}", "planPending={!!plan}"))).toEqual(["the tab's plan label"]);
   });
 
   it("puts run decision cards in the main chat's existing tail only", () => {
     expect(app).toMatch(/const decisions = conversationId && chatKindOf\(\{ key: keyFor\(conversationId\), worker: workerChat \}\) === "main"/);
     expect(app).toMatch(/<ChatRunDecisionCards[^>]+snapshot=\{orchestrationState.snapshot\}[^>]+chatKey=\{keyFor\(conversationId\)\}/s);
-    expect(app).toContain("<>{refused}{handed}{plans}{decisions}</>");
+    expect(app).toContain("<>{refused}{handed}{decisions}</>");
     expect(app).toContain("tail={planTail}");
     expect(app).toContain("hasChatRunDecisions(orchestrationState.snapshot, keyFor(conversationId))");
     expect(app).toContain("threadAgentId && chat.messages.length === 0 && !hasRunDecisionCards");

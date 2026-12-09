@@ -13,7 +13,7 @@ vi.mock("./bridge", () => ({
 import { agentRoster } from "./agentsDashboard";
 import { chatRunStatus, chatSnapshot, rowRun } from "./chatWorkflow";
 import { hostFacts } from "./__fixtures__/hostFacts";
-import { isStuck, type OrchestrationSnapshot } from "./orchestration";
+import { isStuck, type OrchestrationSnapshot, type OrchestrationTask } from "./orchestration";
 import { runAttention, runPeople } from "./runPanel";
 import { chatStrip, runProgress } from "./runProgress";
 import { runWaits } from "./runWaits";
@@ -39,7 +39,10 @@ describe("what the host answers and leaves", () => {
       status: "failed", result: "Stopped by the person. Their reason: Not these instructions",
       stopped: { attemptId: answer.activeAttemptId, reason: "Not these instructions" },
     });
-    expect(snapshot.tasks.find((task) => task.id === answer.id)).toEqual({ ...answer, heldByPlan: false });
+    // The ledger's copy is the answer, apart from the `heldByPlan` key this
+    // recording still carries, which the page no longer reads.
+    const { heldByPlan: _ignored, ...listed } = snapshot.tasks.find((task) => task.id === answer.id)! as OrchestrationTask & { heldByPlan?: boolean };
+    expect(listed).toEqual(answer);
     const attempt = snapshot.attempts.find((item) => item.id === answer.stopped!.attemptId)!;
     expect(attempt).toMatchObject({ status: "cancelled", summary: "Stopped by the person.", execution: { state: "cancelled" } });
     // The decision it was parked on went with it, and the run goes on.
@@ -144,7 +147,7 @@ describe("the row after a stop", () => {
     expect(html.match(/>Stopped by you</g)).toHaveLength(1);
     expect(html).not.toContain('class="orch-task-state"');
     expect(html).toContain('aria-label="Held"');
-    expect(html).toContain('<p class="orch-task-hold" data-hold="stopped">You stopped this task&#x27;s worker, so only you start it again: Start on its row, or your approval of a plan it is put back on. Your reason: Not these instructions</p>');
+    expect(html).toContain('<p class="orch-task-hold" data-hold="stopped">You stopped this task&#x27;s worker, so only you start it again: Start on its row. Your reason: Not these instructions</p>');
     expect(html).not.toMatch(/>Failed</);
     expect(html).not.toContain("data-attention");
   });

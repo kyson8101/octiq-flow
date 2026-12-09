@@ -67,7 +67,7 @@ describe("lead navigation", () => {
     expect(leadRowStatus(c, null, new Set([c.id]), new Map(), [])).toEqual({ needsYou: false, working: true, unread: 1 });
     expect(leadRowStatus(c, c.id, new Set([c.id]), new Map([[c.id, "answer"]]), [])).toEqual({ needsYou: true, working: false, unread: 0 });
     expect(leadRowStatus(c, null, new Set([c.id]), new Map([[c.id, "unknown"]]), []).working).toBe(false);
-    expect(leadRowStatus(c, null, new Set([c.id]), new Map(), [{ kind: "plan" } as PendingAction]).needsYou).toBe(true);
+    expect(leadRowStatus(c, null, new Set([c.id]), new Map(), [{ kind: "gate" } as PendingAction]).needsYou).toBe(true);
     expect(leadRowStatus(chat(c.id, { readAt: 4 }), null, new Set(), new Map(), []).unread).toBe(0);
   });
   it("New conversation chooses team_head even when another lead sorts first", async () => {

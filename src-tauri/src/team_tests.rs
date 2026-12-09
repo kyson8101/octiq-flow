@@ -468,7 +468,7 @@ fn a_workers_peer_brief_lists_teammates_who_may_look_at_its_project() {
     // Work is the other tool, with its own bounds; the worker of a peer
     // request is told how to ask and never how to hand work on.
     assert!(brief.contains("Work is orchestration_peer_request"));
-    assert!(brief.contains("nothing starts until the person approves it"));
+    assert!(brief.contains("the host starts it at once as asked"));
     assert!(brief.contains("At most 2 per attempt"));
     assert!(brief.contains("It changes nobody's manager."));
     let asks_only = peer_brief(&everyone, &all_teams, &ada, "p1", false).unwrap();
@@ -916,7 +916,7 @@ fn brief_lists_only_direct_reports_and_records_the_lead() {
     assert!(rest.starts_with("Lead: Ceo\n"));
     assert!(rest.contains(&format!("id `{}`", ada.id)));
     assert!(rest.contains("manages Dev"));
-    assert!(rest.contains("approves your plan"));
+    assert!(rest.contains("Workers start as soon as their task is created"));
     // Dev is Ada's report, not the lead's: only Ada is assignable.
     assert_eq!(rest.matches("id `").count(), 1);
     assert!(!rest.contains("Zed"));
