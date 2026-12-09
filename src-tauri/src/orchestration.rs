@@ -199,6 +199,19 @@ struct LegacyPlan {
     /// The person had approved it, and when (`decidedAt`, else the time of
     /// the consent it kept).
     approved_at: Option<i64>,
+    /// A plan that was not approved (pending or rejected) but kept the
+    /// consent the person gave an earlier revision: the time of that
+    /// consent, and the time the plan was last put to the person again. A
+    /// task made before the second covers what the first approved.
+    kept_consent: Option<KeptConsent>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct KeptConsent {
+    at: i64,
+    /// `requestedAt`, stamped in the same write that inserted the tasks
+    /// added since. A task created before it is the consent's.
+    requested_at: i64,
 }
 
 fn legacy_plan<'de, D>(deserializer: D) -> Result<LegacyPlan, D::Error>
@@ -210,8 +223,21 @@ where
         return Ok(LegacyPlan::default());
     };
     let status = plan.get("status").and_then(serde_json::Value::as_str);
+    let consent_at = plan
+        .get("consent")
+        .and_then(|consent| consent.get("at"))
+        .and_then(serde_json::Value::as_i64);
     Ok(LegacyPlan {
         pending: status == Some("pending"),
+        kept_consent: consent_at
+            .filter(|_| status != Some("approved"))
+            .map(|at| KeptConsent {
+                at,
+                requested_at: plan
+                    .get("requestedAt")
+                    .and_then(serde_json::Value::as_i64)
+                    .unwrap_or(at),
+            }),
         approved_at: (status == Some("approved"))
             .then(|| {
                 plan.get("decidedAt")
@@ -5155,6 +5181,12 @@ fn run_has_ended(run: &Run) -> bool {
 ///   an old approved plan would have no fixed shape, and a coordinator's
 ///   start could widen it. A finished task is covered too; it needs no start.
 ///
+/// - A plan NOT approved that kept an earlier consent (pending after new
+///   tasks were added, or rejected): the tasks made before the plan was put
+///   to the person again take the consent's time and shape, a failed or
+///   blocked one included, as the old backfill gave them. The tasks added
+///   since are fixed as the pending branch does.
+///
 /// Both are the approval a new task gets (`approval::host_approve`, or the
 /// same record taken from the ledger) and clear nothing: a task the person
 /// stopped stays stopped and keeps its retry count. A finished run is left
@@ -5163,6 +5195,27 @@ fn run_has_ended(run: &Run) -> bool {
 fn host_approve_legacy_plans(data: &mut Stored) -> bool {
     let now = now_ms();
     let mut changed = false;
+    // A plan that went back to the person after new tasks were added still
+    // kept the consent it was given before: the tasks that existed for it
+    // (a failed or finished one too) were approved by it.
+    let kept: BTreeMap<String, KeptConsent> = data
+        .runs
+        .values()
+        .filter_map(|run| Some((run.id.clone(), run.legacy_plan.kept_consent?)))
+        .collect();
+    for task in data.tasks.values_mut() {
+        if let Some(consent) = kept.get(&task.run_id) {
+            if task.parent_task_id.is_none()
+                && task.approved_at.is_none()
+                && task.approved.is_none()
+                && task.status != TaskStatus::Cancelled
+                && task.created_at < consent.requested_at
+            {
+                task.approved_at = Some(consent.at);
+                changed = true;
+            }
+        }
+    }
     let pending: Vec<String> = data
         .runs
         .values()
@@ -5177,6 +5230,7 @@ fn host_approve_legacy_plans(data: &mut Stored) -> bool {
         for task in data.tasks.values_mut() {
             if task.run_id == run_id
                 && task.approved.is_none()
+                && task.approved_at.is_none()
                 && approval_parent(task).is_none()
                 && !matches!(
                     task.status,

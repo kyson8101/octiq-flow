@@ -16,7 +16,11 @@ still pending, or already decided, is read into `Run::legacy_plan`: on load
 every pending run that has not ended, once; for a decided plan it keeps the
 time the person approved (`approved_at`) and fills each task's approved shape
 from the worker in effect (`approval::backfill`, `FixedBy::Ledger`); a stop
-and a spent retry count are kept; and it clears `legacy_plan`.
+and a spent retry count are kept; and it clears `legacy_plan`. A plan that was
+not approved but kept an earlier `consent` (pending after new tasks were added,
+or rejected) keeps it too: every task created before its `requestedAt`, a failed
+or blocked one included, takes the consent's time and the same shape; the tasks
+added since are approved by the host as a pending plan's are.
 
 - **The host's approval never clears `Task::stopped` and never resets
   `Task::retries_used`.** `host_approve` is the single writer and touches

@@ -1423,7 +1423,8 @@ and no automatic-approval switch.
   plan was still pending or already decided. On load the host approves each
   unapproved, unfinished task of a pending run that has not ended, once, as
   the run's settings have it (`host_approve_legacy_plans`), and gives a
-  decided plan's tasks the shape of their worker; a stopped task stays
+  decided plan's tasks, and a pending plan's tasks that an earlier consent
+  covered (failed ones too), the shape of their worker; a stopped task stays
   stopped and a spent retry count stays spent. The ledger's old automatic-approval settings are ignored.
 
 To change a task that has not started, the lead uses

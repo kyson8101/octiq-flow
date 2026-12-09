@@ -1644,6 +1644,88 @@ fn loading_a_legacy_decided_plan_keeps_each_tasks_approval_stop_and_count() {
     );
 }
 
+/// A plan that went back to the person after new tasks were added still kept
+/// the consent it was given before (`consent`, revision 1; `planApproval`
+/// pending, revision 2, a newer `requestedAt`). The tasks made before that
+/// consent were approved by it, a failed one too: loading gives it the shape
+/// it had, so a coordinator's start cannot widen it, and its stop and spent
+/// count stay. A task added after is approved by the host as a pending plan's
+/// always was. A second load changes nothing. The review of 28bc802c found
+/// the failed task loaded unapproved, and a Manual to Full start accepted.
+#[test]
+fn loading_a_pending_legacy_plan_keeps_the_consent_it_retained() {
+    let disk = crate::test_dir::TestDir::new("legacy-pending-consent-ledger");
+    let path = disk.join("orchestrations.json");
+    let store = OrchestrationStore::load(path.clone());
+    let live = run(&store);
+    task(&store, &live, Vec::new());
+    let failed = store
+        .create_task_for(
+            "chat:master",
+            live.id.clone(),
+            "Prior approved work".into(),
+            "Inspect only".into(),
+            Vec::new(),
+            None,
+            Some(settings(Access::Manual)),
+            Some(dev()),
+            None,
+        )
+        .unwrap();
+    let first = start_as_planned(&store, &failed.id);
+    finish_attempt(&store, first, WorkerOutcome::Failed);
+    store
+        .mutate(|data| {
+            data.tasks.get_mut(&failed.id).unwrap().retries_used = 1;
+            Ok(())
+        })
+        .unwrap();
+    let added = task(&store, &live, Vec::new());
+
+    let at = 10_000;
+    let mut saved: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    saved["runs"][&live.id]["planApproval"] = json!({
+        "status": "pending", "requestedAt": at + 500, "revision": 2,
+        "revisedAt": at + 500, "scope": "amended",
+        "consent": { "via": "button", "revision": 1, "at": at },
+    });
+    for (id, created) in [(&failed.id, at - 1000), (&added.id, at + 1000)] {
+        let task = saved["tasks"][id].as_object_mut().unwrap();
+        task.remove("approved");
+        task.remove("approvedAt");
+        task.insert("createdAt".into(), json!(created));
+    }
+    fs::write(&path, serde_json::to_vec(&saved).unwrap()).unwrap();
+    drop(store);
+
+    let loaded = OrchestrationStore::load(path.clone());
+    let old = task_now(&loaded, &failed.id);
+    assert_eq!(old.approved_at, Some(at), "it keeps the consent's time");
+    assert_eq!(old.approved.unwrap().by, approval::FixedBy::Ledger);
+    assert_eq!(old.retries_used, 1, "a load does not give the budget back");
+    let widened = loaded.reserve_attempt(
+        "chat:master",
+        &WorkerLaunch {
+            access: Access::Full,
+            ..host_launch(&loaded, &failed.id)
+        },
+    );
+    let refused = widened.unwrap_err();
+    assert!(refused.contains("instead of"), "{refused}");
+    let new = task_now(&loaded, &added.id);
+    assert_eq!(new.approved.unwrap().by, approval::FixedBy::Host);
+    assert_ne!(new.approved_at, Some(at), "work added since is the host's");
+    let once = serde_json::to_value(loaded.snapshot(None).unwrap()).unwrap();
+    drop(loaded);
+
+    let second = OrchestrationStore::load(path);
+    assert_eq!(
+        serde_json::to_value(second.snapshot(None).unwrap()).unwrap(),
+        once,
+        "a second load changes nothing"
+    );
+}
+
 /// A failure stays owed until a start pays for it. A reassign or an amend
 /// moves a failed task back to ready, and the review of e671818a found the
 /// failure forgotten then: every start after one went uncharged, so a task
