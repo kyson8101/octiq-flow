@@ -1,7 +1,6 @@
 //! Browser Stop admission must not queue behind a ledger writer's profile I/O.
 use super::tests::{
-    finish_attempt, launch_for, pending_plan, run, running_worker, running_worker_of,
-    settled_worker,
+    finish_attempt, launch_for, run, running_worker, running_worker_of, settled_worker, task,
 };
 use super::*;
 use crate::dispatch::{dispatch, Services};
@@ -234,7 +233,8 @@ fn a_reassigned_tasks_old_chat_never_resolves_to_the_new_agent() {
     let _profile = crate::profile::started_in(&home);
     let svc = Services::at_profile();
     let store = svc.orchestrations.clone();
-    let (run, first) = pending_plan(&store);
+    let run = run(&store);
+    let first = task(&store, &run, Vec::new());
     let settings = |agent, model: &str, access| automation::WorkerSettings {
         agent,
         access,
@@ -253,9 +253,6 @@ fn a_reassigned_tasks_old_chat_never_resolves_to_the_new_agent() {
     // Plain agent A runs the task first and its attempt settles without
     // finishing.
     route("agent_a", settings(ChatAgent::Claude, "opus", Access::Auto)).unwrap();
-    store
-        .approve_plan("chat:master", &run.id, None, None)
-        .unwrap();
     let (_, _, old, _) = store
         .reserve_attempt(
             "chat:master",
@@ -280,9 +277,6 @@ fn a_reassigned_tasks_old_chat_never_resolves_to_the_new_agent() {
         settings(ChatAgent::Codex, "gpt-5.6-terra", Access::Read),
     )
     .unwrap();
-    store
-        .approve_plan("chat:master", &run.id, None, None)
-        .unwrap();
     let (_, _, new, _) = store
         .reserve_attempt(
             "chat:master",
@@ -340,7 +334,8 @@ fn a_reassigned_tasks_chats_keep_their_own_agents_worker_servers() {
     let b = register("Beta", "codex", "gpt-5.6-terra", &["sume", "sentry"]);
     let svc = Services::at_profile();
     let store = svc.orchestrations.clone();
-    let (run, task) = pending_plan(&store);
+    let run = run(&store);
+    let task = task(&store, &run, Vec::new());
     let settings = |agent, model: &str| automation::WorkerSettings {
         agent,
         access: Access::Full,
@@ -356,9 +351,6 @@ fn a_reassigned_tasks_chats_keep_their_own_agents_worker_servers() {
                 (Some(worker), Some(who(&agent.id)), None),
                 "Hand over".into(),
             )
-            .unwrap();
-        store
-            .approve_plan("chat:master", &run.id, None, None)
             .unwrap();
     };
     let start = |agent, model: &str| {

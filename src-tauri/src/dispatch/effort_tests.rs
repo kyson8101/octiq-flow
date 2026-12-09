@@ -33,7 +33,6 @@ fn with_routes(check: impl FnOnce(&Services, &Run, &[crate::team::TeamAgent])) {
             Some(2),
         )
         .unwrap();
-    store.require_plan_approval(&run.id).unwrap();
     let svc = Services {
         orchestrations: store,
         workspaces: Arc::new(WorkspaceState::with_projects(vec![serde_json::from_value(
@@ -305,9 +304,6 @@ fn revise_changes_only_effort_and_reassign_retains_explicit_choices_across_reloa
 fn a_manager_can_choose_effort_when_splitting_its_own_task() {
     with_routes(|svc, run, agents| {
         let parent = create(svc, run, &agents[0], json!({})).unwrap();
-        svc.orchestrations
-            .approve_plan("chat:master", &run.id, None, None)
-            .unwrap();
         let worker = parent.worker.unwrap();
         let (_, _, attempt, _) = svc
             .orchestrations
@@ -350,8 +346,11 @@ fn a_manager_can_choose_effort_when_splitting_its_own_task() {
     });
 }
 
+/// The approved effort changes only with a change the host approves again:
+/// a revision, or a reassignment to another report. A reassignment to the
+/// report that already has the task is refused.
 #[test]
-fn approved_effort_is_fixed_until_reassignment_to_a_different_report() {
+fn approved_effort_changes_only_with_a_change_the_host_re_approves() {
     with_routes(|svc, run, agents| {
         let task = create(
             svc,
@@ -360,32 +359,39 @@ fn approved_effort_is_fixed_until_reassignment_to_a_different_report() {
             json!({"effort":"high", "worker":{"recovery":{"maxRetries":0}}}),
         )
         .unwrap();
-        svc.orchestrations
-            .approve_plan("chat:master", &run.id, None, None)
-            .unwrap();
-        assert!(dispatch(
+        let approved_effort = |task: &Task| {
+            let approved = task.approved.clone().expect("approved");
+            assert_eq!(approved.by, crate::orchestration::approval::FixedBy::Host);
+            approved.worker.and_then(|worker| worker.effort)
+        };
+        assert_eq!(
+            approved_effort(&now(svc, &task.id)).as_deref(),
+            Some("high")
+        );
+        dispatch(
             svc,
             "orchestration_task_revise",
-            json!({"actorChatKey":"chat:master", "taskId":task.id, "effort":"low"})
+            json!({"actorChatKey":"chat:master", "taskId":task.id, "effort":"low"}),
         )
-        .is_err());
+        .unwrap();
+        assert_eq!(approved_effort(&now(svc, &task.id)).as_deref(), Some("low"));
         let same = dispatch(svc, "orchestration_task_reassign", json!({"actorChatKey":"chat:master", "taskId":task.id, "assignee":agents[0].id, "effort":"low", "reason":"Only effort changes"})).unwrap_err();
         assert!(same.contains("already has this task"), "{same}");
         assert!(now(svc, &task.id).approved.is_some());
         let moved = dispatch(svc, "orchestration_task_reassign", json!({"actorChatKey":"chat:master", "taskId":task.id, "assignee":agents[1].id, "worker":{"effort":"low", "access":"full"}, "reason":"Backup takes over"})).unwrap();
-        assert!(moved.get("approved").is_none());
         assert_eq!(moved["worker"]["effort"], "low");
         assert_eq!(moved["worker"]["access"], "manual");
         assert_eq!(moved["worker"]["recovery"]["maxRetries"], 0);
-        let snapshot = dispatch(svc, "orchestration_snapshot", json!({"runId":run.id})).unwrap();
-        assert_eq!(snapshot["tasks"][0]["heldByPlan"], true);
+        let moved = now(svc, &task.id);
+        assert_eq!(moved.assignee.as_ref().unwrap().id, agents[1].id);
+        assert_eq!(approved_effort(&moved).as_deref(), Some("low"));
     });
 }
 
 /// Two doors to a reassignment, chosen by the route. The coordinator's
 /// (`_in_chat`, the hook's) does not hand on a task the person stopped; the
-/// person's (the mission page's, the socket's) does, and the change goes
-/// back to them on the plan card.
+/// person's (the mission page's, the socket's) does, and the host approves
+/// the new route without clearing the stop: only the person's Start does.
 #[test]
 fn a_stopped_task_changes_hands_through_the_persons_door_only() {
     with_routes(|svc, run, agents| {
@@ -393,9 +399,6 @@ fn a_stopped_task_changes_hands_through_the_persons_door_only() {
         // Other work keeps the run going: a run whose only task failed is
         // called failed, and nothing in it changes hands.
         create(svc, run, &agents[0], json!({})).unwrap();
-        svc.orchestrations
-            .approve_plan("chat:master", &run.id, None, None)
-            .unwrap();
         crate::orchestration::tests::start_as_planned(&svc.orchestrations, &task.id);
         svc.orchestrations.stop_task(&task.id, None).unwrap();
         let hand_on = |cmd: &str| {
@@ -412,6 +415,11 @@ fn a_stopped_task_changes_hands_through_the_persons_door_only() {
         assert_eq!(now(svc, &task.id).assignee.unwrap().id, agents[0].id);
         let moved = hand_on("orchestration_task_reassign").unwrap();
         assert_eq!(moved["assignee"]["id"], agents[1].id.as_str());
-        assert!(moved.get("approved").is_none());
+        let moved = now(svc, &task.id);
+        assert!(moved.stopped.is_some(), "a handoff never clears the stop");
+        assert_eq!(
+            moved.approved.unwrap().assignee.map(|a| a.id),
+            Some(agents[1].id.clone())
+        );
     });
 }
