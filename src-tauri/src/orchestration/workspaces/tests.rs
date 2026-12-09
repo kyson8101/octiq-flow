@@ -506,9 +506,14 @@ fn a_launch_that_would_leave_the_approved_plan_is_refused_before_anything_is_mad
     );
     repo.git(&["branch", "other"]);
     let err = prepare_from(&store, &task, Access::Auto, "other").unwrap_err();
-    assert!(err.contains("starts from main, not other"), "{err}");
+    // The host approved this task as it was made, so the start is refused
+    // by the approval check, before the plan is even read.
+    assert!(
+        err.contains("the base branch other instead of main"),
+        "{err}"
+    );
     let err = prepare_from(&store, &task, Access::Read, "").unwrap_err();
-    assert!(err.contains("uses a new worktree"), "{err}");
+    assert!(err.contains("read access instead of auto"), "{err}");
     assert!(!Path::new(&plan.checkout_root).exists());
     assert_eq!(repo.git(&["branch", "--list", &plan.branch]), "");
     assert!(stored(&store, &task).workspace.is_none());
@@ -878,15 +883,14 @@ fn a_reopened_task_needs_accepting_again_and_never_pays_twice() {
     use super::super::levels::AcceptActor;
     let repo = Repo::new();
     let (store, _run, task) = setup(&repo, WorkspaceMode::Auto);
-    store
-        .mutate(|data| {
-            data.tasks.get_mut(&task.id).unwrap().assignee = Some(TaskAssignee {
-                id: "agent_ada".into(),
-                name: "Ada".into(),
-            });
-            Ok(())
-        })
-        .unwrap();
+    assign_approved(
+        &store,
+        &task,
+        &TaskAssignee {
+            id: "agent_ada".into(),
+            name: "Ada".into(),
+        },
+    );
     let first = prepare(&store, &task, Access::Auto).unwrap();
     report(&store, &first, WorkerOutcome::Completed);
     let paid = store
@@ -955,7 +959,6 @@ fn a_finished_peer_request_is_not_reopened_with_new_instructions() {
         .reopen_task("chat:master", &task.id, "Now delete the volume".into())
         .unwrap_err();
     assert_eq!(refused, super::super::peer_request::NOT_REOPENED);
-    assert!(refused.contains("a new request, which the person approves"));
 
     let after = store.snapshot(Some(&run.id)).unwrap();
     let kept = after.tasks.iter().find(|t| t.id == task.id).unwrap();
@@ -1311,10 +1314,15 @@ fn queued_workspace_reads_do_not_provision_or_spend_an_attempt_before_admission(
     let repo = Repo::new();
     let (store, run, task) = setup(&repo, WorkspaceMode::Worktree);
     let plan = proposed(&store, &task);
+    // Admission is refused (the person stopped the task, so the
+    // coordinator's start is not admitted) while the proposal is read.
     store
         .mutate(|data| {
-            data.runs.get_mut(&run.id).unwrap().plan_approval =
-                Some(PlanApproval::pending(now_ms()));
+            data.tasks.get_mut(&task.id).unwrap().stopped = Some(TaskStop {
+                at: now_ms(),
+                attempt_id: "attempt_earlier".into(),
+                reason: None,
+            });
             Ok(())
         })
         .unwrap();
@@ -1327,7 +1335,7 @@ fn queued_workspace_reads_do_not_provision_or_spend_an_attempt_before_admission(
     }
     store
         .mutate(|data| {
-            data.runs.get_mut(&run.id).unwrap().plan_approval = None;
+            data.tasks.get_mut(&task.id).unwrap().stopped = None;
             Ok(())
         })
         .unwrap();
@@ -1635,28 +1643,21 @@ fn reopening_a_prerequisite_makes_unstarted_dependants_wait_again() {
     );
 }
 
-/// The person's decision of 2026-10-11: a task they approved keeps
-/// starting while a later revision waits, and reopening it is one of the
-/// ways it comes to run again. The follow-up instructions replace its
-/// spec without going on the plan card, as they did before this rule.
+/// Reopening a completed task is one of the ways it comes to run again:
+/// the follow-up instructions replace its spec, it keeps its approval and
+/// the host's own wave starts it in the same workspace.
 #[test]
-fn a_reopened_approved_task_starts_while_a_later_revision_waits() {
+fn a_reopened_approved_task_is_in_the_wave_and_starts_in_its_workspace() {
     let repo = Repo::new();
     let (store, run, task) = setup(&repo, WorkspaceMode::Auto);
-    store.require_plan_approval(&run.id).unwrap();
-    store
-        .approve_plan("chat:master", &run.id, None, None)
-        .unwrap();
     let first = prepare(&store, &task, Access::Auto).unwrap();
     report(&store, &first, WorkerOutcome::Completed);
-    let added = super::super::tests::task(&store, &run, vec![]);
     let reopened = store
         .reopen_task("chat:master", &task.id, "Address review".into())
         .unwrap();
     assert!(reopened.approved_at.is_some());
     assert_eq!(reopened.spec, "Address review");
     let snapshot = store.snapshot(Some(&run.id)).unwrap();
-    assert!(snapshot.runs[0].awaiting_plan_approval());
     let wave: Vec<String> = automation::ready_wave(&snapshot, &snapshot.runs[0])
         .into_iter()
         .map(|task| task.id)
@@ -1665,11 +1666,6 @@ fn a_reopened_approved_task_starts_while_a_later_revision_waits() {
     let next = prepare(&store, &task, Access::Auto).unwrap();
     assert_eq!(next.cwd, first.cwd);
     assert_eq!(next.number, 2);
-    let refused = prepare(&store, &added, Access::Auto).unwrap_err();
-    assert!(
-        refused.contains("has not approved this task yet"),
-        "{refused}"
-    );
 }
 
 /// A recorded line without the host's own record time (`octiq_at`), which
@@ -1701,10 +1697,6 @@ fn a_reopened_task_keeps_its_approval_and_its_shape_and_says_what_it_was_told() 
     };
     let repo = Repo::new();
     let (store, run, task) = setup(&repo, WorkspaceMode::Auto);
-    store.require_plan_approval(&run.id).unwrap();
-    store
-        .approve_plan("chat:master", &run.id, None, None)
-        .unwrap();
     let first = prepare(&store, &task, Access::Auto).unwrap();
     let approved = store.owned_task("chat:master", &task.id).unwrap().1;
     // Not finished yet: nothing is reopened, recorded or told.
@@ -2831,12 +2823,7 @@ fn a_workspace_being_prepared_or_cleaned_up_keeps_its_agent_from_removal() {
         id: "agent_ada".into(),
         name: "Ada".into(),
     };
-    store
-        .mutate(|data| {
-            data.tasks.get_mut(&task.id).unwrap().assignee = Some(ada.clone());
-            Ok(())
-        })
-        .unwrap();
+    assign_approved(&store, &task, &ada);
     let attempt = prepare(&store, &task, Access::Auto).unwrap();
     assert_eq!(store.agent_work(&ada.id).unwrap().running.len(), 1);
     report(&store, &attempt, WorkerOutcome::Completed);
@@ -2862,32 +2849,6 @@ fn a_workspace_being_prepared_or_cleaned_up_keeps_its_agent_from_removal() {
     }
 }
 
-fn choose_on_card(
-    store: &OrchestrationStore,
-    run: &Run,
-    choices: BTreeMap<String, WorkspaceChoice>,
-) -> Result<Run, String> {
-    let snapshot = store.snapshot(Some(&run.id)).unwrap();
-    let ids: Vec<_> = snapshot
-        .tasks
-        .iter()
-        .filter(|t| t.approved_at.is_none())
-        .map(|t| t.id.clone())
-        .collect();
-    store.approve_plan_from_card_with_choices(
-        "chat:master",
-        &run.id,
-        Some(&ids),
-        Some(snapshot.runs[0].plan_approval.as_ref().unwrap().revision),
-        CardView {
-            surface: "chat".into(),
-            shown_ms: Some(3000),
-            updated_ms: None,
-        },
-        (!choices.is_empty()).then_some(&choices),
-    )
-}
-
 fn selected_worker(store: &OrchestrationStore, task: &Task, access: Access) {
     store
         .revise_task(
@@ -2911,8 +2872,27 @@ fn selected_worker(store: &OrchestrationStore, task: &Task, access: Access) {
         .unwrap();
 }
 
+/// Hand `task` to `assignee` in the ledger, approved again by the host as a
+/// change of owner is.
+fn assign_approved(store: &OrchestrationStore, task: &Task, assignee: &TaskAssignee) {
+    store
+        .mutate(|data| {
+            let task = data.tasks.get_mut(&task.id).unwrap();
+            task.assignee = Some(assignee.clone());
+            let defaults = data
+                .runs
+                .get(&task.run_id)
+                .and_then(|run| run.worker_defaults.clone());
+            approval::host_approve(task, defaults.as_ref(), now_ms());
+            Ok(())
+        })
+        .unwrap();
+}
+
+/// The host's approval fixes the workspace mode each run mode advises for
+/// the task's access, and the first start runs in it.
 #[test]
-fn workspace_choices_leave_every_run_modes_advice_unchanged_when_absent() {
+fn host_approval_fixes_every_run_modes_advised_workspace() {
     let home = crate::test_dir::TestDir::new("workspace-choice-profile");
     let _profile = crate::profile::started_in(&home);
     for mode in [
@@ -2923,16 +2903,9 @@ fn workspace_choices_leave_every_run_modes_advice_unchanged_when_absent() {
     ] {
         for access in [Access::Auto, Access::Read] {
             let repo = Repo::new();
-            let (store, run, task) = setup(&repo, mode);
-            store.require_plan_approval(&run.id).unwrap();
+            let (store, _run, task) = setup(&repo, mode);
             selected_worker(&store, &task, access);
-            let before = stored(&store, &task).workspace_proposal.unwrap();
-            choose_on_card(&store, &run, BTreeMap::new()).unwrap();
             let approved = stored(&store, &task);
-            assert_eq!(
-                serde_json::to_value(before).unwrap(),
-                serde_json::to_value(approved.workspace_proposal).unwrap()
-            );
             assert_eq!(
                 approved.approved.unwrap().workspace_mode,
                 Some(first_mode(mode, access))
@@ -2943,103 +2916,12 @@ fn workspace_choices_leave_every_run_modes_advice_unchanged_when_absent() {
     }
 }
 
-#[test]
-fn workspace_choices_put_writers_in_the_root_and_readers_in_a_worktree() {
-    let home = crate::test_dir::TestDir::new("workspace-choice-profile");
-    let _profile = crate::profile::started_in(&home);
-    for mode in [
-        WorkspaceMode::Auto,
-        WorkspaceMode::Mission,
-        WorkspaceMode::Worktree,
-        WorkspaceMode::Direct,
-    ] {
-        for (access, choice) in [
-            (Access::Auto, WorkspaceChoice::Checkout),
-            (Access::Read, WorkspaceChoice::Worktree),
-        ] {
-            let repo = Repo::new();
-            let (store, run, task) = setup(&repo, mode);
-            store.require_plan_approval(&run.id).unwrap();
-            selected_worker(&store, &task, access);
-            let old = stored(&store, &task)
-                .workspace_proposal
-                .unwrap()
-                .plan
-                .unwrap();
-            choose_on_card(&store, &run, BTreeMap::from([(task.id.clone(), choice)])).unwrap();
-            let fixed = stored(&store, &task);
-            assert_eq!(
-                fixed.approved.as_ref().unwrap().workspace_mode,
-                Some(choice.mode(&run))
-            );
-            let launch = WorkerLaunch {
-                task_id: task.id.clone(),
-                agent: ChatAgent::Codex,
-                model: None,
-                effort: None,
-                access,
-                new_worktree: Some(choice != WorkspaceChoice::Worktree),
-                base_branch: String::new(),
-            };
-            let launched = prepare_launch(&store, &launch, StartedBy::Coordinator).unwrap();
-            assert_eq!(
-                serde_json::to_value(stored(&store, &task).approved).unwrap(),
-                serde_json::to_value(&fixed.approved).unwrap()
-            );
-            assert_eq!(launched.is_worktree, choice == WorkspaceChoice::Worktree);
-            if choice == WorkspaceChoice::Checkout {
-                assert_eq!(launched.cwd, repo.root);
-                if old.mode.is_worktree() {
-                    assert!(!Path::new(&old.cwd).exists());
-                }
-                assert_eq!(
-                    repo.git(&["worktree", "list", "--porcelain"])
-                        .matches("worktree ")
-                        .count(),
-                    1
-                );
-            } else if mode == WorkspaceMode::Mission {
-                assert_eq!(
-                    launched.branch,
-                    format!("feature/mission-{}", run.id.strip_prefix("run_").unwrap())
-                );
-            }
-            report(&store, &launched, WorkerOutcome::Blocked);
-            let retry = prepare(&store, &task, access).unwrap();
-            assert_eq!(retry.cwd, launched.cwd);
-            report(&store, &retry, WorkerOutcome::Completed);
-            let reopened = store
-                .reopen_task(
-                    "chat:master",
-                    &task.id,
-                    "Finish the follow-up in the same workspace".into(),
-                )
-                .unwrap();
-            assert_eq!(
-                reopened.approved.as_ref().unwrap().workspace_mode,
-                Some(choice.mode(&run))
-            );
-            assert_eq!(prepare(&store, &task, access).unwrap().cwd, launched.cwd);
-        }
-    }
-}
-
-fn approved_flag_fixture(
-    mode: WorkspaceMode,
-    choice: Option<WorkspaceChoice>,
-) -> (Repo, OrchestrationStore, Run, Task) {
+/// A task whose worker was chosen, approved by the host in the run mode's
+/// advised workspace.
+fn approved_flag_fixture(mode: WorkspaceMode) -> (Repo, OrchestrationStore, Run, Task) {
     let repo = Repo::new();
     let (store, run, task) = setup(&repo, mode);
-    store.require_plan_approval(&run.id).unwrap();
     selected_worker(&store, &task, Access::Auto);
-    choose_on_card(
-        &store,
-        &run,
-        choice
-            .map(|c| BTreeMap::from([(task.id.clone(), c)]))
-            .unwrap_or_default(),
-    )
-    .unwrap();
     let task = stored(&store, &task);
     (repo, store, run, task)
 }
@@ -3126,7 +3008,7 @@ fn coordinator_false_without_saved_workspace_keeps_the_approved_mode() {
         WorkspaceMode::Direct,
     ] {
         for retry in [false, true] {
-            let (repo, store, _, task) = approved_flag_fixture(mode, None);
+            let (repo, store, _, task) = approved_flag_fixture(mode);
             if retry {
                 preparation_failed_without_workspace(&store, &task);
             }
@@ -3136,21 +3018,19 @@ fn coordinator_false_without_saved_workspace_keeps_the_approved_mode() {
     }
 }
 
-/// Review M2: the page generates true from an empty preparation cwd.
-/// Checkout on the plan card fixes Direct across all four run policies.
+/// Review M2: the page generates true from an empty preparation cwd. The
+/// approved mode holds across all four run policies.
 #[test]
 fn page_true_after_preparation_failure_keeps_the_approved_mode() {
     let home = crate::test_dir::TestDir::new("workspace-flag-profile");
     let _profile = crate::profile::started_in(&home);
-    for (mode, choice) in [
-        (WorkspaceMode::Direct, WorkspaceChoice::Checkout),
-        (WorkspaceMode::Auto, WorkspaceChoice::Checkout),
-        (WorkspaceMode::Mission, WorkspaceChoice::Checkout),
-        (WorkspaceMode::Worktree, WorkspaceChoice::Checkout),
-        (WorkspaceMode::Worktree, WorkspaceChoice::Worktree),
-        (WorkspaceMode::Mission, WorkspaceChoice::Worktree),
+    for mode in [
+        WorkspaceMode::Direct,
+        WorkspaceMode::Auto,
+        WorkspaceMode::Mission,
+        WorkspaceMode::Worktree,
     ] {
-        let (repo, store, _, task) = approved_flag_fixture(mode, Some(choice));
+        let (repo, store, _, task) = approved_flag_fixture(mode);
         let failed = preparation_failed_without_workspace(&store, &task);
         let page_flag = failed.cwd.trim().is_empty();
         assert!(page_flag);
@@ -3177,7 +3057,7 @@ fn recovery_flags_without_saved_workspace_keep_every_approved_mode() {
         WorkspaceMode::Direct,
     ] {
         for flag in [false, true] {
-            let (repo, store, _, task) = approved_flag_fixture(mode, None);
+            let (repo, store, _, task) = approved_flag_fixture(mode);
             let failed = preparation_failed_without_workspace(&store, &task);
             store
                 .mutate(|data| {
@@ -3205,7 +3085,7 @@ fn approved_flags_preserve_saved_workspace_and_retained_work() {
         WorkspaceMode::Mission,
         WorkspaceMode::Direct,
     ] {
-        let (repo, store, _, task) = approved_flag_fixture(mode, None);
+        let (repo, store, _, task) = approved_flag_fixture(mode);
         let mut previous = prepare(&store, &task, Access::Auto).unwrap();
         let work = Path::new(&previous.cwd).join("retained.txt");
         fs::write(&work, "Keep the worker's changes").unwrap();
@@ -3240,7 +3120,7 @@ fn a_legacy_attempt_without_saved_workspace_cannot_change_an_approved_allocation
         WorkspaceMode::Mission,
         WorkspaceMode::Direct,
     ] {
-        let (repo, store, _, task) = approved_flag_fixture(mode, None);
+        let (repo, store, _, task) = approved_flag_fixture(mode);
         let failed = preparation_failed_without_workspace(&store, &task);
         let elsewhere = Repo::new();
         // A nonempty legacy cwd used to skip launch_mode entirely and be
@@ -3272,55 +3152,10 @@ fn a_legacy_attempt_without_saved_workspace_cannot_change_an_approved_allocation
     }
 }
 
+/// A run whose folder has no Git history cannot make a worktree: in a
+/// Worktree run its task is approved and started in the folder itself.
 #[test]
-fn workspace_choices_refuse_the_whole_revision_before_changing_any_task() {
-    let home = crate::test_dir::TestDir::new("workspace-choice-profile");
-    let _profile = crate::profile::started_in(&home);
-    let repo = Repo::new();
-    let (store, run, task) = setup(&repo, WorkspaceMode::Auto);
-    store.require_plan_approval(&run.id).unwrap();
-    selected_worker(&store, &task, Access::Auto);
-    let other = super::super::tests::run(&store);
-    let foreign = super::super::tests::task(&store, &other, vec![]);
-    for invalid in ["missing".to_string(), foreign.id] {
-        let before = serde_json::to_value(store.snapshot(Some(&run.id)).unwrap()).unwrap();
-        assert!(choose_on_card(
-            &store,
-            &run,
-            BTreeMap::from([
-                (task.id.clone(), WorkspaceChoice::Checkout),
-                (invalid, WorkspaceChoice::Worktree)
-            ])
-        )
-        .is_err());
-        assert_eq!(
-            before,
-            serde_json::to_value(store.snapshot(Some(&run.id)).unwrap()).unwrap()
-        );
-    }
-    choose_on_card(&store, &run, BTreeMap::new()).unwrap();
-    let new = super::super::tests::task(&store, &run, vec![]);
-    assert!(choose_on_card(
-        &store,
-        &run,
-        BTreeMap::from([(task.id.clone(), WorkspaceChoice::Checkout)])
-    )
-    .is_err());
-    assert!(stored(&store, &new).approved_at.is_none());
-    // A task already started without a plan cannot acquire a new mode on a later revision.
-    let (active_store, active_run, active) = setup(&repo, WorkspaceMode::Auto);
-    let _ = prepare(&active_store, &active, Access::Auto).unwrap();
-    active_store.require_plan_approval(&active_run.id).unwrap();
-    assert!(choose_on_card(
-        &active_store,
-        &active_run,
-        BTreeMap::from([(active.id, WorkspaceChoice::Checkout)])
-    )
-    .is_err());
-}
-
-#[test]
-fn workspace_choices_for_a_non_git_folder_only_offer_checkout_and_reject_worktree() {
+fn a_non_git_run_folder_starts_its_task_in_place() {
     let home = crate::test_dir::TestDir::new("workspace-choice-profile");
     let _profile = crate::profile::started_in(&home);
     let root = crate::test_dir::TestDir::new("workspace-choice-plain").canonicalized();
@@ -3335,43 +3170,8 @@ fn workspace_choices_for_a_non_git_folder_only_offer_checkout_and_reject_worktre
             WorkspaceMode::Worktree,
         )
         .unwrap();
-    store.require_plan_approval(&run.id).unwrap();
     let task = super::super::tests::task(&store, &run, vec![]);
     selected_worker(&store, &task, Access::Auto);
-    assert!(
-        stored(&store, &task).workspace_choice.is_none(),
-        "the stored task holds no derived choice"
-    );
-    let fact = store
-        .snapshot(Some(&run.id))
-        .unwrap()
-        .tasks
-        .into_iter()
-        .find(|t| t.id == task.id)
-        .unwrap()
-        .workspace_choice
-        .unwrap();
-    assert_eq!(fact.advised, WorkspaceChoice::Checkout);
-    assert_eq!(fact.options, vec![WorkspaceChoice::Checkout]);
-    assert!(fact.only_checkout_because.is_some());
-    if std::env::var_os("OCTIQ_RECORD_FACTS").is_some() {
-        println!(
-            "FACT workspace_choice_only_checkout {}",
-            serde_json::to_value(store.snapshot(Some(&run.id)).unwrap()).unwrap()
-        );
-    }
-    let before = serde_json::to_value(store.snapshot(Some(&run.id)).unwrap()).unwrap();
-    assert!(choose_on_card(
-        &store,
-        &run,
-        BTreeMap::from([(task.id.clone(), WorkspaceChoice::Worktree)])
-    )
-    .is_err());
-    assert_eq!(
-        before,
-        serde_json::to_value(store.snapshot(Some(&run.id)).unwrap()).unwrap()
-    );
-    choose_on_card(&store, &run, BTreeMap::new()).unwrap();
     assert_eq!(
         prepare(&store, &task, Access::Auto).unwrap().cwd,
         run.root_path
@@ -3379,63 +3179,7 @@ fn workspace_choices_for_a_non_git_folder_only_offer_checkout_and_reject_worktre
 }
 
 #[test]
-fn workspace_choices_advice_is_available_in_every_run_mode_and_git_destination() {
-    let home = crate::test_dir::TestDir::new("workspace-choice-profile");
-    let _profile = crate::profile::started_in(&home);
-    let repo = Repo::new();
-    let plain = crate::test_dir::TestDir::new("workspace-choice-plain").canonicalized();
-    for mode in [
-        WorkspaceMode::Auto,
-        WorkspaceMode::Mission,
-        WorkspaceMode::Worktree,
-        WorkspaceMode::Direct,
-    ] {
-        for root in [&repo.root, &plain.to_string_lossy().into_owned()] {
-            for access in [Access::Auto, Access::Read] {
-                let (store, run, _) = setup(&repo, mode);
-                store.require_plan_approval(&run.id).unwrap();
-                let task = store
-                    .create_task_for(
-                        "chat:master",
-                        run.id.clone(),
-                        "Destination".into(),
-                        "Work in this folder".into(),
-                        vec![],
-                        None,
-                        None,
-                        None,
-                        Some(TaskDestination {
-                            project_id: "destination".into(),
-                            project_name: "Destination".into(),
-                            repository: root.clone(),
-                        }),
-                    )
-                    .unwrap();
-                selected_worker(&store, &task, access);
-                let fact = store
-                    .snapshot(Some(&run.id))
-                    .unwrap()
-                    .tasks
-                    .into_iter()
-                    .find(|t| t.id == task.id)
-                    .unwrap()
-                    .workspace_choice
-                    .unwrap();
-                assert!(
-                    fact.options.contains(&fact.advised),
-                    "{mode:?}, {access:?}, {root}"
-                );
-                if !workflow::has_git(root) {
-                    assert_eq!(fact.options, vec![WorkspaceChoice::Checkout]);
-                    assert_eq!(fact.advised, WorkspaceChoice::Checkout);
-                }
-            }
-        }
-    }
-}
-
-#[test]
-fn workspace_choices_non_git_destinations_approve_and_start_direct_with_or_without_a_choice() {
+fn non_git_destinations_are_approved_and_start_direct_in_every_run_mode() {
     let home = crate::test_dir::TestDir::new("workspace-choice-profile");
     let _profile = crate::profile::started_in(&home);
     let repo = Repo::new();
@@ -3446,175 +3190,41 @@ fn workspace_choices_non_git_destinations_approve_and_start_direct_with_or_witho
         WorkspaceMode::Worktree,
         WorkspaceMode::Direct,
     ] {
-        for explicit in [false, true] {
-            let (store, run, _) = setup(&repo, mode);
-            store.require_plan_approval(&run.id).unwrap();
-            let task = store
-                .create_task_for(
-                    "chat:master",
-                    run.id.clone(),
-                    "Plain destination".into(),
-                    "Work in this folder".into(),
-                    vec![],
-                    None,
-                    None,
-                    None,
-                    Some(TaskDestination {
-                        project_id: "plain".into(),
-                        project_name: "Plain folder".into(),
-                        repository: root.to_string_lossy().into_owned(),
-                    }),
-                )
-                .unwrap();
-            selected_worker(&store, &task, Access::Auto);
-            if mode == WorkspaceMode::Worktree {
-                assert!(stored(&store, &task)
-                    .workspace_proposal
-                    .unwrap()
-                    .error
-                    .is_some());
-            }
-            let choices = if explicit {
-                BTreeMap::from([(task.id.clone(), WorkspaceChoice::Checkout)])
-            } else {
-                BTreeMap::new()
-            };
-            choose_on_card(&store, &run, choices).unwrap();
-            let approved = stored(&store, &task);
-            assert_eq!(
-                approved.approved.unwrap().workspace_mode,
-                Some(WorkspaceMode::Direct)
-            );
-            let proposal = approved.workspace_proposal.unwrap();
-            assert!(proposal.error.is_none());
-            assert!(!proposal.provisional);
-            assert_eq!(proposal.plan.unwrap().mode, WorkspaceMode::Direct);
-            let launched = prepare(&store, &task, Access::Auto).unwrap();
-            assert_eq!(launched.status, AttemptStatus::Running);
-            assert_eq!(launched.cwd, root.to_string_lossy());
-            assert!(!launched.is_worktree);
-            assert_eq!(
-                stored(&store, &task).workspace.unwrap().plan.mode,
-                WorkspaceMode::Direct
-            );
-        }
-    }
-}
-
-#[test]
-fn workspace_choices_are_fixed_at_reservation_and_checkout_writers_wait() {
-    let home = crate::test_dir::TestDir::new("workspace-choice-profile");
-    let _profile = crate::profile::started_in(&home);
-    let repo = Repo::new();
-    let (store, run, first) = setup(&repo, WorkspaceMode::Auto);
-    store.require_plan_approval(&run.id).unwrap();
-    let second = super::super::tests::task(&store, &run, vec![]);
-    for task in [&first, &second] {
-        selected_worker(&store, task, Access::Auto);
-    }
-    choose_on_card(
-        &store,
-        &run,
-        BTreeMap::from([
-            (first.id.clone(), WorkspaceChoice::Checkout),
-            (second.id.clone(), WorkspaceChoice::Checkout),
-        ]),
-    )
-    .unwrap();
-    let before = store.snapshot(Some(&run.id)).unwrap();
-    let launch = WorkerLaunch {
-        task_id: first.id.clone(),
-        agent: ChatAgent::Codex,
-        model: None,
-        effort: None,
-        access: Access::Auto,
-        new_worktree: Some(true),
-        base_branch: String::new(),
-    };
-    assert_eq!(automation::ready_wave(&before, &before.runs[0]).len(), 1);
-    let one = prepare_launch(&store, &launch, StartedBy::Page { retry_of: None }).unwrap();
-    assert_eq!(one.cwd, repo.root);
-    assert!(!one.is_worktree);
-    assert_eq!(
-        serde_json::to_value(stored(&store, &first).approved).unwrap(),
-        serde_json::to_value(
-            &before
-                .tasks
-                .iter()
-                .find(|t| t.id == first.id)
-                .unwrap()
-                .approved
-        )
-        .unwrap()
-    );
-    let snapshot = store.snapshot(Some(&run.id)).unwrap();
-    assert!(automation::ready_wave(&snapshot, &snapshot.runs[0]).is_empty());
-    assert!(prepare(&store, &second, Access::Auto)
-        .unwrap_err()
-        .contains("can start when it finishes"));
-    assert_eq!(stored(&store, &second).status, TaskStatus::Ready);
-    assert_eq!(store.snapshot(Some(&run.id)).unwrap().attempts.len(), 1);
-    report(&store, &one, WorkerOutcome::Completed);
-    assert_eq!(prepare(&store, &second, Access::Auto).unwrap().cwd, one.cwd);
-}
-
-#[test]
-fn workspace_choices_snapshot_records_the_host_contract_for_the_page() {
-    let home = crate::test_dir::TestDir::new("workspace-choice-profile");
-    let _profile = crate::profile::started_in(&home);
-    let repo = Repo::new();
-    let (store, run, writer) = setup(&repo, WorkspaceMode::Auto);
-    store.require_plan_approval(&run.id).unwrap();
-    let reader = super::super::tests::task(&store, &run, vec![]);
-    selected_worker(&store, &writer, Access::Auto);
-    selected_worker(&store, &reader, Access::Read);
-    let pending = store.snapshot(Some(&run.id)).unwrap();
-    assert_eq!(
-        pending
-            .tasks
-            .iter()
-            .find(|t| t.id == writer.id)
-            .unwrap()
-            .workspace_choice
-            .as_ref()
-            .unwrap()
-            .advised,
-        WorkspaceChoice::Worktree
-    );
-    assert_eq!(
-        pending
-            .tasks
-            .iter()
-            .find(|t| t.id == reader.id)
-            .unwrap()
-            .workspace_choice
-            .as_ref()
-            .unwrap()
-            .advised,
-        WorkspaceChoice::Checkout
-    );
-    choose_on_card(
-        &store,
-        &run,
-        BTreeMap::from([
-            (writer.id, WorkspaceChoice::Checkout),
-            (reader.id, WorkspaceChoice::Worktree),
-        ]),
-    )
-    .unwrap();
-    let approved = store.snapshot(Some(&run.id)).unwrap();
-    assert!(approved
-        .tasks
-        .iter()
-        .all(|t| t.workspace_choice.as_ref().unwrap().chosen.is_some()));
-    if std::env::var_os("OCTIQ_RECORD_FACTS").is_some() {
-        println!(
-            "FACT workspace_choice_pending {}",
-            serde_json::to_value(pending).unwrap()
+        let (store, run, _) = setup(&repo, mode);
+        let task = store
+            .create_task_for(
+                "chat:master",
+                run.id.clone(),
+                "Plain destination".into(),
+                "Work in this folder".into(),
+                vec![],
+                None,
+                None,
+                None,
+                Some(TaskDestination {
+                    project_id: "plain".into(),
+                    project_name: "Plain folder".into(),
+                    repository: root.to_string_lossy().into_owned(),
+                }),
+            )
+            .unwrap();
+        selected_worker(&store, &task, Access::Auto);
+        let approved = stored(&store, &task);
+        assert_eq!(
+            approved.approved.unwrap().workspace_mode,
+            Some(WorkspaceMode::Direct)
         );
-        println!(
-            "FACT workspace_choice_approved {}",
-            serde_json::to_value(approved).unwrap()
+        let proposal = approved.workspace_proposal.unwrap();
+        assert!(proposal.error.is_none());
+        assert!(!proposal.provisional);
+        assert_eq!(proposal.plan.unwrap().mode, WorkspaceMode::Direct);
+        let launched = prepare(&store, &task, Access::Auto).unwrap();
+        assert_eq!(launched.status, AttemptStatus::Running);
+        assert_eq!(launched.cwd, root.to_string_lossy());
+        assert!(!launched.is_worktree);
+        assert_eq!(
+            stored(&store, &task).workspace.unwrap().plan.mode,
+            WorkspaceMode::Direct
         );
     }
 }
