@@ -31,12 +31,11 @@ export function detailedRun(summary: OrchestrationSnapshot, detail: Orchestratio
       const full = detail.runs.find(r => r.id === small.id);
       const run = evidence(small, full, ["workerDefaults", "stoppedReason", "missionDelivery"]);
       run.objective = longText(small.objective, full?.objective);
-      if (small.planApproval) run.planApproval = evidence(small.planApproval, full?.planApproval, ["consent", "rejection"]);
       return run;
     }),
     tasks: summary.tasks.filter(t => t.runId === id).map(small => {
       const full = detail.tasks.find(t => t.id === small.id);
-      const task = evidence(small, full, ["spec", "result", "card", "workspace", "workspaceProposal", "workspaceChoice", "handoffs", "effortChosen"]);
+      const task = evidence(small, full, ["spec", "result", "card", "workspace", "workspaceProposal", "handoffs", "effortChosen"]);
       if (small.reopens) task.reopens = small.reopens.map(reopen => evidence(reopen,
         full?.reopens?.find(r => r.at === reopen.at), ["byChatKey", "attempt", "previousSpec", "spec", "byPerson"]));
       if (small.peerRequest) task.peerRequest = evidence(small.peerRequest, full?.peerRequest, ["output"]);
@@ -63,13 +62,12 @@ export function detailedRun(summary: OrchestrationSnapshot, detail: Orchestratio
   };
 }
 
-/** The plan's brief and approval revision must describe the same host read.
- * Per-run tokens avoid unrelated runs invalidating a visible plan. */
+/** The summary and the detail of a run must describe the same host read.
+ * Per-run tokens avoid unrelated runs invalidating a visible run. */
 function coversRun(summary: OrchestrationSnapshot, detail: OrchestrationSnapshot, id: string): boolean {
   const small = summary.runs.find(r => r.id === id), full = detail.runs.find(r => r.id === id);
   const revision = summary.runRevisions?.[id];
-  return !!small && !!full && !!revision && revision === detail.runRevisions?.[id]
-    && small.planApproval?.revision === full.planApproval?.revision;
+  return !!small && !!full && !!revision && revision === detail.runRevisions?.[id];
 }
 
 export const RunDetailOnScreen = createContext(true);
@@ -83,7 +81,7 @@ export function useRunDetail(summary: OrchestrationSnapshot, id: string | null) 
   const detail = active ?? (id ? feed.retainedDetails?.get(id) : undefined);
   const ready = !summary.summary || !!(active && id && !feed.detailPending?.has(id) && coversRun(summary, active, id));
   // Display continuity and permission to act are different facts. Only the
-  // matching revision below may be used by PlanReview and decision cards.
+  // matching revision below may be used by decision cards.
   const available = !summary.summary || !!(detail && id
     && summary.runs.some(run => run.id === id) && detail.runs.some(run => run.id === id));
   const displaySnapshot = useMemo(() => summary.summary && available && detail && id

@@ -8,9 +8,8 @@ Folded, a decision card is the ask, its short facts and the buttons. What is
 short is `web/src/lib/cardFold.ts`'s to say (one line of about 60 characters,
 or a move whose two sides both are); everything longer is behind the card's
 ONE disclosure (`components/CardFold`). It applies to the permission card
-(tool calls and roster or policy changes), the access request, the handover
-cards, and the plan card in the lead's chat (`PlanReview` with
-`folds`; the run panel draws the plan out). The safety cards have their own
+(tool calls and roster or policy changes), the access request and the
+handover cards. The safety cards have their own
 folded line and are not part of this.
 
 - **Folding is never hiding.** A folded part keeps its label on the card with
@@ -110,14 +109,6 @@ folded line and are not part of this.
   cosmetic: Chromium gives a return alone on the last line of a block no row
   at all (WebKit gives it one), and the card would state a line it does not
   draw.
-- **A plan's stage line names every place and agent it can.** Destinations
-  are told apart by project and whole path (`planReview.planPlaceNames`): a
-  shared folder name gets its project, then its parent folder, then the path.
-  Up to four destinations and six agents are named; the rest are counted in
-  words (`+2 more agents`). The chat's card opens to every task whole (path,
-  criteria, command approval, the full brief) in one scroll; only the run
-  panel keeps a disclosure per task. The fold belongs to one revision
-  (`cardFold.planFoldId`), so a changed plan arrives folded.
 - **Opened is whole, and what cannot be shown whole cannot be allowed.**
   `askDetail` carries no limit and nothing cuts a body where it is drawn: no
   cap, no "first N characters". A long detail scrolls inside the card. A cap

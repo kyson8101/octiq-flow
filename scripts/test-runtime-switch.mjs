@@ -284,12 +284,7 @@ try {
   const reportSaved = await invoke("team_save", { agent: { name: "Bo", role: "Does the work.", agent: "claude", model: "opus", effort: "high", access: "manual", projectId: project.id, reportsTo: agent.id ?? agent.agent?.id } });
   const reportId = reportSaved.id ?? reportSaved.agent?.id;
   const task = await invoke("orchestration_task_create", { actorChatKey: key, runId: run.id, title: "A worker", spec: "Wait.", dependsOn: [], assignee: reportId, worker: { agent: "claude", model: "opus", effort: "high", access: "manual" } });
-  const ledger = await invoke("orchestration_snapshot", { runId: run.id });
-  const planned = (ledger.runs ?? []).find((r) => r.id === run.id) ?? ledger.run;
-  const revision = planned?.planApproval?.revision ?? planned?.plan?.revision;
-  results.scene7Plan = { revision, keys: Object.keys(planned ?? {}) };
-  await invoke("orchestration_plan_approve", { actorChatKey: key, runId: run.id, taskIds: [task.id], revision, surface: "chat", shownMs: 60_000, updatedMs: null });
-  // Agents orientation queues the task; the 2-second scheduler starts its worker.
+  // The host approves the task at creation; the 2-second scheduler starts its worker.
   const worker = await wait("the scheduler started the worker", async () => {
     const view = await invoke("orchestration_snapshot", { runId: run.id });
     const attempt = (view.attempts ?? []).find((a) => a.taskId === task.id && a.workerChatKey);

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { decisionWaitsOn, gateWaitsOn, planWaits, runWaits, UNSAID_NOTE, type Waiting } from "./runWaits";
+import { decisionWaitsOn, gateWaitsOn, runWaits, UNSAID_NOTE, type Waiting } from "./runWaits";
 import type {
   NativeDecision, OrchestrationAttempt, OrchestrationGate, OrchestrationRun, OrchestrationSnapshot, OrchestrationTask,
 } from "./orchestration";
@@ -61,21 +61,6 @@ describe("who a gate or a native decision waits on", () => {
   });
 });
 
-describe("the plan", () => {
-  it("waits on the person while its revision is pending, the run is live and there is a plan to read", () => {
-    const pending = run({ status: "planning", planApproval: { status: "pending", requestedAt: 1, revision: 3 } });
-    expect(planWaits(pending, [task("t")])).toBe("plan:r:3");
-    expect(planWaits({ ...pending, planApproval: { status: "pending", requestedAt: 1 } }, [task("t")])).toBe("plan:r:0");
-    // Nothing to approve yet: the lead is still writing it.
-    expect(planWaits(pending, [])).toBeNull();
-    expect(planWaits(pending, [task("t", { runId: "another" })])).toBeNull();
-    expect(planWaits({ ...pending, status: "stopped" }, [task("t")])).toBeNull();
-    expect(planWaits({ ...pending, archivedAt: 5 }, [task("t")])).toBeNull();
-    expect(planWaits({ ...pending, planApproval: { status: "approved", requestedAt: 1 } }, [task("t")])).toBeNull();
-    expect(planWaits(run(), [task("t")])).toBeNull();
-  });
-});
-
 describe("what a run waits for", () => {
   it("is nothing for a run with nothing open", () => {
     expect(read(ledger())).toEqual(NOTHING);
@@ -107,11 +92,11 @@ describe("what a run waits for", () => {
     expect(read(ledger(over as Partial<OrchestrationSnapshot>), cards)).toEqual(expected);
   });
 
-  it("takes a gate and a plan from the ledger, whatever a list of cards says of them", () => {
+  it("takes a gate from the ledger, whatever a list of cards says of it", () => {
     // `pendingByTask` hands gates over too: a coordinator's gate that reached
     // the list by any road is still not the person's.
     const snapshot = ledger({ gates: [gate("g", { taskId: "t", awaits: "coordinator" })] });
-    expect(read(snapshot, held("t", ["gate", "gate:g"], ["plan", "plan:r:0"]))).toEqual({ ...NOTHING, coordinator: ["gate:g"] });
+    expect(read(snapshot, held("t", ["gate", "gate:g"]))).toEqual({ ...NOTHING, coordinator: ["gate:g"] });
   });
 
   it("puts one outage card over every refusal grouped on it", () => {
@@ -120,15 +105,13 @@ describe("what a run waits for", () => {
     expect(read(snapshot, held("t", ["outage", "safety:g1"]))).toEqual({ ...NOTHING, person: ["safety:g1"] });
   });
 
-  it("counts the plan, a gate of the run and each task's decisions once each, and keeps them by task", () => {
-    const planned = run({ planApproval: { status: "pending", requestedAt: 1, revision: 2 } });
+  it("counts a gate of the run and each task's decisions once each, and keeps them by task", () => {
     const snapshot = ledger({
-      runs: [planned],
       gates: [gate("g1"), gate("g2", { taskId: "t", awaits: "person" }), gate("g3", { taskId: "u", awaits: "coordinator" })],
       nativeDecisions: [decision("d", "u", { awaits: "nobody" })],
     });
-    const waits = runWaits(snapshot, planned, held("t", ["permission", "permission:p"]));
-    expect(waits.person.map((item) => item.key)).toEqual(["plan:r:2", "gate:g2", "permission:p"]);
+    const waits = runWaits(snapshot, run(), held("t", ["permission", "permission:p"]));
+    expect(waits.person.map((item) => item.key)).toEqual(["gate:g2", "permission:p"]);
     expect(waits.unsaid.map((item) => item.key)).toEqual(["gate:g1"]);
     expect(waits.tasks.get("t")!.person.map((item) => item.kind)).toEqual(["gate", "permission"]);
     expect(waits.tasks.get("u")).toMatchObject({ person: [], coordinator: [{ key: "gate:g3" }], nobody: [{ key: "safety:d" }] });

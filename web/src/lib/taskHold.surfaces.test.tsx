@@ -51,9 +51,6 @@ describe("the host's own ledger for it", () => {
     const [task] = held.tasks;
     expect(task).toMatchObject({ status: "ready", heldByReopen: true });
     expect(task.reopens).toEqual([expect.objectContaining({ attempt: 2, noticeDelivered: false, spec: "Entirely new instructions" })]);
-    // No plan on this run: the key that says the plan holds a task is absent.
-    expect(held.runs[0].planApproval).toBeUndefined();
-    expect("heldByPlan" in task).toBe(false);
     // Once the notice is confirmed the key is left out, never `false`.
     const told = hostFacts.reopenNoticeDelivered().tasks[0];
     expect("heldByReopen" in told).toBe(false);

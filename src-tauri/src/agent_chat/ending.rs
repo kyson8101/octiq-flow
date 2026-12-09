@@ -9,7 +9,7 @@ use super::*;
 /// could not be recorded is said beside the answer (`unsaved::say`) and
 /// owed by its store. The only error left is the process not ending.
 pub fn chat_stop_impl(manager: &ChatManager, key: String) -> Result<(), String> {
-    manager.revoke_auto_plan(&key);
+    manager.revoke_launch(&key);
     cancel_auto_resume(manager, &key, "cancelled when the chat stopped");
     let _delivery = manager
         .questions
@@ -91,7 +91,7 @@ pub fn chat_restart_impl(manager: &ChatManager, key: String) -> Result<usize, St
 /// queued follow-up is discarded: the person explicitly ended the process it
 /// was waiting on.
 pub(super) fn end_process(manager: &ChatManager, key: &str) -> Result<bool, String> {
-    manager.revoke_auto_plan(key);
+    manager.revoke_launch(key);
     end_process_when(manager, key, None)
 }
 
@@ -148,7 +148,7 @@ pub(super) fn end_process_inner(
         }
         // Invalidate under the table lock, before the old Arc can be
         // mistaken for a naturally reaped process by automatic approval.
-        manager.revoke_auto_plan(key);
+        manager.revoke_launch(key);
         if key.starts_with("chat:orch-") {
             if let Some(session) = sessions.get(key) {
                 // Publish the pending child before removing its table entry.
@@ -179,7 +179,7 @@ pub(super) fn end_process_inner(
 /// End the process of a session that has been taken out of the session
 /// table. Called with the session held.
 pub(super) fn stop_process(manager: &ChatManager, key: &str, session: &mut ChatSession) {
-    manager.revoke_auto_plan(key);
+    manager.revoke_launch(key);
     session.cut_off = CutOff::Ended;
     if let Some(codex) = session.codex.as_mut() {
         codex.elicitations.clear();

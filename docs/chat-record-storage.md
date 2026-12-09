@@ -245,7 +245,7 @@ claims door, then release that claim during preparation. A second claim at
 publication refuses running processes, pending starts, handoffs and alias keys.
 A chat starting during preparation wins; that file is retried later. Pending/native questions and unsynced answered-line debt also hold the
 record: moving generation must not make an owed answer look like a cleared
-history. Reopen notices, auto-plan approvals, not-sent lines, auto-resume cancels
+history. Reopen notices, not-sent lines, auto-resume cancels
 and pending/restored memory activity deliveries also refuse migration. Existing
 delivery locks are queried without waiting. During a reserved migration,
 `generation` returns unavailable to new receipt flows; their existing retry
@@ -292,7 +292,6 @@ stopped at both publication boundaries.
 | --- | --- |
 | `QuestionStore::Note`, native handover, `append_in` | Pending/open questions, native_seen and owed notes; record reservation defers new generation captures |
 | `orchestration::workspaces::notice_receipts` / `deliver_reopen_notices` | Busy workspace delivery or an undelivered reopen for this coordinator record |
-| `orchestration::auto_plan::deliver_auto_plan_notices` | Busy delivery or an entry in auto_plan_notices |
 | `memory_activity::show` / `recover_at` | Busy activity journal, pending intent, or a delivered line missing from the transcript |
 | `ChatManager::record_unsent` / `settle_unsent` | Busy not-sent queue or an owed line for any alias of this record |
 | Auto-resume cancellation | Busy/unreadable queue, an owed save, or a cancelled tombstone not finished yet |

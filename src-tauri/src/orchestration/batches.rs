@@ -220,7 +220,6 @@ pub(super) fn eligible(data: &Stored, task: &Task) -> bool {
         && run.archived_at.is_none()
         && task.superseded_by.is_none()
         && task.stopped.is_none()
-        && held_by_plan(run, task, &|id| data.tasks.get(id)).is_none()
         && workspaces::untold_reopen(task).is_none()
         && !data.gates.values().any(|g| {
             g.run_id == run.id

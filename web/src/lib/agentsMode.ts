@@ -187,7 +187,7 @@ export async function deleteTeamAgent(id: string): Promise<void> {
 }
 
 /** The first message of a task: the task, then the lead's brief. Also records
- *  the chat as this lead's, which is what holds its plan for approval.
+ *  the chat as this lead's.
  *  `crossProject` is the conversation with the configured head: its brief
  *  spans every project and each task it creates names its destination. */
 export async function taskBrief(
@@ -227,30 +227,6 @@ export async function loadHome(): Promise<string | null> {
 
 export async function saveHome(id: string | null): Promise<string | null> {
   return await bridge.invoke<string | null>("team_home_set", { id });
-}
-
-/** The person approves a lead's plan; workers start on the next pass.
- *  `taskIds` and `revision` are the plan they were shown: the host refuses the
- *  approval when the lead has changed anything in it since. */
-export async function approvePlan(
-  chatKey: string, runId: string, taskIds: string[], revision?: number,
-  view?: { surface: "chat" | "panel"; shownMs: number; updatedMs: number | null },
-  workspaceChoices?: import("./workspaceChoice").WorkspaceChoices,
-): Promise<void> {
-  await bridge.invoke("orchestration_plan_approve", {
-    actorChatKey: chatKey, runId, taskIds, revision, ...view,
-    ...(workspaceChoices && Object.keys(workspaceChoices).length ? { workspaceChoices } : {}),
-  });
-}
-
-/** The person rejects exactly the pending revision drawn on a plan card. */
-export async function rejectPlan(
-  chatKey: string, runId: string, taskIds: string[], revision: number | undefined, reason: string,
-  view?: { surface: "chat" | "panel"; shownMs: number; updatedMs: number | null },
-): Promise<void> {
-  await bridge.invoke("orchestration_plan_reject", {
-    actorChatKey: chatKey, runId, taskIds, revision, reason: reason.trim() || undefined, ...view,
-  });
 }
 
 /** Who the person can start a conversation with: every agent reporting

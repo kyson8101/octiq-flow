@@ -390,11 +390,10 @@ impl OrchestrationStore {
     /// the browser until the first attempt; after that it is part of the
     /// record the XP is paid on.
     ///
-    /// The size is part of what a plan approval covers. Changing it on a task
-    /// the person already approved puts that task, and the plan, back in
-    /// front of them: no worker starts on a size nobody approved.
+    /// The size is not part of what an approval fixes (`approval::Approved`
+    /// names the worker, the route, the workspace and the servers), so it is
+    /// changed in place and the approval stays as it was.
     pub fn set_task_size(&self, task_id: &str, size: TaskSize) -> Result<Task, String> {
-        let mut reopened_plan = false;
         self.mutate(|data| {
             if task_started(data, task_id) {
                 return Err(
@@ -408,41 +407,11 @@ impl OrchestrationStore {
             if task.size == Some(size) {
                 return Ok(task.clone());
             }
-            let now = now_ms();
-            if approval_parent(task).is_none()
-                && task.approved_at.is_some()
-                && task.approval_rollback.is_none()
-            {
-                task.approval_rollback = TaskApprovalRollback::capture(task);
-            }
             task.size = Some(size);
-            task.updated_at = now;
-            let changed = task.clone();
-            if approval_parent(&changed).is_none() && changed.approved_at.is_some() {
-                if let Some(plan) = data
-                    .runs
-                    .get_mut(&changed.run_id)
-                    .and_then(|run| run.plan_approval.as_mut())
-                {
-                    let task = data.tasks.get_mut(task_id).expect("read above");
-                    task.approved_at = None;
-                    task.approved = None;
-                    if plan.status != PlanStatus::Pending {
-                        plan.status = PlanStatus::Pending;
-                        plan.requested_at = now;
-                        plan.decided_at = None;
-                        reopened_plan = true;
-                    }
-                }
-            }
-            Ok(data.tasks[task_id].clone())
+            task.updated_at = now_ms();
+            Ok(task.clone())
         })
-        .inspect(|task| {
-            announce(&task.run_id, "task_resized");
-            if reopened_plan {
-                announce(&task.run_id, "plan_pending");
-            }
-        })
+        .inspect(|task| announce(&task.run_id, "task_resized"))
     }
 
     /// Accept the result of `attempt_id`, the task's current completed

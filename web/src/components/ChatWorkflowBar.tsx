@@ -16,7 +16,7 @@ const HELD_TITLE = String.fromCharCode(160);
  *  Progress and approvals stay in the task details. A chat with no run draws
  *  nothing here; the agent decides how to work, and a run exists only once
  *  one is explicitly started. */
-export function ChatWorkflowBar({ snapshot, orchestrated, view, onView, planPending = false, split = false, unified = false, selectedRun, onBackToMain, onOpenBeside, besideTitle = "this task", readOnly = false, held = false, history = false }: {
+export function ChatWorkflowBar({ snapshot, orchestrated, view, onView, split = false, unified = false, selectedRun, onBackToMain, onOpenBeside, besideTitle = "this task", readOnly = false, held = false, history = false }: {
   /** The ledger has not been read yet and the page is holding this chat's
    *  run column (`lib/runColumn`): the line holds its place too, with no
    *  title in it, so the run's arrival fills it in rather than adding it. */
@@ -26,8 +26,6 @@ export function ChatWorkflowBar({ snapshot, orchestrated, view, onView, planPend
   snapshot: OrchestrationSnapshot; orchestrated: boolean; view: "chat" | "run";
   onView: (view: "chat" | "run") => void;
   pendingApprovals?: number;
-  /** The main agent's plan waits for Approve, which lives in Run. */
-  planPending?: boolean;
   /** Accepted for callers; the bar is the same in focus mode. */
   focusMode?: boolean; split?: boolean;
   unified?: boolean;
@@ -63,7 +61,7 @@ export function ChatWorkflowBar({ snapshot, orchestrated, view, onView, planPend
   </>;
   const nav = views ? <nav className="chat-workflow-bar" aria-label="Chat workflow">
     <div className="chat-workflow-views" role="group" aria-label="Conversation view">
-      <button type="button" aria-pressed={view === "run"} onClick={() => onView("run")}>{unified ? "Tasks" : "Mission"}{planPending ? " (plan awaiting approval)" : ""}</button>
+      <button type="button" aria-pressed={view === "run"} onClick={() => onView("run")}>{unified ? "Tasks" : "Mission"}</button>
       <button type="button" aria-pressed={view === "chat"} onClick={() => onView("chat")}>Chat</button>
     </div>
   </nav> : null;
@@ -79,7 +77,7 @@ export function ChatWorkflowBar({ snapshot, orchestrated, view, onView, planPend
 /** The top bar's switch for the Tasks column beside the chat. It only exists
  *  where the two sit side by side; narrower, the Tasks/Chat tabs already take
  *  turns. While the column is put away, decisions waiting in it ride on the
- *  button, so hiding the tasks never hides a plan waiting for Approve. */
+ *  button, so hiding the tasks never hides a decision waiting for you. */
 export function TasksButton({ tasks, decisions, open, onToggle }: {
   tasks: number; decisions: number; open: boolean; onToggle: () => void;
 }) {

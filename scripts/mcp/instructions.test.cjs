@@ -105,7 +105,7 @@ test("what used to be cut off now reaches a Claude chat", async () => {
     /registered Fable assignees run on Fable/,
     /settles its exact attempt with orchestration_worker_report/,
     /orchestration_peer_ask/,
-    /orchestration_peer_request for one bounded job, approved on the plan card before starting/,
+    /orchestration_peer_request for one bounded job, started at once as asked/,
     /Use task_status for multi-step work and plan or active-step changes/,
     /Ask the person a decision question with ask_user, every question in one call/,
     /Permission for an action with side effects is asked in the chat instead, never on a card\.$/,

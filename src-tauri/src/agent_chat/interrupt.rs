@@ -15,8 +15,7 @@ pub(super) fn interrupt_persistent_turn(
     key: &str,
     session: &mut ChatSession,
 ) -> Result<(), String> {
-    manager.revoke_auto_plan(key);
-    session.auto_plan_attribution = AutoPlanAttribution::Unattributed;
+    manager.revoke_launch(key);
     session.turn_stopped = true;
     if session.codex.is_some() {
         write_codex_interrupt_locked(session)?;
@@ -90,7 +89,7 @@ pub(super) fn interrupt_session_with(
     stream_key: &str,
     start: impl FnOnce(QueuedTurn) -> Result<(), String>,
 ) -> Result<Stopped, String> {
-    manager.revoke_auto_plan(session_key);
+    manager.revoke_launch(session_key);
     let session = {
         let sessions = manager.sessions.lock().map_err(|e| e.to_string())?;
         match sessions.get(session_key).cloned() {
@@ -129,7 +128,7 @@ pub(super) fn interrupt_session_with(
                 .map_err(|e| e.to_string())?
                 .insert(session_key.to_string());
         }
-        manager.revoke_auto_plan(session_key);
+        manager.revoke_launch(session_key);
         guard.cut_off = CutOff::Ended;
         sessions.remove(session_key);
         guard.stdin.take();
@@ -197,7 +196,7 @@ impl ChatManager {
 /// its answer is whether the agent was asked to stop, and what still waits
 /// behind the stopped turn (`Stopped`).
 pub fn chat_interrupt_impl(manager: &Arc<ChatManager>, key: String) -> Result<Stopped, String> {
-    manager.revoke_auto_plan(&key);
+    manager.revoke_launch(&key);
     cancel_auto_resume(manager, &key, "cancelled when the user stopped the chat");
     let _delivery = manager
         .questions

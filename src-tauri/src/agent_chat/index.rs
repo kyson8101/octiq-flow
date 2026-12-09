@@ -530,7 +530,7 @@ pub fn chat_forget_impl(manager: &ChatManager, key: String) -> Result<(), String
     // with I/O, and saved_resume_context takes the ledger. Neither may delay
     // the epoch bump. Only the scheduled ids must precede Stop, whose normal
     // cancellation removes that entry; the other contexts survive Stop.
-    manager.revoke_auto_plan(&key);
+    manager.revoke_launch(&key);
     let scheduled_ids = manager.auto_resumes.session_ids(&key);
     chat_stop_impl(manager, key.clone())?;
     // A cleared chat starts over: no switch waits and no history is owed.

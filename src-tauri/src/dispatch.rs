@@ -262,14 +262,6 @@ fn start_chat(
     }
     let (prompt, handoff, images, safety_block) = match first {
         FirstTurn::Person(prompt) => {
-            if let Some(words) = &prompt {
-                svc.chats.note_person_turn(
-                    key,
-                    &turn_id,
-                    words,
-                    arg::<Option<_>>(args, "seenPlans")?.unwrap_or_default(),
-                );
-            }
             (
                 prompt
                     .map(|text| refresh_lead_turn(svc, key, text))
@@ -333,27 +325,6 @@ fn completion_refusal_in(
             .any(|chat| chat.id == id && chat.deleted_at.is_none())
     });
     Ok((!listed).then_some("This chat is not in the active chat index."))
-}
-
-fn require_auto_plan_chat(
-    orchestrations: &OrchestrationStore,
-    chats: &ChatManager,
-    key: &str,
-) -> Result<(), String> {
-    if orchestrations.is_worker_chat(key)? {
-        return Err("A worker chat cannot enable automatic plan approval.".into());
-    }
-    if !crate::agent_chat::is_own_voice(chats, key) {
-        return Err("A room seat cannot enable automatic plan approval for its chat.".into());
-    }
-    let listed = match key.strip_prefix("chat:") {
-        Some(id) => crate::chat_index::listed(id)?,
-        None => false,
-    };
-    if !listed {
-        return Err("This chat is not in the active chat index.".into());
-    }
-    Ok(())
 }
 
 /// The runs a chat coordinates that have not ended, and whether it is a
@@ -1089,20 +1060,9 @@ pub fn dispatch(svc: &Services, cmd: &str, args: Value) -> Result<Value, String>
             let key: String = arg(&args, "key")?;
             let words: String = arg(&args, "text")?;
             let record_user: Option<bool> = arg(&args, "recordUser")?;
-            // The person's own words and the plans on their screen, kept by
-            // turn id before the text is dressed for the agent. This is the
-            // only evidence `orchestration_plan_approve_in_chat` accepts.
             let given: Option<String> = arg(&args, "turnId")?;
             let turn_id =
                 (record_user != Some(false)).then(|| crate::agent_chat::fresh_turn_id(given));
-            if let Some(turn_id) = &turn_id {
-                svc.chats.note_person_turn(
-                    &key,
-                    turn_id,
-                    &words,
-                    arg::<Option<_>>(&args, "seenPlans")?.unwrap_or_default(),
-                );
-            }
             let text = refresh_lead_turn(svc, &key, words)?;
             unit(crate::agent_chat::chat_send_answering_impl(
                 svc.chats.clone(),
@@ -1739,12 +1699,6 @@ pub fn dispatch(svc: &Services, cmd: &str, args: Value) -> Result<Value, String>
             } else {
                 run
             };
-            // Agents mode: a lead's plan always waits for the person.
-            let run = if agents_lead {
-                svc.orchestrations.require_plan_approval(&run.id)?
-            } else {
-                run
-            };
             svc.chats.persist_orchestration_context(&actor)?;
             if start_master {
                 crate::agent_chat::chat_continue_internal_impl(
@@ -1827,7 +1781,7 @@ pub fn dispatch(svc: &Services, cmd: &str, args: Value) -> Result<Value, String>
             let requested: Option<String> = arg(&args, "assignee")?;
             let (worker_arg, effort) = assignment_settings(&args, requested.is_some())?;
             let effort_chosen = effort.is_some();
-            // The plan card is checked before the task exists, so a bad card
+            // The card is checked before the task exists, so a bad card
             // refuses the whole call rather than leaving a task without it.
             let card = crate::orchestration::TaskCard::checked(
                 arg(&args, "problem")?,
@@ -1846,12 +1800,11 @@ pub fn dispatch(svc: &Services, cmd: &str, args: Value) -> Result<Value, String>
                 effort,
             )?;
             // A replacement for a blocked or failed task (feedback 6b0870f9).
-            // Checked first, so a refusal creates no task.
+            // The check, the link and the retry budget it carries on are one
+            // write with the task's creation, so a refused or losing
+            // replacement is never published and nothing can start it.
             let supersedes: Option<String> = arg(&args, "supersedes")?;
-            if let Some(old) = &supersedes {
-                svc.orchestrations.check_supersede(&actor, &run_id, old)?;
-            }
-            let created = svc.orchestrations.create_task_with_effort(
+            let created = svc.orchestrations.create_task_replacing(
                 &actor,
                 run_id,
                 arg(&args, "title")?,
@@ -1866,14 +1819,11 @@ pub fn dispatch(svc: &Services, cmd: &str, args: Value) -> Result<Value, String>
                 arg::<Option<crate::orchestration::TaskKind>>(&args, "kind")?.unwrap_or_default(),
                 effort_chosen,
                 arg::<Option<Vec<String>>>(&args, "workerServers")?.unwrap_or_default(),
+                supersedes,
             );
-            if let (Ok(task), Some(old)) = (&created, &supersedes) {
-                svc.orchestrations.supersede(&actor, old, &task.id)?;
-            }
             to_value(created)
         }
-        // A lead changes or withdraws a task of a plan the person has not
-        // approved yet. Owner and destination go through the same routing as
+        // A lead changes or withdraws a task that has not started. Owner and destination go through the same routing as
         // a new task, so a revision can reach no agent or project a new task
         // could not.
         "orchestration_task_revise" => {
@@ -1948,15 +1898,14 @@ pub fn dispatch(svc: &Services, cmd: &str, args: Value) -> Result<Value, String>
                     withdraw: arg::<Option<bool>>(&args, "withdraw")?.unwrap_or(false),
                     size: arg(&args, "size")?,
                 },
-                // A task's extra MCP servers: on an approved task, a call
-                // naming only these puts it back on the plan card.
+                // A task's extra MCP servers: the host fixes them as named.
                 arg(&args, "workerServers")?,
             ))
         }
         // A lead hands a task nobody is working on to another of its direct
         // reports — the backup taking over. Routed exactly as a new task, so
         // the org chart holds; the host keeps the task's destination and
-        // workspace and puts the new owner in front of the person.
+        // workspace and fixes the task as handed over.
         //
         // Two doors, as for a reopen. The coordinator's comes only through
         // `/hook/orchestration` as `_in_chat`, which the person's socket
@@ -2118,83 +2067,6 @@ pub fn dispatch(svc: &Services, cmd: &str, args: Value) -> Result<Value, String>
                 json!(crate::orchestration::SERVERS_OFFERED_NOTE),
             );
             Ok(Value::Object(out))
-        }
-        "orchestration_auto_plan_get" => to_value(
-            svc.orchestrations
-                .auto_plan_get(&arg::<String>(&args, "chatKey")?),
-        ),
-        "orchestration_auto_plan_set" => {
-            let chat: String = arg(&args, "chatKey")?;
-            let enabled: bool = arg(&args, "enabled")?;
-            let include_full: Option<bool> = arg(&args, "includeFull")?;
-            let eligibility = if enabled {
-                require_auto_plan_chat(&svc.orchestrations, &svc.chats, &chat)
-            } else {
-                Ok(())
-            };
-            to_value(svc.orchestrations.auto_plan_set_checked(
-                &chat,
-                enabled,
-                include_full,
-                eligibility,
-            ))
-        }
-        // Browser-only: the person approves an agents-mode lead's plan. Not in
-        // the agent hook's whitelist, so no agent can approve its own plan.
-        "orchestration_plan_approve" => to_value(
-            svc.orchestrations.approve_plan_from_card_with_choices(
-                &arg::<String>(&args, "actorChatKey")?,
-                &arg::<String>(&args, "runId")?,
-                arg::<Option<Vec<String>>>(&args, "taskIds")?.as_deref(),
-                arg::<Option<u32>>(&args, "revision")?,
-                crate::orchestration::CardView {
-                    surface: arg::<Option<String>>(&args, "surface")?.unwrap_or_default(),
-                    shown_ms: arg(&args, "shownMs")?,
-                    updated_ms: arg(&args, "updatedMs")?,
-                },
-                arg::<
-                    Option<
-                        std::collections::BTreeMap<String, crate::orchestration::WorkspaceChoice>,
-                    >,
-                >(&args, "workspaceChoices")?
-                .as_ref(),
-            ),
-        ),
-        // Browser-only: the person rejects exactly the revision shown on a
-        // plan card. Deliberately absent from the hook/MCP action whitelist.
-        "orchestration_plan_reject" => to_value(svc.orchestrations.reject_plan_from_card(
-            &arg::<String>(&args, "actorChatKey")?,
-            &arg::<String>(&args, "runId")?,
-            arg::<Option<Vec<String>>>(&args, "taskIds")?.as_deref(),
-            arg::<Option<u32>>(&args, "revision")?,
-            arg::<Option<String>>(&args, "reason")?,
-            crate::orchestration::CardView {
-                surface: arg::<Option<String>>(&args, "surface")?.unwrap_or_default(),
-                shown_ms: arg(&args, "shownMs")?,
-                updated_ms: arg(&args, "updatedMs")?,
-            },
-        )),
-        // Agent-reachable, and still the person's approval: the host reads
-        // the message the lead is answering from its own record of what the
-        // browser sent, and the lead supplies only which plan and revision.
-        // No gate, safety card, deploy or restart is decided here.
-        "orchestration_plan_approve_in_chat" => {
-            if args.get("workspaceChoices").is_some() {
-                return Err("Workspace choices belong only to the person's plan card.".into());
-            }
-            let actor: String = arg(&args, "actorChatKey")?;
-            let turn = svc.chats.person_turn(&actor).ok_or_else(|| {
-                crate::outcome::refuse(
-                    crate::outcome::ReasonClass::ScopeRefused,
-                    "Only a message the person typed in this chat can approve a plan, and the message this turn answers is not one (a notification, a gate answer or a host message never is). Nothing was approved.",
-                )
-            })?;
-            to_value(svc.orchestrations.approve_plan_in_conversation(
-                &actor,
-                &arg::<String>(&args, "runId")?,
-                arg::<u32>(&args, "revision")?,
-                &turn,
-            ))
         }
         // Handovers between agents (`handover.rs`). Only the person's socket
         // reaches these: an agent asks through `/hook/handover`, which can
@@ -2620,15 +2492,6 @@ pub fn dispatch(svc: &Services, cmd: &str, args: Value) -> Result<Value, String>
             svc.orchestrations
                 .close_bridge(&arg::<String>(&args, "bridgeId")?),
         ),
-        // Browser-only: the person picks Auto or Manual command approval for
-        // a Claude task on its plan card, before approving the plan. Not in
-        // the agent hook's whitelist.
-        "orchestration_task_access" => to_value(svc.orchestrations.set_task_access(
-            &arg::<String>(&args, "runId")?,
-            &arg::<String>(&args, "taskId")?,
-            arg(&args, "access")?,
-            arg::<u32>(&args, "revision")?,
-        )),
         "orchestration_gate_create" => {
             let gate = svc.orchestrations.create_gate(
                 &arg::<String>(&args, "actorChatKey")?,

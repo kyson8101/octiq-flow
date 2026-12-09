@@ -13,7 +13,7 @@ import {
   allowHeld, chars, codeOf, COMMAND_CHARS, COMMAND_LINES, commandDrawn, commandFold, commandLines, commandOpens,
   hiddenIn, hiddenNote, lineFeedAfter, MARKS_MAX, marksInText, commandShown, commandTitle, count,
   diffLabel, digits, drawnChars, drawnWhole, sameCommand, type CommandAsked, foldIsOpen, foldPhase, foldPressed, foldSettled, foldStart,
-  isShort, lineCount, longRowsLabel, nameList, notShown, planFoldId, planLabel, scriptLabel, STRAY_MS, STRAY_RADIUS,
+  isShort, lineCount, longRowsLabel, nameList, notShown, scriptLabel, STRAY_MS, STRAY_RADIUS,
   strayPress, rowFold, SHORT_FACT, SHORT_TEXT, sizeLabel, STRUCTURAL, STRUCTURAL_WHOLE, textFold, textLines, tooLong,
   tooLongNote, unseenLines, WHOLE_MAX,
 } from "./cardFold";
@@ -171,14 +171,14 @@ describe("what a removal does to the chart", () => {
     const grants = /pub const MEMBERSHIP_GRANTS: &str = "([^"]+)";/.exec(host)?.[1] ?? "";
 
     it("draws what membership grants whole on every team card, never as a size", () => {
-      expect(grants).toBe("Teammates may ask each other questions and request bounded work, and each request for work is approved separately.");
-      // Longer than a short fact, which is why it folded to "114 characters".
-      expect(grants.length).toBe(114);
+      expect(grants).toBe("Teammates may ask each other questions and request bounded work, and each request for work starts at once as asked.");
+      // Longer than a short fact, which is why it folded to "115 characters".
+      expect(grants.length).toBe(115);
       expect(grants.length).toBeGreaterThan(SHORT_FACT);
       expect(grants.length).toBeLessThanOrEqual(STRUCTURAL_WHOLE);
       expect(rowFold({ label: "Membership", value: grants })).toEqual({ folded: false });
       // Under any other name the same sentence is a long value.
-      expect(rowFold({ label: "Role", value: grants })).toEqual({ folded: true, note: "114 characters" });
+      expect(rowFold({ label: "Role", value: grants })).toEqual({ folded: true, note: "115 characters" });
     });
 
     it("draws who leaves which team whole, up to the limit of a consequence", () => {
@@ -900,17 +900,6 @@ describe("a text too long to show", () => {
   });
 });
 
-describe("the fold of a plan", () => {
-  it("belongs to one revision of it", () => {
-    // The reviewer's: revision 3 left open, revision 4 arrived open.
-    const open = foldPressed(foldStart(planFoldId("run_1", 3)), planFoldId("run_1", 3), true);
-    expect(foldIsOpen(foldPhase(open, planFoldId("run_1", 3)))).toBe(true);
-    expect(foldIsOpen(foldPhase(open, planFoldId("run_1", 4)))).toBe(false);
-    expect(planFoldId("run_1", undefined)).toBe("run_1:0");
-    expect(planFoldId("run_1", 3)).not.toBe(planFoldId("run_13", undefined));
-  });
-});
-
 describe("a text folded to its opening", () => {
   it("draws one short line whole", () => {
     expect(textFold("pnpm test")).toEqual({ whole: true });
@@ -946,11 +935,6 @@ describe("a diff as its counts", () => {
 });
 
 describe("the other size labels", () => {
-  it("counts a plan", () => {
-    expect(planLabel(3, 2)).toBe("3 tasks in 2 stages");
-    expect(planLabel(1, 1)).toBe("1 task in 1 stage");
-  });
-
   it("lists names and counts the rest in words, never as a bare number", () => {
     expect(nameList(["Ada", "Bo", ""], 3, "agent")).toBe("Ada, Bo");
     expect(nameList(["Ada", "Bo", "Cy"], 3, "agent")).toBe("Ada, Bo, Cy");

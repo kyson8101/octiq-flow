@@ -2467,7 +2467,7 @@ async fn a_proposed_team_is_made_only_when_the_person_allows_it() {
     let input = input_of(&shown);
     assert_eq!(
             input["change"],
-            "Create the team Leads.\n\nAvailable in: every project\nMembers: Potato, Nas\nMembership: Teammates may ask each other questions and request bounded work, and each request for work is approved separately."
+            "Create the team Leads.\n\nAvailable in: every project\nMembers: Potato, Nas\nMembership: Teammates may ask each other questions and request bounded work, and each request for work starts at once as asked."
         );
     assert_eq!(
         input["changeFacts"],
@@ -2476,7 +2476,7 @@ async fn a_proposed_team_is_made_only_when_the_person_allows_it() {
             "rows": [
                 { "label": "Available in", "value": "every project" },
                 { "label": "Members", "value": "Potato, Nas", "summary": "2 members" },
-                { "label": "Membership", "value": "Teammates may ask each other questions and request bounded work, and each request for work is approved separately." },
+                { "label": "Membership", "value": "Teammates may ask each other questions and request bounded work, and each request for work starts at once as asked." },
             ],
         })
     );

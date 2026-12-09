@@ -1,12 +1,11 @@
 // Where a mission stands, from Draft to Closed.
 //
-// Half of it is the plan and its tasks — drafted, approved, being built, being
+// Half of it is the run's tasks — drafted, approved, being built, being
 // checked — which the ledger already holds. The other half is git's, and only
 // git's: Merged and Released come from `missionDelivery`, which the host fills
 // when someone asks it to check (`orchestration_mission_refresh`). An agent
 // saying "merged" moves nothing here.
 import { checkFailed, failureShown, isSettled, type OrchestrationRun, type OrchestrationTask } from "./orchestration";
-import { planHoldsEveryStart } from "./taskHold";
 
 export type MissionStage =
   | "draft" | "approved" | "building" | "review" | "ready"
@@ -62,19 +61,7 @@ export function missionState(run: OrchestrationRun, tasks: readonly Orchestratio
       return state(delivery.every((d) => d.released === true) ? "released" : "merged");
     }
   }
-  // A plan waiting for approval is a draft while it holds the work. Once the
-  // host says, per task, what the plan holds (`heldByPlan`), a mission whose
-  // plan went back for one task's sake keeps the stage of the work the
-  // person already approved: it is a draft only while the host would refuse
-  // every start (`planHoldsEveryStart`), which an approved task that failed,
-  // is blocked or was stopped by the person is not. A host that does not
-  // say leaves it as it was: pending is draft.
-  //
-  // A check of approved work that failed is not a draft either, whatever the
-  // plan holds: the work was built and a review of it did not pass.
-  const held = planHoldsEveryStart(run, live);
-  if (!live.length || run.planApproval?.status === "rejected") return state("draft");
-  if (held) return state(failedCheck ? "review" : "draft");
+  if (!live.length) return state("draft");
   if (!open.length) {
     // Nothing is left to start. Ready to merge only when everything
     // finished well: a task that failed (or that the person stopped) is

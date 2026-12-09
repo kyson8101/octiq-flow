@@ -4,10 +4,6 @@
 //  - 020e4309: the new-chat welcome shows a lead's long role as one summary
 //    line, with the rest behind Details, and keeps the picker and composer in reach.
 //  - f3fab989: every Settings section is on screen at 375px.
-//  - 713786e9: a plan that changes under an open card holds Approve briefly,
-//    and a click sends the card, revision and how long it was shown.
-//  - settled plan: once approved, the card leaves the chat; the run panel
-//    keeps its record.
 //  - d59f830a: a Claude auto-mode card names the exact line, allows exactly
 //    that once through the host, then tells the agent.
 import assert from "node:assert/strict";
@@ -77,7 +73,6 @@ function resultFor(request) {
     case "chat_activity": return [];
     case "chat_queue_state": return { live: false, queuedTurnIds: [] };
     case "orchestration_snapshot": return snapshot;
-    case "orchestration_plan_approve": return snapshot.runs[0];
     case "permission_pending": return [];
     case "question_pending": return [];
     case "safety_block_pending": return pendingCards;
@@ -184,62 +179,6 @@ try {
       assert(boxes.length >= 5, `settings-${label}: ${boxes.length} sections`);
       assert.equal(await noHorizontalScroll(page), true, `settings-${label}: no sideways scroll`);
       await page.screenshot({ path: join(artifacts, `settings-${label}.png`), fullPage: false });
-      await context.close();
-    }
-
-    // ── 713786e9 + settled plan: a plan changed under the card, then approved.
-    {
-      calls.length = 0;
-      snapshot = {
-        runs: [run({ status: "pending", requestedAt: now, revision: 3 })],
-        tasks: [task("task_a", "Fix approvals")], attempts: [], gates: [], messages: [], notifications: [],
-      };
-      const { page, context } = await open(width, height, "#/p/general/c/head-live");
-      await page.locator(".main").getByText("Plan the release answer.", { exact: true }).waitFor();
-      const card = page.locator(".chat-plans .plan-review");
-      await card.waitFor();
-      const approve = card.getByRole("button", { name: "Approve plan" });
-      assert.equal(await approve.isEnabled(), true, `plan-${label}: a card opened on its plan is not held`);
-      // The lead adds a task: revision 4 replaces 3 on the open card.
-      snapshot = {
-        ...snapshot,
-        runs: [run({ status: "pending", requestedAt: now, revision: 4 })],
-        tasks: [task("task_a", "Fix approvals"), task("task_b", "Settle the card")],
-      };
-      push("orchestration-changed", { runId: RUN, change: "task_created" });
-      const updated = page.locator(".chat-plans .plan-review[data-updated]");
-      await updated.waitFor();
-      assert.equal(await card.getAttribute("data-revision"), "4");
-      assert.equal(await approve.isDisabled(), true, `plan-${label}: Approve is held right after a change`);
-      assert.match(await card.innerText(), /Updated just now to revision 4/);
-      await page.screenshot({ path: join(artifacts, `plan-updated-${label}.png`), fullPage: false });
-      await page.waitForFunction(() => !document.querySelector(".chat-plans .plan-review[data-updated]"));
-      await approve.click();
-      const sent = calls.filter((call) => call.cmd === "orchestration_plan_approve").at(-1)?.args;
-      assert.equal(sent?.revision, 4, `plan-${label}: the click names the revision it showed`);
-      assert.deepEqual([...sent.taskIds].sort(), ["task_a", "task_b"]);
-      assert.equal(sent.surface, "chat");
-      assert(sent.updatedMs >= 1500 && sent.shownMs >= 1500, `plan-${label}: shown ${sent.shownMs}ms, updated ${sent.updatedMs}ms`);
-      // The host confirms: the card leaves the chat, the run keeps the record.
-      snapshot = {
-        ...snapshot,
-        runs: [run({ status: "approved", requestedAt: now, decidedAt: now, revision: 4,
-          consent: { via: "button", revision: 4, at: now, surface: "chat", shownMs: sent.shownMs } })],
-        tasks: snapshot.tasks.map((item) => ({ ...item, approvedAt: now, status: "ready" })),
-      };
-      push("orchestration-changed", { runId: RUN, change: "plan_approved" });
-      await page.locator(".chat-plans").waitFor({ state: "detached" });
-      if (width >= 1181) {
-        const record = page.locator(".orch-plan-record .chat-plan-line");
-        await record.waitFor();
-        assert.equal(await record.innerText(), "Approved on its card in chat · revision 4");
-      }
-      await page.screenshot({ path: join(artifacts, `plan-settled-${label}.png`), fullPage: false });
-      // A reload does not bring the settled card back.
-      await page.reload({ waitUntil: "domcontentloaded" });
-      await page.locator(".main").getByText("Plan the release answer.", { exact: true }).waitFor();
-      await page.waitForTimeout(500);
-      assert.equal(await page.locator(".chat-plans").count(), 0, `plan-${label}: a reload keeps it gone`);
       await context.close();
     }
 

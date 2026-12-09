@@ -8,10 +8,6 @@
 // says what it changed.
 import type { OrchestrationSnapshot, OrchestrationTask } from "../orchestration";
 import type { Question, QuestionAnswered } from "../question";
-import autoPlanApproved from "./host/auto_plan_approved.json?raw";
-import autoPlanFullIncluded from "./host/auto_plan_full_included.json?raw";
-import autoPlanFullPeerRequest from "./host/auto_plan_full_peer_request.json?raw";
-import autoPlanHeldAccess from "./host/auto_plan_held_access.json?raw";
 import cardOnGateBlocked from "./host/card_on_gate_blocked.json?raw";
 import cardPending from "./host/card_pending.json?raw";
 import claudeRefusal from "./host/claude_refusal.json?raw";
@@ -27,7 +23,6 @@ import failureInStoppedRun from "./host/failure_in_stopped_run.json?raw";
 import failureReplaced from "./host/failure_replaced.json?raw";
 import failureTimeLimit from "./host/failure_time_limit.json?raw";
 import gatesOpen from "./host/gates_open.json?raw";
-import heldByPlan from "./host/held_by_plan.json?raw";
 import heldByReopen from "./host/held_by_reopen.json?raw";
 import peerGate from "./host/peer_gate.json?raw";
 import planAfterBlocked from "./host/plan_after_blocked.json?raw";
@@ -42,9 +37,6 @@ import reopenNoticeDelivered from "./host/reopen_notice_delivered.json?raw";
 import retryExecuting from "./host/retry_executing.json?raw";
 import taskStopped from "./host/task_stopped.json?raw";
 import usageContext from "./host/usage_context.json?raw";
-import workspaceChoicePending from "./host/workspace_choice_pending.json?raw";
-import workspaceChoiceApproved from "./host/workspace_choice_approved.json?raw";
-import workspaceChoiceOnlyCheckout from "./host/workspace_choice_only_checkout.json?raw";
 
 /** A fresh copy each time: a test may change what it is given. */
 const ledger = (raw: string) => (): OrchestrationSnapshot => JSON.parse(raw) as OrchestrationSnapshot;
@@ -57,24 +49,16 @@ const answered = (raw: string) => (): QuestionAnswered => JSON.parse(raw) as Que
 export type HostChatEntry = { id: string; projectId: string; title: string; createdAt: number; updatedAt: number; coordinatesRun?: boolean };
 
 export const hostFacts = {
-  autoPlanApproved: ledger(autoPlanApproved),
-  autoPlanHeldAccess: ledger(autoPlanHeldAccess),
-  autoPlanFullIncluded: ledger(autoPlanFullIncluded),
-  autoPlanFullPeerRequest: ledger(autoPlanFullPeerRequest),
-  workspaceChoicePending: ledger(workspaceChoicePending),
-  workspaceChoiceApproved: ledger(workspaceChoiceApproved),
-  workspaceChoiceOnlyCheckout: ledger(workspaceChoiceOnlyCheckout),
   /** A reopened task whose notice the transcript could not take: ready, and
    *  `heldByReopen: true`. `lifecycle`: workspaces::tests. */
   heldByReopen: ledger(heldByReopen),
   /** The same task once its notice is confirmed: the key is gone. */
   reopenNoticeDelivered: ledger(reopenNoticeDelivered),
-  /** Approved A beside a pending plan that holds B: `heldByPlan` false and
-   *  true, on every task of a run with a plan. */
-  heldByPlan: ledger(heldByPlan),
-  /** A was approved, started and failed; then B was added, so the plan is
-   *  back with the person. A: `failed`, `heldByPlan: false` (the host starts
-   *  a retry of it); B: `ready`, `heldByPlan: true`. */
+  /** A was started and failed; then B was added and never started. A:
+   *  `failed` (the host starts a retry of it); B: `ready`. Recorded while the
+   *  host still asked the person to approve a plan, so the run carries a
+   *  pending `planApproval` and each task a `heldByPlan`: the page reads
+   *  neither any more. */
   planAfterFailed: ledger(planAfterFailed),
   /** The same with A blocked by its worker's report. */
   planAfterBlocked: ledger(planAfterBlocked),

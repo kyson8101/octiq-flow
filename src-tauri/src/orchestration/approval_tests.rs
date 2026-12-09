@@ -1,13 +1,13 @@
 //! What an approval covers (`approval.rs`), as the independent review of
 //! 018a40a attacked it: each of its probes is a test here, with the start
-//! now refused before anything is reserved.
+//! now refused before anything is reserved. Since 2026-12-09 the host gives
+//! the approval when a task is created or changed (`approval::host_approve`).
 
 use super::tests::{
-    approved_plan, assigned, enable_automatic_dispatch, finish_attempt, held, host_launch,
-    launch_for, plan_of, run, start_as_planned, start_task, task, wave,
+    assigned, enable_automatic_dispatch, finish_attempt, host_launch, launch_for, run,
+    start_as_planned, start_task, task, wave,
 };
 use super::*;
-use serde_json::Value;
 
 fn dev() -> TaskAssignee {
     TaskAssignee {
@@ -39,10 +39,10 @@ fn defaults(access: Access, fallback: Option<&str>) -> automation::WorkerDefault
     }
 }
 
-/// A run whose plan the person approved with one task on it, handed to Dev.
+/// A run with one task on it, handed to Dev, which the host approved as it
+/// was created.
 fn approved(store: &OrchestrationStore, worker: Option<automation::WorkerSettings>) -> (Run, Task) {
     let run = run(store);
-    store.require_plan_approval(&run.id).unwrap();
     let made = store
         .create_task_for(
             "chat:master",
@@ -56,11 +56,25 @@ fn approved(store: &OrchestrationStore, worker: Option<automation::WorkerSetting
             None,
         )
         .unwrap();
-    store
-        .approve_plan("chat:master", &run.id, None, None)
-        .unwrap();
     let task = task_now(store, &made.id);
     (run, task)
+}
+
+/// A run with `count` ready tasks on it, each approved by the host as it
+/// was created, oldest first.
+fn ready_tasks(store: &OrchestrationStore, count: usize) -> (Run, Vec<Task>) {
+    let run = run(store);
+    let tasks: Vec<Task> = (0..count).map(|_| task(store, &run, Vec::new())).collect();
+    // Created in one millisecond they would sort by their random ids.
+    store
+        .mutate(|data| {
+            for (age, task) in tasks.iter().rev().enumerate() {
+                data.tasks.get_mut(&task.id).unwrap().created_at -= 10 * (age as i64 + 1);
+            }
+            Ok(())
+        })
+        .unwrap();
+    (run, tasks)
 }
 
 fn task_now(store: &OrchestrationStore, id: &str) -> Task {
@@ -73,10 +87,14 @@ fn task_now(store: &OrchestrationStore, id: &str) -> Task {
         .unwrap()
 }
 
+/// The approved effort is what runs until the task is changed through a
+/// door that re-approves it: a write to `task.worker` some other way moves
+/// neither the approval nor what a start may ask for. A revision through
+/// the lead's door is re-approved by the host, as it now stands.
 #[test]
-fn approved_worker_effort_cannot_be_changed_by_revise_or_by_mutating_the_task() {
+fn approved_worker_effort_is_fixed_until_a_change_the_host_re_approves() {
     let store = OrchestrationStore::default();
-    let (run, task) = approved(
+    let (_run, task) = approved(
         &store,
         Some(automation::WorkerSettings {
             effort: Some("low".into()),
@@ -87,21 +105,11 @@ fn approved_worker_effort_cannot_be_changed_by_revise_or_by_mutating_the_task() 
         effort: Some("high".into()),
         ..settings(Access::Manual)
     };
-    assert!(store
-        .revise_task(
-            "chat:master",
-            &task.id,
-            TaskRevision {
-                route: Some((Some(changed.clone()), task.assignee.clone(), None)),
-                ..Default::default()
-            }
-        )
-        .is_err());
     store
         .mutate(|data| {
             let task = data.tasks.get_mut(&task.id).unwrap();
             task.effort_chosen = true;
-            task.worker = Some(changed);
+            task.worker = Some(changed.clone());
             Ok(())
         })
         .unwrap();
@@ -133,11 +141,32 @@ fn approved_worker_effort_cannot_be_changed_by_revise_or_by_mutating_the_task() 
         assert!(refused.contains("high effort instead of low"), "{refused}");
     }
     assert!(attempts_of(&store, &task.id).is_empty());
-    assert_eq!(plan_of(&store, &run.id).status, PlanStatus::Approved);
+
+    // The lead's revision is a change the host approves again at once.
+    let revised = store
+        .revise_task(
+            "chat:master",
+            &task.id,
+            TaskRevision {
+                route: Some((Some(changed), task.assignee.clone(), None)),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let fixed = revised.approved.unwrap();
+    assert_eq!(fixed.by, approval::FixedBy::Host);
+    assert_eq!(fixed.worker.unwrap().effort.as_deref(), Some("high"));
+    assert_eq!(
+        start_as_planned(&store, &task.id).effort.as_deref(),
+        Some("high")
+    );
 }
 
+/// A reassignment sets the new worker and the lead's effort provenance, and
+/// the host approves the task again as handed over: the new worker, its
+/// effort and its assignee are what a start is compared with.
 #[test]
-fn rejecting_effort_on_reassignment_restores_its_worker_and_input_provenance() {
+fn reassigning_with_effort_is_re_approved_by_the_host_with_its_provenance() {
     for originally_chosen in [false, true] {
         let store = OrchestrationStore::default();
         let (_, initial) = approved(
@@ -174,28 +203,26 @@ fn rejecting_effort_on_reassignment_restores_its_worker_and_input_provenance() {
                 ReassignedBy::Coordinator,
             )
             .unwrap();
-        assert!(moved.approved.is_none() && moved.effort_chosen);
-        let plan = plan_of(&store, &before.run_id);
-        assert_eq!(plan.status, PlanStatus::Pending);
-        assert!(held(&store, &before.run_id).contains(&before.id));
-        store
-            .reject_plan_from_card(
+        assert!(moved.effort_chosen);
+        assert_eq!(moved.lead_effort().as_deref(), Some("low"));
+        let fixed = moved.approved.clone().unwrap();
+        assert_eq!(fixed.by, approval::FixedBy::Host);
+        assert_eq!(
+            fixed.worker.as_ref().unwrap().effort.as_deref(),
+            Some("low")
+        );
+        assert_eq!(fixed.assignee.as_ref().unwrap().id, "backup");
+        assert_ne!(Some(fixed), before.approved);
+        let refused = store
+            .reserve_attempt(
                 "chat:master",
-                &before.run_id,
-                Some(&[before.id.clone()]),
-                Some(plan.revision),
-                None,
-                CardView {
-                    surface: "chat".into(),
-                    shown_ms: Some(2_000),
-                    updated_ms: None,
+                &WorkerLaunch {
+                    effort: Some("high".into()),
+                    ..host_launch(&store, &before.id)
                 },
             )
-            .unwrap();
-        let restored = task_now(&store, &before.id);
-        assert_eq!(restored.worker, before.worker);
-        assert_eq!(restored.effort_chosen, originally_chosen);
-        assert_eq!(restored.approved, before.approved);
+            .unwrap_err();
+        assert!(refused.contains("high effort instead of low"), "{refused}");
     }
 }
 
@@ -408,26 +435,22 @@ fn host_provider_handoff_keeps_approval_identity_and_blocks_wider_settings() {
 }
 
 /// Review H1, probes 1 and 7: a task approved at Manual on one model is not
-/// started at Full on another, by the coordinator or from the page, with a
-/// revision pending or not. The refusal names both differences, and nothing
-/// was reserved or written.
+/// started at Full on another, by the coordinator or from the page, with
+/// other work added to the run or not. The refusal names both differences,
+/// and nothing was reserved or written.
 #[test]
 fn an_approved_manual_task_does_not_start_with_full_access_or_another_model() {
-    for pending in [true, false] {
+    for more_work in [true, false] {
         let store = OrchestrationStore::default();
         let (run, approved) = approved(&store, Some(settings(Access::Manual)));
-        if pending {
+        if more_work {
             task(&store, &run, Vec::new());
         }
-        assert_eq!(
-            plan_of(&store, &run.id).status == PlanStatus::Pending,
-            pending
-        );
         let fixed = approved
             .approved
             .clone()
             .expect("the approval fixed a shape");
-        assert_eq!(fixed.by, approval::FixedBy::Plan);
+        assert_eq!(fixed.by, approval::FixedBy::Host);
         assert_eq!(fixed.worker.as_ref().unwrap().access, Access::Manual);
         assert_eq!(fixed.assignee, Some(dev()));
 
@@ -441,9 +464,7 @@ fn an_approved_manual_task_does_not_start_with_full_access_or_another_model() {
                 .reserve_attempt_for("chat:master", &wider, by)
                 .unwrap_err();
             assert!(
-                refused.contains(
-                    "The person approved this task as codex:terra at manual access for Dev"
-                ),
+                refused.contains("This task was approved as codex:terra at manual access for Dev"),
                 "{refused}"
             );
             assert!(
@@ -454,7 +475,7 @@ fn an_approved_manual_task_does_not_start_with_full_access_or_another_model() {
                 refused.contains("full access instead of manual"),
                 "{refused}"
             );
-            assert!(refused.contains("plan card"), "{refused}");
+            assert!(refused.contains("orchestration_task_reassign"), "{refused}");
         }
         // One difference is enough, and each is named for what it is.
         for (launch, named) in [
@@ -521,25 +542,19 @@ fn an_approved_manual_task_does_not_start_with_full_access_or_another_model() {
 fn run_defaults_changed_after_an_approval_do_not_reach_the_approved_task() {
     let store = OrchestrationStore::default();
     let run = run(&store);
-    store.require_plan_approval(&run.id).unwrap();
     store
         .configure_automation("chat:master", &run.id, Some(defaults(Access::Manual, None)))
         .unwrap();
     let old = task(&store, &run, Vec::new());
     assert!(old.worker.is_none(), "it runs as the run's defaults");
-    store
-        .approve_plan("chat:master", &run.id, None, None)
-        .unwrap();
     let fixed = task_now(&store, &old.id).approved.unwrap();
     assert_eq!(fixed.worker.as_ref().unwrap().access, Access::Manual);
 
-    let added = task(&store, &run, Vec::new());
     store
         .configure_automation("chat:master", &run.id, Some(defaults(Access::Full, None)))
         .unwrap();
-    // What the host's own dispatch would launch each as.
+    // What the host's own dispatch would launch it as.
     assert_eq!(host_launch(&store, &old.id).access, Access::Manual);
-    assert_eq!(host_launch(&store, &added.id).access, Access::Full);
     let refused = store
         .reserve_attempt(
             "chat:master",
@@ -555,14 +570,14 @@ fn run_defaults_changed_after_an_approval_do_not_reach_the_approved_task() {
     );
     assert_eq!(start_as_planned(&store, &old.id).access, Access::Manual);
 
-    // The task added since is approved under the defaults of ITS approval.
-    store
-        .approve_plan("chat:master", &run.id, None, None)
-        .unwrap();
+    // A task added since is approved under the defaults of ITS creation.
+    let added = task(&store, &run, Vec::new());
+    assert_eq!(host_launch(&store, &added.id).access, Access::Full);
     let later = task_now(&store, &added.id).approved.unwrap();
     assert_eq!(later.worker.as_ref().unwrap().access, Access::Full);
     assert_eq!(start_as_planned(&store, &added.id).access, Access::Full);
-    // And the first one's record did not move with that second approval.
+    // And the first one's record did not move with that second approval or
+    // its start.
     assert_eq!(task_now(&store, &old.id).approved, Some(fixed));
 }
 
@@ -574,7 +589,6 @@ fn run_defaults_changed_after_an_approval_do_not_reach_the_approved_task() {
 fn a_recovery_fallback_that_was_not_approved_is_refused() {
     let store = OrchestrationStore::default();
     let run = run(&store);
-    store.require_plan_approval(&run.id).unwrap();
     store
         .configure_automation(
             "chat:master",
@@ -597,9 +611,6 @@ fn a_recovery_fallback_that_was_not_approved_is_refused() {
         )
         .unwrap();
     store
-        .approve_plan("chat:master", &run.id, None, None)
-        .unwrap();
-    store
         .configure_automation(
             "chat:master",
             &run.id,
@@ -613,7 +624,7 @@ fn a_recovery_fallback_that_was_not_approved_is_refused() {
     assert_eq!(
         failed.execution.retry_model.as_deref(),
         Some("gpt-5.5"),
-        "the fallback the person approved, not the one set since"
+        "the fallback that was approved, not the one set since"
     );
     store
         .mutate(|data| {
@@ -677,10 +688,10 @@ fn a_recovery_fallback_that_was_not_approved_is_refused() {
 #[test]
 fn a_task_approved_with_no_worker_chosen_is_fixed_by_its_first_start() {
     let store = OrchestrationStore::default();
-    let (_run, tasks) = approved_plan(&store, 1);
+    let (_run, tasks) = ready_tasks(&store, 1);
     let fixed = task_now(&store, &tasks[0].id).approved.unwrap();
     assert_eq!(fixed.worker, None);
-    assert_eq!(fixed.by, approval::FixedBy::Plan);
+    assert_eq!(fixed.by, approval::FixedBy::Host);
     let first = WorkerLaunch {
         access: Access::Manual,
         ..launch_for(&tasks[0].id)
@@ -742,11 +753,18 @@ fn a_ledger_from_before_shapes_takes_them_on_its_first_write() {
     assert_eq!(fixed.by, approval::FixedBy::Ledger);
     assert_eq!(fixed.worker.unwrap().access, Access::Manual);
     assert_eq!(fixed.assignee, Some(dev()));
-    // A task nobody approved has none, and its start is the coordinator's
-    // choice as it always was.
+    // A task an old ledger holds unapproved (a run that never asked for a
+    // plan) has none, and its start is the coordinator's choice as it
+    // always was.
     let free = OrchestrationStore::default();
     let run = run(&free);
     let open = task(&free, &run, Vec::new());
+    {
+        let mut inner = free.inner.lock().unwrap();
+        let task = inner.data.tasks.get_mut(&open.id).unwrap();
+        task.approved_at = None;
+        task.approved = None;
+    }
     free.mutate(|_| Ok(())).unwrap();
     assert!(task_now(&free, &open.id).approved.is_none());
     let (_, _, attempt, _) = free
@@ -761,37 +779,19 @@ fn a_ledger_from_before_shapes_takes_them_on_its_first_write() {
     assert_eq!(attempt.access, Access::Full);
 }
 
-/// A change that sends a task back to the plan card takes its shape away
-/// with its approval. Rejecting the amendment puts both back as they were;
-/// approving it fixes the shape again, as it then stands.
+/// A resize leaves what a task runs as alone. A handoff is a change the
+/// host approves again at once: the shape it fixes is the task as it then
+/// stands, and a start is held to it.
 #[test]
-fn a_task_back_on_the_plan_card_has_no_shape_until_it_is_decided() {
+fn a_changed_task_is_re_approved_by_the_host_as_it_then_stands() {
     let store = OrchestrationStore::default();
-    let (run, approved) = approved(&store, Some(settings(Access::Manual)));
+    let (_run, approved) = approved(&store, Some(settings(Access::Manual)));
     let fixed = approved.approved.clone().unwrap();
-    let card = || CardView {
-        surface: "panel".into(),
-        shown_ms: Some(2_000),
-        updated_ms: None,
-    };
 
     store.set_task_size(&approved.id, TaskSize::Large).unwrap();
-    let waiting = task_now(&store, &approved.id);
-    assert!(waiting.approved_at.is_none() && waiting.approved.is_none());
-    let revision = plan_of(&store, &run.id).revision;
-    store
-        .reject_plan_from_card(
-            "chat:master",
-            &run.id,
-            Some(&[approved.id.clone()]),
-            Some(revision),
-            None,
-            card(),
-        )
-        .unwrap();
     assert_eq!(task_now(&store, &approved.id).approved, Some(fixed.clone()));
 
-    // Handed to another agent at Read, and approved: that is the shape now.
+    // Handed to another agent at Read: that is the shape now.
     store
         .reassign_task(
             "chat:master",
@@ -807,11 +807,8 @@ fn a_task_back_on_the_plan_card_has_no_shape_until_it_is_decided() {
             "Bo reviews it read-only.".into(),
         )
         .unwrap();
-    assert!(task_now(&store, &approved.id).approved.is_none());
-    store
-        .approve_plan("chat:master", &run.id, None, None)
-        .unwrap();
     let again = task_now(&store, &approved.id).approved.unwrap();
+    assert_eq!(again.by, approval::FixedBy::Host);
     assert_eq!(again.worker.as_ref().unwrap().access, Access::Read);
     assert_eq!(again.assignee.as_ref().unwrap().name, "Bo");
     assert!(again.at >= fixed.at);
@@ -841,11 +838,11 @@ fn a_task_back_on_the_plan_card_has_no_shape_until_it_is_decided() {
 }
 
 /// Review H2, probe 3: a task the COORDINATOR creates under an approved
-/// parent is new work with a parent id on it. It is not approved, the plan
-/// goes back to the person with it on the card, `heldByPlan` says so, and no
-/// start of it is accepted until they approve it.
+/// parent is new work with a parent id on it, not a split. It does not go by
+/// the parent's approval: the host approves it as its own task, with the
+/// worker and destination it names, and a start is held to that.
 #[test]
-fn a_coordinators_task_under_an_approved_parent_waits_for_its_own_approval() {
+fn a_coordinators_task_under_an_approved_parent_gets_its_own_approval() {
     let store = OrchestrationStore::default();
     let (run, parent) = approved(&store, Some(settings(Access::Manual)));
     let child = store
@@ -866,59 +863,49 @@ fn a_coordinators_task_under_an_approved_parent_waits_for_its_own_approval() {
         )
         .unwrap();
     assert_eq!(child.parent_task_id.as_deref(), Some(parent.id.as_str()));
-    assert!(child.split_by.is_none() && child.approved_at.is_none() && child.approved.is_none());
-    assert!(plan_of(&store, &run.id).status == PlanStatus::Pending);
-    assert!(held(&store, &run.id).contains(&child.id), "heldByPlan");
-    assert!(!wave(&store, &run.id).contains(&child.id));
-    let on_card: Vec<String> = {
-        let inner = store.inner.lock().unwrap();
-        awaiting_approval(&inner.data, &run.id)
-            .map(|task| task.id.clone())
-            .collect()
-    };
-    assert_eq!(on_card, [child.id.clone()], "it is on the plan card");
+    assert!(child.split_by.is_none());
+    let own = child.approved.clone().unwrap();
+    assert_eq!(own.by, approval::FixedBy::Host, "not the parent's split");
+    assert_eq!(own.worker.as_ref().unwrap().access, Access::Full);
+    assert_eq!(own.destination.as_ref().unwrap().project_id, "different");
+    assert_ne!(Some(own), parent.approved);
     for by in [StartedBy::Coordinator, StartedBy::Page { retry_of: None }] {
         let refused = store
             .reserve_attempt_for(
                 "chat:master",
                 &WorkerLaunch {
-                    access: Access::Full,
+                    access: Access::Read,
                     ..host_launch(&store, &child.id)
                 },
                 by,
             )
             .unwrap_err();
-        assert!(
-            refused.contains("has not approved this task yet"),
-            "{refused}"
-        );
+        assert!(refused.contains("read access instead of full"), "{refused}");
     }
     assert!(attempts_of(&store, &child.id).is_empty());
-    // It can be revised like any unapproved task, which a real subtask
-    // cannot.
+    // It can be revised like any task of the lead's own, which a real
+    // subtask cannot.
     store
         .revise_task(
             "chat:master",
             &child.id,
             TaskRevision {
-                spec: Some("Shown to the person now".into()),
+                spec: Some("Said again".into()),
                 ..Default::default()
             },
         )
         .unwrap();
-    // Approved on its own card, it starts as it was approved.
-    store
-        .approve_plan("chat:master", &run.id, Some(&[child.id.clone()]), None)
-        .unwrap();
+    assert!(wave(&store, &run.id).contains(&child.id));
     assert_eq!(start_as_planned(&store, &child.id).access, Access::Full);
 }
 
 /// Review H2, probe 9: the same through the real command, with a registered
 /// lead and its direct report, and up to workspace preparation. The child is
-/// created, routed and left unapproved; it does not reserve, so nothing is
-/// prepared for it.
+/// created, routed and approved by the host as its own task, at its
+/// assignee's access; a start that asks for another is refused before it
+/// reserves, so nothing is prepared for it.
 #[test]
-fn the_real_task_create_command_leaves_a_coordinators_child_unapproved() {
+fn the_real_task_create_command_approves_a_coordinators_child_as_its_own() {
     let fixture = crate::test_dir::TestDir::new("m2-route");
     let wiring = crate::handover::Wiring::scratch();
     let team = wiring.team.clone();
@@ -959,29 +946,23 @@ fn the_real_task_create_command_leaves_a_coordinators_child_unapproved() {
     )
     .unwrap();
     let child: Task = serde_json::from_value(made).unwrap();
-    assert!(child.approved_at.is_none() && child.split_by.is_none());
+    assert!(child.split_by.is_none());
     assert_eq!(child.worker.as_ref().unwrap().access, Access::Full);
-    let snapshot =
-        crate::dispatch::dispatch(&svc, "orchestration_snapshot", json!({ "runId": run.id }))
-            .unwrap();
-    let shown = snapshot["tasks"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|task| task["id"] == child.id.as_str())
-        .unwrap();
-    assert_eq!(shown["heldByPlan"], true, "{shown}");
+    let own = child.approved.clone().unwrap();
+    assert_eq!(own.by, approval::FixedBy::Host);
+    assert_eq!(own.worker.as_ref().unwrap().access, Access::Full);
+    assert_eq!(own.assignee.as_ref().unwrap().id, dev.id);
     let started = crate::dispatch::dispatch(
         &svc,
         "orchestration_worker_start_in_chat",
         json!({
             "actorChatKey": "chat:master", "taskId": child.id,
-            "agent": "codex", "model": "gpt-5.6-terra", "access": "full",
+            "agent": "codex", "model": "gpt-5.6-terra", "access": "manual",
         }),
     )
     .unwrap_err();
     assert!(
-        started.contains("has not approved this task yet"),
+        started.contains("manual access instead of full"),
         "{started}"
     );
     let after = store.snapshot(Some(&run.id)).unwrap();
@@ -1004,11 +985,7 @@ fn the_real_task_create_command_leaves_a_coordinators_child_unapproved() {
 fn a_managers_split_inherits_the_approval_and_runs_as_it_was_routed() {
     let store = OrchestrationStore::default();
     let run = run(&store);
-    store.require_plan_approval(&run.id).unwrap();
     let managed = assigned(&store, &run, "chat:master", None, Vec::new()).unwrap();
-    store
-        .approve_plan("chat:master", &run.id, None, None)
-        .unwrap();
     let manager = start_task(&store, &managed.id);
     let part = store
         .create_task_for(
@@ -1027,10 +1004,9 @@ fn a_managers_split_inherits_the_approval_and_runs_as_it_was_routed() {
     let fixed = part.approved.clone().unwrap();
     assert_eq!(fixed.by, approval::FixedBy::Split);
     assert_eq!(fixed.worker.as_ref().unwrap().access, Access::Manual);
-    // A revision pending for other work does not hold it.
+    // Other work added to the run does not move it.
     task(&store, &run, Vec::new());
-    assert!(plan_of(&store, &run.id).status == PlanStatus::Pending);
-    assert!(!held(&store, &run.id).contains(&part.id));
+    assert_eq!(task_now(&store, &part.id).approved, Some(fixed.clone()));
     let refused = store
         .reserve_attempt(
             "chat:master",
@@ -1050,9 +1026,6 @@ fn a_managers_split_inherits_the_approval_and_runs_as_it_was_routed() {
     // Only the manager of THAT task splits it: another worker of the run,
     // naming it as the parent, is not its manager.
     let other = assigned(&store, &run, "chat:master", None, Vec::new()).unwrap();
-    store
-        .approve_plan("chat:master", &run.id, None, None)
-        .unwrap();
     let stranger = start_task(&store, &other.id);
     assert!(assigned(
         &store,
@@ -1070,7 +1043,7 @@ fn a_managers_split_inherits_the_approval_and_runs_as_it_was_routed() {
 #[test]
 fn superseding_a_task_cancels_its_retry_and_refuses_every_later_start() {
     let store = OrchestrationStore::default();
-    let (run, tasks) = approved_plan(&store, 1);
+    let (run, tasks) = ready_tasks(&store, 1);
     enable_automatic_dispatch(&store, &run.id);
     let old = &tasks[0];
     let failed = start_task(&store, &old.id);
@@ -1165,7 +1138,7 @@ fn superseding_a_task_cancels_its_retry_and_refuses_every_later_start() {
 #[test]
 fn the_person_stops_one_task_and_only_they_start_it_again() {
     let store = OrchestrationStore::default();
-    let (run, tasks) = approved_plan(&store, 2);
+    let (run, tasks) = ready_tasks(&store, 2);
     let stopped = start_task(&store, &tasks[0].id);
     let other = start_task(&store, &tasks[1].id);
     let gate = store
@@ -1349,128 +1322,655 @@ fn a_task_the_person_stopped_is_not_replaced_by_its_coordinator() {
     );
 }
 
-/// `heldByPlan` of the task `id` as each view of the snapshot serialises
-/// it: the page's full read, the coordinator's compact read, and its read
-/// of that one task in detail. `None` is the key left out.
-fn held_as_said(store: &OrchestrationStore, run: &Run, id: &str) -> [Option<Value>; 3] {
-    let snapshot = store.snapshot(Some(&run.id)).unwrap();
-    let said = |tasks: &Value| {
-        tasks
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|task| task["id"] == id)
-            .unwrap_or_else(|| panic!("{id} is not in {tasks}"))
-            .get("heldByPlan")
-            .cloned()
-    };
-    let read = |task_id| {
-        agent_view::agent_snapshot(
-            snapshot.clone(),
-            &agent_view::AgentRead {
-                actor: "chat:master",
-                run_id: Some(&run.id),
-                task_id,
-                message_limit: 12,
-            },
-        )
-        .unwrap()
-    };
-    [
-        said(&serde_json::to_value(&snapshot).unwrap()["tasks"]),
-        said(&read(None)["tasks"]),
-        said(&read(Some(id))["tasks"]),
-    ]
+/// With no plan to approve, the host approves a task as it is made, at every
+/// access level and with or without MCP servers, and the host's own start
+/// runs it as recorded with nobody pressing anything. Lost, a task created
+/// at Full would wait for a person who is never asked, or start as
+/// something nobody fixed.
+#[test]
+fn a_new_task_is_approved_by_the_host_and_starts_as_recorded() {
+    let store = OrchestrationStore::default();
+    for access in [Access::Read, Access::Auto, Access::Full] {
+        for servers in [Vec::new(), vec!["sume".to_string()]] {
+            // A run each: one start apiece, well under its limit.
+            let run = run(&store);
+            let made = store
+                .create_task_with_effort(
+                    "chat:master",
+                    run.id.clone(),
+                    format!("Work at {access:?}"),
+                    "Do the work".into(),
+                    Vec::new(),
+                    None,
+                    Some(settings(access)),
+                    None,
+                    None,
+                    None,
+                    None,
+                    TaskKind::Work,
+                    false,
+                    servers.clone(),
+                )
+                .unwrap();
+            let approved = made.approved.clone().expect("approved when created");
+            assert_eq!(approved.by, approval::FixedBy::Host);
+            assert_eq!(approved.worker_servers, servers);
+            let worker = approved
+                .worker
+                .clone()
+                .expect("the worker it was made with");
+            assert_eq!(worker.access, access);
+            assert_eq!(worker.model.as_deref(), Some("gpt-5.6-terra"));
+
+            let (_, started, attempt, _) = store
+                .reserve_attempt_for(
+                    "chat:master",
+                    &host_launch(&store, &made.id),
+                    StartedBy::Coordinator,
+                )
+                .unwrap_or_else(|error| panic!("{access:?} {servers:?}: {error}"));
+            assert_eq!(attempt.agent, ChatAgent::Codex);
+            assert_eq!(attempt.access, access);
+            assert_eq!(attempt.model.as_deref(), Some("gpt-5.6-terra"));
+            assert_eq!(attempt.worker_servers, servers);
+            assert_eq!(started.approved, made.approved, "a start moves nothing");
+        }
+    }
 }
 
-/// Review of 931b5f0, M1, and the clash it proved with the page: approve
-/// A, add B, withdraw B. The plan is still with the person and nothing is
-/// held, and a page that was sent no `heldByPlan` at all read A as held.
-/// So it is said of every task of a run that has a plan, `true` or `false`,
-/// in every view, and left out only where there is no plan to be held by.
+/// The host's re-approval on a handoff fixes only the new route: a task the
+/// person stopped is still not handed on by its coordinator, and a task with
+/// retries spent keeps its count, so the handoff is no way around the
+/// person.
 #[test]
-fn held_by_plan_is_true_or_false_on_every_task_of_a_run_with_a_plan() {
+fn a_host_re_approval_on_reassign_keeps_the_stop_and_the_retry_count() {
     let store = OrchestrationStore::default();
-    let (run, a) = approved(&store, Some(settings(Access::Manual)));
-    let b = task(&store, &run, Vec::new());
-    let (yes, no) = (Some(json!(true)), Some(json!(false)));
-    // The two rows as the coordinator's compact read sends them, for
-    // whoever runs this with --nocapture.
-    let compact = agent_view::agent_snapshot(
-        store.snapshot(Some(&run.id)).unwrap(),
-        &agent_view::AgentRead {
-            actor: "chat:master",
-            run_id: Some(&run.id),
-            task_id: None,
-            message_limit: 12,
-        },
-    )
-    .unwrap();
-    println!("held and not held: {}", compact["tasks"]);
-    assert_eq!(
-        held_as_said(&store, &run, &b.id),
-        [(); 3].map(|_| yes.clone())
-    );
-    assert_eq!(
-        held_as_said(&store, &run, &a.id),
-        [(); 3].map(|_| no.clone())
-    );
+    let run = run(&store);
+    let route = || (Some(settings(Access::Auto)), Some(dev()), None);
+    // Other work keeps the run going: a run whose only task failed is
+    // called failed, and nothing in it changes hands.
+    task(&store, &run, Vec::new());
 
-    // B is withdrawn. The plan stays pending, A is in the wave, and both
-    // say so in as many words.
-    store
-        .revise_task(
-            "chat:master",
-            &b.id,
-            TaskRevision {
-                withdraw: true,
-                ..Default::default()
-            },
-        )
-        .unwrap();
-    assert_eq!(plan_of(&store, &run.id).status, PlanStatus::Pending);
-    assert_eq!(wave(&store, &run.id), [a.id.clone()]);
-    for id in [&a.id, &b.id] {
-        assert_eq!(held_as_said(&store, &run, id), [(); 3].map(|_| no.clone()));
-    }
-    let full = serde_json::to_value(store.snapshot(Some(&run.id)).unwrap()).unwrap();
-    let sent: Vec<&Value> = full["tasks"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|task| &task["heldByPlan"])
-        .collect();
-    assert_eq!(sent, [&json!(false), &json!(false)], "{full}");
+    // Stopped by the person: refused, and still stopped.
+    let stopped = task(&store, &run, Vec::new());
+    start_task(&store, &stopped.id);
+    store.stop_task(&stopped.id, None).unwrap();
+    let before = task_now(&store, &stopped.id);
+    let refused = store
+        .reassign_task("chat:master", &stopped.id, route(), "Dev takes it".into())
+        .unwrap_err();
+    assert_eq!(refused, STOPPED_NOT_REASSIGNED);
+    let after = task_now(&store, &stopped.id);
+    assert!(after.stopped.is_some());
+    assert_eq!(after.approved, before.approved);
 
-    // Finished work says it too: the compact view keeps few of its keys.
+    // Failed with a retry left: handed on, re-approved, count kept.
+    let failed = task(&store, &run, Vec::new());
+    let attempt = start_task(&store, &failed.id);
+    finish_attempt(&store, attempt, WorkerOutcome::Failed);
     store
         .mutate(|data| {
-            data.tasks.get_mut(&a.id).unwrap().status = TaskStatus::Completed;
+            data.tasks.get_mut(&failed.id).unwrap().retries_used = 1;
             Ok(())
         })
         .unwrap();
+    let moved = store
+        .reassign_task("chat:master", &failed.id, route(), "Dev takes it".into())
+        .unwrap();
+    let approved = moved.approved.clone().expect("re-approved");
+    assert_eq!(approved.by, approval::FixedBy::Host);
     assert_eq!(
-        held_as_said(&store, &run, &a.id),
-        [(); 3].map(|_| no.clone())
+        approved.assignee.as_ref().map(|a| a.id.as_str()),
+        Some("agent_dev")
     );
+    assert_eq!(moved.retries_used, 1);
+    assert!(moved.stopped.is_none());
+    // The handoff forgave nothing: the next start is the second retry.
+    let (_, _, next, _) = store
+        .reserve_attempt("chat:master", &host_launch(&store, &failed.id))
+        .unwrap();
+    assert_eq!(next.retry.and_then(|r| r.number), Some(2));
+    assert_eq!(task_now(&store, &failed.id).retries_used, 2);
 
-    // A run nobody was asked to approve a plan for has nothing to be held
-    // by, and says nothing.
-    let plain = OrchestrationStore::default();
-    let unplanned = super::tests::run(&plain);
-    let free = task(&plain, &unplanned, Vec::new());
-    assert!(plan_approval_of(&plain, &unplanned.id).is_none());
+    // Failed with its retries spent: the coordinator is refused; the
+    // person's handoff is re-approved and still carries the spent count.
+    let spent = task(&store, &run, Vec::new());
+    let attempt = start_task(&store, &spent.id);
+    finish_attempt(&store, attempt, WorkerOutcome::Failed);
+    store
+        .mutate(|data| {
+            data.tasks.get_mut(&spent.id).unwrap().retries_used = retry::RETRY_LIMIT;
+            Ok(())
+        })
+        .unwrap();
+    let before = task_now(&store, &spent.id);
+    let refused = store
+        .reassign_task("chat:master", &spent.id, route(), "Dev takes it".into())
+        .unwrap_err();
+    assert_eq!(refused, retry::RETRIES_USED);
+    assert_eq!(task_now(&store, &spent.id).approved, before.approved);
+    let bo = || {
+        Some(TaskAssignee {
+            id: "agent_bo".into(),
+            name: "Bo".into(),
+        })
+    };
+    let by_person = store
+        .reassign_task_with_effort(
+            "chat:master",
+            &spent.id,
+            (Some(settings(Access::Full)), bo(), None),
+            "The person hands it on".into(),
+            None,
+            ReassignedBy::Person,
+        )
+        .unwrap();
+    let approved = by_person.approved.clone().expect("re-approved");
+    assert_eq!(approved.by, approval::FixedBy::Host);
+    assert_eq!(approved.worker.map(|w| w.access), Some(Access::Full));
     assert_eq!(
-        held_as_said(&plain, &unplanned, &free.id),
-        [None, None, None]
+        approved.assignee.map(|a| a.id),
+        Some("agent_bo".to_string())
+    );
+    assert_eq!(by_person.retries_used, retry::RETRY_LIMIT);
+    // The person's handoff did not give the budget back: an agent's start
+    // of it is still refused until the person starts it themselves.
+    assert_eq!(
+        store
+            .reserve_attempt("chat:master", &host_launch(&store, &spent.id))
+            .unwrap_err(),
+        retry::RETRIES_USED
     );
 }
 
-fn plan_approval_of(store: &OrchestrationStore, run_id: &str) -> Option<PlanApproval> {
+/// A ledger saved while a plan waited for the person loads with that plan's
+/// tasks approved by the host, once, and with nothing else moved: a stopped
+/// task stays stopped and unapproved, a finished run is left as it was, and
+/// the retired plan and auto-plan records are dropped. Lost, an upgraded
+/// server would hold those workers forever, start what the person stopped,
+/// or re-approve on every restart.
+#[test]
+fn an_old_ledger_with_a_pending_plan_is_host_approved_once_at_load() {
+    let disk = crate::test_dir::TestDir::new("legacy-pending-plan-ledger");
+    let path = disk.join("orchestrations.json");
+    let store = OrchestrationStore::load(path.clone());
+    let live = run(&store);
+    let waiting = task(&store, &live, Vec::new());
+    let stopped = task(&store, &live, Vec::new());
+    start_task(&store, &stopped.id);
+    store.stop_task(&stopped.id, None).unwrap();
+    let ended = run(&store);
+    let left = task(&store, &ended, Vec::new());
+
+    let mut saved: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let plan = json!({
+        "status": "pending", "requestedAt": 1, "revision": 3, "revisedAt": 1, "scope": "old",
+    });
+    saved["runs"][&live.id]["planApproval"] = plan.clone();
+    saved["runs"][&ended.id]["planApproval"] = plan;
+    saved["runs"][&ended.id]["status"] = json!("stopped");
+    saved["auto_plan_chats"] = json!({ "chat:master": { "enabled_at": 1 } });
+    for id in [&waiting.id, &stopped.id, &left.id] {
+        let task = saved["tasks"][id].as_object_mut().unwrap();
+        task.remove("approved");
+        task.remove("approvedAt");
+    }
+    fs::write(&path, serde_json::to_vec(&saved).unwrap()).unwrap();
+    drop(store);
+
+    let first = OrchestrationStore::load(path.clone());
+    let approved = task_now(&first, &waiting.id)
+        .approved
+        .expect("host approved");
+    assert_eq!(approved.by, approval::FixedBy::Host);
+    let still = task_now(&first, &stopped.id);
+    assert!(still.stopped.is_some());
+    assert_eq!(still.status, TaskStatus::Failed);
+    assert!(still.approved.is_none());
+    assert!(task_now(&first, &left.id).approved.is_none());
+    let on_disk: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert!(on_disk["runs"][&live.id].get("planApproval").is_none());
+    assert!(on_disk.get("auto_plan_chats").is_none());
+    let once = serde_json::to_value(first.snapshot(None).unwrap()).unwrap();
+    drop(first);
+
+    let second = OrchestrationStore::load(path);
+    assert_eq!(
+        task_now(&second, &waiting.id).approved.map(|a| a.at),
+        Some(approved.at),
+        "a second load approves nothing again"
+    );
+    assert_eq!(
+        serde_json::to_value(second.snapshot(None).unwrap()).unwrap(),
+        once
+    );
+}
+
+/// A ledger from the days a plan was decided: the tasks the person approved
+/// then have no approval of their own. Loading it gives each the shape of
+/// the worker in effect, so a Manual task still refuses a Full start; a
+/// stopped task stays stopped and a spent retry count stays spent; and a
+/// second load changes nothing. Lost, an upgrade would read every old task
+/// as unapproved, or approve it wider than the person did (review of
+/// e671818a; the deleted `loading_a_legacy_decided_plan_persists_approval_
+/// markers_and_approves_only_new_work` guarded the same load).
+#[test]
+fn loading_a_legacy_decided_plan_keeps_each_tasks_approval_stop_and_count() {
+    let disk = crate::test_dir::TestDir::new("legacy-decided-plan-ledger");
+    let path = disk.join("orchestrations.json");
+    let store = OrchestrationStore::load(path.clone());
+    let live = run(&store);
+    let manual = store
+        .create_task_for(
+            "chat:master",
+            live.id.clone(),
+            "Legacy task".into(),
+            "Inspect only".into(),
+            Vec::new(),
+            None,
+            Some(settings(Access::Manual)),
+            Some(dev()),
+            None,
+        )
+        .unwrap();
+    let stopped = task(&store, &live, Vec::new());
+    start_task(&store, &stopped.id);
+    store.stop_task(&stopped.id, None).unwrap();
+    let spent = task(&store, &live, Vec::new());
+    let attempt = start_task(&store, &spent.id);
+    finish_attempt(&store, attempt, WorkerOutcome::Failed);
     store
-        .snapshot(Some(run_id))
-        .unwrap()
-        .runs
-        .remove(0)
-        .plan_approval
+        .mutate(|data| {
+            data.tasks.get_mut(&spent.id).unwrap().retries_used = retry::RETRY_LIMIT;
+            Ok(())
+        })
+        .unwrap();
+
+    let ids = [&manual.id, &stopped.id, &spent.id];
+    let mut saved: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    saved["runs"][&live.id]["planApproval"] = json!({
+        "status": "approved", "requestedAt": 1, "decidedAt": 5000,
+        "revision": 0, "revisedAt": 1, "scope": "legacy",
+    });
+    for id in ids {
+        let task = saved["tasks"][id].as_object_mut().unwrap();
+        task.remove("approved");
+        task.remove("approvedAt");
+    }
+    fs::write(&path, serde_json::to_vec(&saved).unwrap()).unwrap();
+    drop(store);
+
+    let first = OrchestrationStore::load(path.clone());
+    for id in ids {
+        let task = task_now(&first, id);
+        assert_eq!(task.approved_at, Some(5000), "{id} keeps the decided time");
+        let approved = task.approved.expect("its shape is taken from the worker");
+        assert_eq!(approved.by, approval::FixedBy::Ledger);
+    }
+    assert!(task_now(&first, &stopped.id).stopped.is_some());
+    assert_eq!(
+        task_now(&first, &spent.id).retries_used,
+        retry::RETRY_LIMIT,
+        "a load does not give the budget back"
+    );
+    assert_eq!(
+        task_now(&first, &manual.id)
+            .approved
+            .unwrap()
+            .worker
+            .map(|w| w.access),
+        Some(Access::Manual)
+    );
+    let refused = first
+        .reserve_attempt(
+            "chat:master",
+            &WorkerLaunch {
+                access: Access::Full,
+                ..host_launch(&first, &manual.id)
+            },
+        )
+        .unwrap_err();
+    assert!(refused.contains("instead of"), "{refused}");
+    let on_disk: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert!(on_disk["runs"][&live.id].get("planApproval").is_none());
+    let once = serde_json::to_value(first.snapshot(None).unwrap()).unwrap();
+    drop(first);
+
+    let second = OrchestrationStore::load(path);
+    assert_eq!(
+        serde_json::to_value(second.snapshot(None).unwrap()).unwrap(),
+        once,
+        "a second load changes nothing"
+    );
+}
+
+/// A plan that went back to the person after new tasks were added still kept
+/// the consent it was given before (`consent`, revision 1; `planApproval`
+/// pending, revision 2, a newer `requestedAt`). The tasks made before that
+/// consent were approved by it, a failed one too: loading gives it the shape
+/// it had, so a coordinator's start cannot widen it, and its stop and spent
+/// count stay. A task added after is approved by the host as a pending plan's
+/// always was. A second load changes nothing. The review of 28bc802c found
+/// the failed task loaded unapproved, and a Manual to Full start accepted.
+#[test]
+fn loading_a_pending_legacy_plan_keeps_the_consent_it_retained() {
+    let disk = crate::test_dir::TestDir::new("legacy-pending-consent-ledger");
+    let path = disk.join("orchestrations.json");
+    let store = OrchestrationStore::load(path.clone());
+    let live = run(&store);
+    task(&store, &live, Vec::new());
+    let failed = store
+        .create_task_for(
+            "chat:master",
+            live.id.clone(),
+            "Prior approved work".into(),
+            "Inspect only".into(),
+            Vec::new(),
+            None,
+            Some(settings(Access::Manual)),
+            Some(dev()),
+            None,
+        )
+        .unwrap();
+    let first = start_as_planned(&store, &failed.id);
+    finish_attempt(&store, first, WorkerOutcome::Failed);
+    store
+        .mutate(|data| {
+            data.tasks.get_mut(&failed.id).unwrap().retries_used = 1;
+            Ok(())
+        })
+        .unwrap();
+    let added = task(&store, &live, Vec::new());
+
+    let at = 10_000;
+    let mut saved: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    saved["runs"][&live.id]["planApproval"] = json!({
+        "status": "pending", "requestedAt": at + 500, "revision": 2,
+        "revisedAt": at + 500, "scope": "amended",
+        "consent": { "via": "button", "revision": 1, "at": at },
+    });
+    for (id, created) in [(&failed.id, at - 1000), (&added.id, at + 1000)] {
+        let task = saved["tasks"][id].as_object_mut().unwrap();
+        task.remove("approved");
+        task.remove("approvedAt");
+        task.insert("createdAt".into(), json!(created));
+    }
+    fs::write(&path, serde_json::to_vec(&saved).unwrap()).unwrap();
+    drop(store);
+
+    let loaded = OrchestrationStore::load(path.clone());
+    let old = task_now(&loaded, &failed.id);
+    assert_eq!(old.approved_at, Some(at), "it keeps the consent's time");
+    assert_eq!(old.approved.unwrap().by, approval::FixedBy::Ledger);
+    assert_eq!(old.retries_used, 1, "a load does not give the budget back");
+    let widened = loaded.reserve_attempt(
+        "chat:master",
+        &WorkerLaunch {
+            access: Access::Full,
+            ..host_launch(&loaded, &failed.id)
+        },
+    );
+    let refused = widened.unwrap_err();
+    assert!(refused.contains("instead of"), "{refused}");
+    let new = task_now(&loaded, &added.id);
+    assert_eq!(new.approved.unwrap().by, approval::FixedBy::Host);
+    assert_ne!(new.approved_at, Some(at), "work added since is the host's");
+    let once = serde_json::to_value(loaded.snapshot(None).unwrap()).unwrap();
+    drop(loaded);
+
+    let second = OrchestrationStore::load(path);
+    assert_eq!(
+        serde_json::to_value(second.snapshot(None).unwrap()).unwrap(),
+        once,
+        "a second load changes nothing"
+    );
+}
+
+/// A failure stays owed until a start pays for it. A reassign or an amend
+/// moves a failed task back to ready, and the review of e671818a found the
+/// failure forgotten then: every start after one went uncharged, so a task
+/// could run for ever. Each start after a change takes the next retry, and
+/// the one past the limit is refused. `change` is the door under test.
+fn changes_never_forgive_a_failure(change: impl Fn(&OrchestrationStore, &str, u32)) {
+    let store = OrchestrationStore::default();
+    let run = run(&store);
+    // Other work keeps the run going, so the failed task is not the run.
+    task(&store, &run, Vec::new());
+    let target = task(&store, &run, Vec::new());
+    let first = start_as_planned(&store, &target.id);
+    assert_eq!(first.retry, None, "a first start retries nothing");
+    finish_attempt(&store, first, WorkerOutcome::Failed);
+
+    for n in 1..=retry::RETRY_LIMIT {
+        change(&store, &target.id, n);
+        let (_, _, next, _) = store
+            .reserve_attempt("chat:master", &host_launch(&store, &target.id))
+            .unwrap();
+        let paid = next.retry.clone().expect("a start after a failure pays");
+        assert_eq!(paid.number, Some(n), "retry {n} is charged");
+        assert_eq!(task_now(&store, &target.id).retries_used, n);
+        let next = store
+            .activate_attempt(&next.id, "/tmp".into(), "test".into(), true)
+            .unwrap();
+        finish_attempt(&store, next, WorkerOutcome::Failed);
+    }
+
+    change(&store, &target.id, retry::RETRY_LIMIT + 1);
+    let refused = store
+        .reserve_attempt("chat:master", &host_launch(&store, &target.id))
+        .unwrap_err();
+    assert_eq!(refused, retry::RETRIES_USED);
+    assert_eq!(
+        task_now(&store, &target.id).retries_used,
+        retry::RETRY_LIMIT
+    );
+    assert_eq!(
+        attempts_of(&store, &target.id).len() as u32,
+        1 + retry::RETRY_LIMIT
+    );
+}
+
+#[test]
+fn an_amendment_after_a_failure_still_charges_the_next_start() {
+    changes_never_forgive_a_failure(|store, id, n| {
+        // Past the limit the amendment may itself be refused; the start
+        // is the fence either way.
+        let _ = store.revise_task_with_servers(
+            "chat:master",
+            id,
+            TaskRevision::default(),
+            Some(vec![format!("server-{n}")]),
+        );
+    });
+}
+
+#[test]
+fn a_reassignment_after_a_failure_still_charges_the_next_start() {
+    changes_never_forgive_a_failure(|store, id, n| {
+        let _ = store.reassign_task(
+            "chat:master",
+            id,
+            (
+                Some(settings(Access::Auto)),
+                Some(TaskAssignee {
+                    id: format!("dev-{n}"),
+                    name: format!("Dev {n}"),
+                }),
+                None,
+            ),
+            "Take over the failed task".into(),
+        );
+    });
+}
+
+/// A blocked attempt is owed the same way.
+#[test]
+fn a_reassignment_after_a_blocked_attempt_still_charges_the_next_start() {
+    let store = OrchestrationStore::default();
+    let run = run(&store);
+    task(&store, &run, Vec::new());
+    let target = task(&store, &run, Vec::new());
+    let first = start_as_planned(&store, &target.id);
+    finish_attempt(&store, first, WorkerOutcome::Blocked);
+    store
+        .reassign_task(
+            "chat:master",
+            &target.id,
+            (Some(settings(Access::Auto)), Some(dev()), None),
+            "Dev takes it".into(),
+        )
+        .unwrap();
+    let (_, _, next, _) = store
+        .reserve_attempt("chat:master", &host_launch(&store, &target.id))
+        .unwrap();
+    assert_eq!(next.retry.and_then(|r| r.number), Some(1));
+    assert_eq!(task_now(&store, &target.id).retries_used, 1);
+}
+
+fn replacing(
+    store: &OrchestrationStore,
+    run: &Run,
+    title: &str,
+    old: &str,
+) -> Result<Task, String> {
+    store.create_task_replacing(
+        "chat:master",
+        run.id.clone(),
+        title.into(),
+        "Replace it".into(),
+        Vec::new(),
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        TaskKind::default(),
+        false,
+        Vec::new(),
+        Some(old.to_string()),
+    )
+}
+
+/// The replacement of a failed task carries the old task's count, so the
+/// limit holds across the replacement: its own failure is charged on the
+/// next start, and the one past the limit is refused.
+#[test]
+fn a_replacement_carries_the_count_and_its_own_failure_is_charged() {
+    let store = OrchestrationStore::default();
+    let run = run(&store);
+    task(&store, &run, Vec::new());
+    let old = task(&store, &run, Vec::new());
+    for _ in 0..2 {
+        let attempt = start_as_planned(&store, &old.id);
+        finish_attempt(&store, attempt, WorkerOutcome::Failed);
+    }
+    assert_eq!(task_now(&store, &old.id).retries_used, 1);
+    let new = replacing(&store, &run, "Another way", &old.id).unwrap();
+    assert_eq!(
+        task_now(&store, &old.id).superseded_by.as_deref(),
+        Some(new.id.as_str())
+    );
+    assert_eq!(new.retries_used, 2, "the replaced failure is charged to it");
+    let first = start_as_planned(&store, &new.id);
+    assert_eq!(first.retry, None, "its first start retries nothing");
+    finish_attempt(&store, first, WorkerOutcome::Failed);
+    let refused = store
+        .reserve_attempt("chat:master", &host_launch(&store, &new.id))
+        .unwrap_err();
+    assert_eq!(refused, retry::RETRIES_USED);
+}
+
+/// Two overlapping replacements of one task: the loser is refused inside the
+/// one mutation that would have made it, so no task is created for it and
+/// nothing startable and uncharged is left behind (review probe on
+/// e671818a). A replacement of a task the person stopped is never made
+/// either.
+#[test]
+fn a_losing_replacement_is_never_created_or_startable() {
+    let store = OrchestrationStore::default();
+    let run = run(&store);
+    task(&store, &run, Vec::new());
+    let old = task(&store, &run, Vec::new());
+    let first = start_as_planned(&store, &old.id);
+    finish_attempt(&store, first, WorkerOutcome::Failed);
+    let winner = replacing(&store, &run, "First", &old.id).unwrap();
+    let before = store.snapshot(None).unwrap().tasks.len();
+    let refused = replacing(&store, &run, "Second", &old.id).unwrap_err();
+    assert!(refused.contains("already replaced"), "{refused}");
+    let after = store.snapshot(None).unwrap();
+    assert_eq!(after.tasks.len(), before, "the loser made no task");
+    assert!(!after.tasks.iter().any(|t| t.title == "Second"));
+    assert_eq!(
+        task_now(&store, &old.id).superseded_by.as_deref(),
+        Some(winner.id.as_str())
+    );
+
+    let stopped = task(&store, &run, Vec::new());
+    start_task(&store, &stopped.id);
+    store.stop_task(&stopped.id, None).unwrap();
+    let count = store.snapshot(None).unwrap().tasks.len();
+    assert!(replacing(&store, &run, "Third", &stopped.id).is_err());
+    assert_eq!(store.snapshot(None).unwrap().tasks.len(), count);
+}
+
+/// The person's own Start from the page may change what runs: the new
+/// settings are approved by the host in the same step as the reservation,
+/// and the person's start gives the budget back as it always did. A
+/// coordinator's or the host's start with other settings is still refused.
+#[test]
+fn the_persons_page_retry_may_change_settings_and_nobody_elses_may() {
+    let store = OrchestrationStore::default();
+    let run = run(&store);
+    task(&store, &run, Vec::new());
+    let target = task(&store, &run, Vec::new());
+    let first = start_as_planned(&store, &target.id);
+    let old_id = first.id.clone();
+    finish_attempt(&store, first, WorkerOutcome::Failed);
+    let widened = WorkerLaunch {
+        access: Access::Full,
+        ..launch_for(&target.id)
+    };
+    let access_of = |store: &OrchestrationStore| {
+        task_now(store, &target.id)
+            .approved
+            .and_then(|a| a.worker)
+            .map(|w| w.access)
+    };
+    let was = access_of(&store);
+
+    for by in [StartedBy::Coordinator, StartedBy::Recovery(&old_id)] {
+        let refused = store
+            .reserve_attempt_for("chat:master", &widened, by)
+            .unwrap_err();
+        assert!(refused.contains("instead of"), "{by:?}: {refused}");
+    }
+    assert_eq!(access_of(&store), was);
+
+    // A page start that retries nothing is not the person changing the
+    // task either. (The handoff fence for a retry from before a handoff
+    // is `a_start_from_before_a_handoff_cannot_run_or_record_the_replaced_
+    // settings`, which still passes.)
+    assert!(store
+        .reserve_attempt_for("chat:master", &widened, StartedBy::Page { retry_of: None },)
+        .is_err());
+    assert_eq!(access_of(&store), was);
+
+    store
+        .mutate(|data| {
+            data.tasks.get_mut(&target.id).unwrap().retries_used = retry::RETRY_LIMIT;
+            Ok(())
+        })
+        .unwrap();
+    let (_, _, taken, _) = store
+        .reserve_attempt_for(
+            "chat:master",
+            &widened,
+            StartedBy::Page {
+                retry_of: Some(&old_id),
+            },
+        )
+        .unwrap();
+    assert_eq!(access_of(&store), Some(Access::Full));
+    assert_eq!(taken.retry.map(|r| r.by), Some(retry::RetryBy::Person));
 }

@@ -150,7 +150,7 @@ import {
 } from "./lib/agentProviders";
 import { Connect } from "./components/Connect";
 import { ConnectionStatus } from "./components/ConnectionStatus";
-import { convOf, keyFor, personaReader, projectNameReader, readLocation, taskContextReader, useJobCalls, userTurnId, withJobCalls, writeLocation, type BranchList, type Workspace } from "./lib/appHelpers";
+import { convOf, keyFor, personaReader, readLocation, taskContextReader, useJobCalls, userTurnId, withJobCalls, writeLocation, type BranchList, type Workspace } from "./lib/appHelpers";
 import { SessionSearch } from "./components/SessionSearch";
 import { importSession, isUnder, replaySession, type HistorySession } from "./lib/history";
 import { hostPreview, latestResponse as latestAgentResponse, readChatPreview } from "./lib/chatPreview";
@@ -174,7 +174,7 @@ import { Settings, type SettingsSection } from "./components/Settings";
 import { RecipientPicker } from "./components/AgentsSettings";
 import { AgentWelcome } from "./components/AgentRole";
 import { AgentsDashboard } from "./components/AgentsDashboard";
-import { pendingPlan, type LeadRecord } from "./lib/agentsDashboard";
+import { type LeadRecord } from "./lib/agentsDashboard";
 import { crossProjectChatKeys } from "./lib/conversationProjects";
 import {
   agentIdentity, conversationRecipient, conversationRecipients, leadSettings, loadHead, loadHome,
@@ -203,7 +203,6 @@ import {
   besideHeld as heldBesideTask, columnAtFirstPaint, columnHeldShut, holdsRunColumn, knownToStore, NO_FIRST_PAINT, parseKnown,
   type ColumnAtFirstPaint,
 } from "./lib/runColumn";
-import { ChatPlanCards } from "./components/ChatPlanCards";
 import { ChatRunDecisionCards, hasChatRunDecisions } from "./components/ChatRunDecisionCards";
 import { HandoverCards, handoverTranscript } from "./components/HandoverCards";
 import { chatIdOf, handoverAnchorKey, handoverLayout, handoverPlaces, handoversFor } from "./lib/handover";
@@ -211,7 +210,6 @@ import { useHandovers } from "./lib/handoverStore";
 import { watchReading } from "./lib/readingWatch";
 import { makePendingActionsView, PendingActionsContext, showPendingCard, type PendingActionsView } from "./components/PendingActionBadge";
 import { pendingByRow, pendingByTask, pendingReading, type PendingAction, type SourcesRead } from "./lib/pendingActions";
-import { chatPlans, seenPlans } from "./lib/chatPlans";
 import { RunDetailOnScreen, useOrchestrationFeed } from "./lib/useOrchestrationSnapshot";
 import { orchestrationFeed } from "./lib/orchestrationFeed";
 import { ARRIVAL_GRACE_MS, composesNewChat, stillArriving } from "./lib/arrivingChat";
@@ -600,10 +598,6 @@ export default function App() {
   const terminals = useTerminalStore();
   const orchestrationState = useOrchestrationFeed();
   const orchestration = orchestrationState.snapshot ?? EMPTY_ORCHESTRATION;
-  // Read by the send path, which must not re-create itself on every ledger
-  // change: the plans on screen as a message leaves (`seenPlans`).
-  const ledgerRef = useRef(orchestrationState.snapshot);
-  ledgerRef.current = orchestrationState.snapshot;
   // Held across ledger objects that map the same workers to the same parents
   // (every execution patch is one), so what is keyed on it is not redone.
   const parentsRef = useRef<ReadonlyMap<string, string> | null>(null);
@@ -2263,11 +2257,6 @@ export default function App() {
     setSettingsSection("agents");
     setAppSettings(true);
   }, []);
-  // A lead's plan waiting for the person, shown above its composer.
-  const plan = useMemo(
-    () => (workerChat ? null : pendingPlan(orchestration, conversationId ? keyFor(conversationId) : null)),
-    [orchestration, conversationId, workerChat],
-  );
   const openRecord = useMemo(
     () => conversations.find((conversation) => conversation.id === conversationId),
     [conversations, conversationId],
@@ -3766,9 +3755,6 @@ export default function App() {
         pastedTurns.current.set(turnId, pasted);
         if (pastedTurns.current.size > 200) pastedTurns.current.delete(pastedTurns.current.keys().next().value!);
       }
-      // The plans on this chat's screen as the message leaves: the only
-      // plans, at the only revisions, it can approve (lib/chatPlans).
-      const seen = seenPlans(chatPlans(ledgerRef.current, keyFor(id)));
       patch(id, (s) =>
         addUserTurn(
           s,
@@ -3907,7 +3893,7 @@ export default function App() {
         if (!switchingModel && runningRef.current.has(id)) {
           try {
             if (leadSendCurrent && !leadSendCurrent()) { fail("Checking with the server. Send again in a moment."); return false; }
-            await bridge.invoke("chat_send", { key: keyFor(id), text, images, turnId, seenPlans: seen, safetyBlock });
+            await bridge.invoke("chat_send", { key: keyFor(id), text, images, turnId, safetyBlock });
             return true;
           } catch (err) {
             if (!String((err as Error).message ?? err).includes("no such chat")) {
@@ -3968,7 +3954,6 @@ export default function App() {
               prompt: text,
               handoff: handoff ?? null,
               turnId,
-              seenPlans: seen,
               safetyBlock,
               // Continuing an earlier conversation: the agent picks its own
               // context back up instead of being handed a transcript to read.
@@ -3976,7 +3961,7 @@ export default function App() {
           }),
           send: switchingModel
             ? undefined
-            : () => bridge.invoke("chat_send", { key: keyFor(id), text, images, turnId, seenPlans: seen, safetyBlock }),
+            : () => bridge.invoke("chat_send", { key: keyFor(id), text, images, turnId, safetyBlock }),
           current: leadSendCurrent ?? undefined,
         });
         if (outcome.ok) {
@@ -4541,18 +4526,6 @@ export default function App() {
   // process with this conversation's saved session id.
   const cutOff = !!conversationId && interruptedIds.has(conversationId);
 
-  // A lead's plan, at the end of its own chat: the same card as the run
-  // panel, from the same ledger. Memoised at every step, because the message
-  // list is memoised and App renders on every streaming delta.
-  const plansHere = useMemo(
-    () => (workerChat || !conversationId ? [] : chatPlans(orchestrationState.snapshot, keyFor(conversationId))),
-    [orchestrationState.snapshot, conversationId, workerChat],
-  );
-  const planDrafting = !workerChat && chat.busy && !cutOff;
-  const planProjectName = useMemo(
-    () => projectNameReader(workspaces, shelved),
-    [workspaces, shelved],
-  );
   // Handovers: the card asking the person to confirm, and the links between
   // the chat that handed a task over and the one that took it.
   const { handovers, decide: decideHandover } = useHandovers();
@@ -4615,7 +4588,6 @@ export default function App() {
   // Which of the cards at the end of the transcript turned up after this chat
   // was drawn. Those come in; one already waiting when the chat opens does not.
   const lateTail = useLateKeys(conversationId ?? "", [
-    ...plansHere.filter((plan) => plan.pending).map((plan) => `plan:${plan.run.id}`),
     ...handoverTailHere.map((handover) => `handover:${handover.id}`),
     ...(workerChat ? [] : safetySplit.folded.map((block) => `safety:${block.id}`)),
   ]);
@@ -4641,8 +4613,6 @@ export default function App() {
   }, []);
   const planTail = useMemo(
     () => {
-      const plans = conversationId && chatKindOf({ key: keyFor(conversationId), worker: workerChat }) === "main"
-        ? <ChatPlanCards key={conversationId} chatKey={keyFor(conversationId)} plans={plansHere} drafting={planDrafting} projectName={planProjectName} late={lateTail} /> : null;
       const decisions = conversationId && chatKindOf({ key: keyFor(conversationId), worker: workerChat }) === "main" && hasRunDecisionCards
         ? <ChatRunDecisionCards key={`decisions:${conversationId}`} snapshot={orchestrationState.snapshot}
             chatKey={keyFor(conversationId)} onOpenChat={answerRunInChat} /> : null;
@@ -4653,9 +4623,9 @@ export default function App() {
         ? <SafetyLines blocks={safetySplit.folded} reveal={safetyReveal} late={lateTail}
           onSafetyAnswered={answeredSafety} onContinue={continueSafety} />
         : null;
-      return plans || decisions || handed || refused ? <>{refused}{handed}{plans}{decisions}</> : undefined;
+      return decisions || handed || refused ? <>{refused}{handed}{decisions}</> : undefined;
     },
-    [conversationId, plansHere, planDrafting, planProjectName, orchestrationState.snapshot, hasRunDecisionCards, answerRunInChat, handoverTailHere, decideHandover,
+    [conversationId, orchestrationState.snapshot, hasRunDecisionCards, answerRunInChat, handoverTailHere, decideHandover,
       workerChat, safetySplit, safetyReveal, answeredSafety, continueSafety, lateTail],
   );
 
@@ -4977,18 +4947,11 @@ export default function App() {
     if (!cardFocus) return;
     const { action } = cardFocus;
     const started = Date.now();
-    let turnedToRun = false;
     let frame = requestAnimationFrame(function look() {
       if (showPendingCard(action.key)) {
         setCardFocus(null);
         setRunFocus(null);
         return;
-      }
-      // A plan is drawn at the end of its transcript, which an empty or
-      // still-loading chat has not got; the run panel always has it.
-      if (!turnedToRun && action.kind === "plan" && action.runId && Date.now() - started > 1_200) {
-        turnedToRun = true;
-        showRunFor(action.openChatId, action.runId);
       }
       // Settled while we looked, or never drawn: the chat is open, that is all.
       if (Date.now() - started > 4_000) {
@@ -5529,7 +5492,6 @@ export default function App() {
               ? () => openBeside(keyFor(conversationId)) : undefined}
             besideTitle={openRecord?.title}
             readOnly={workerChat}
-            planPending={!!plan?.approvable}
             pendingApprovals={pendingApprovals}
             onView={showWorkflowView} />}
           <div className={`workflow-surfaces${runSplit ? " is-split" : ""}`}>
@@ -5547,7 +5509,6 @@ export default function App() {
               focusRun={runFocus && runFocus.chatKey === runChatKey ? runFocus : null}
               projectName={(id) => [...workspaces, ...shelved].find((item) => item.id === id)?.name}
               onSelectedRunChange={onSelectedRunChange}
-              coordinatorBusy={!workerChat && chat.busy && !cutOff}
               currentChatKey={conversationId ? keyFor(conversationId) : null}
               initialSnapshot={orchestration} currentCwd={effectiveCwd}
               onEnsureCoordinator={ensureCoordinator} onStartMaster={startWorkflowMaster}
@@ -5629,8 +5590,8 @@ export default function App() {
                     ? "Works across every project"
                     : `Works ${lead.projectId ? `only in ${project?.name ?? "its project"}` : "in any project"}`}
                   how={headAtHome
-                    ? "Picks the project, repository and teammate for each part, and you approve the plan before anyone starts."
-                    : "Does the work itself or hands parts to its team, and you approve any plan first."}
+                    ? "Picks the project, repository and teammate for each part, and starts them as soon as the tasks exist."
+                    : "Does the work itself or hands parts to its team, which starts as soon as its tasks exist."}
                 />
               )}
               {(!project || newTask) && (

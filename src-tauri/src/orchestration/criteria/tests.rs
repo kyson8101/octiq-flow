@@ -462,7 +462,22 @@ fn a_confirmation_knows_of_an_earlier_attempts_split() {
     let first = running(&store, &task, Access::Auto);
     part(&store, &run, &first.worker_chat_key, &task);
     done(&store, &first, WorkerOutcome::Blocked, Vec::new()).unwrap();
-    // The same manager again, read-only this time.
+    // The same manager again, read-only this time: the host approves the
+    // change to the worker before it starts.
+    store
+        .mutate(|data| {
+            let defaults = data
+                .runs
+                .get(&data.tasks[&task.id].run_id)
+                .and_then(|run| run.worker_defaults.clone());
+            let task = data.tasks.get_mut(&task.id).unwrap();
+            if let Some(worker) = task.worker.as_mut() {
+                worker.access = Access::Read;
+            }
+            super::super::approval::host_approve(task, defaults.as_ref(), super::super::now_ms());
+            Ok(())
+        })
+        .unwrap();
     let second = running(&store, &task, Access::Read);
     store
         .observe_worker_event(

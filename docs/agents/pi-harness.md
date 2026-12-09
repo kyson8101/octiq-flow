@@ -56,22 +56,6 @@ through the API.
   Full is unguarded. The host decides by the level the chat was started at
   (`access_now`); `access_change_relaunches` makes any change end the process
   between turns and resume it.
-- **A refused Pi call keeps standing plan approval from firing.** The gate
-  runs in the hook handler, so each call takes `ChatManager::pi_call_begin`
-  before it decides (the session lock for an instant, no await, never the
-  ledger) and `pi_call_end` when it has answered. Every refusal latches the
-  session's `auto_plan_refused`, the latch Codex uses: the host's own deny
-  (`Verdict::Deny`), an impostor's, the person's Deny on a card, and a card
-  nobody answered (the request dropped, the extension gone: `OpenCall`'s
-  drop refuses). A call that is parked on a card is also counted in
-  `auto_plan_turn.open_asks`, and `end_turn_for_auto_plan` approves nothing
-  while one is open. The call carries the launch id, the prompt's write id and
-  the turn sequence it began in; an answer that arrives for another launch,
-  prompt or turn touches nothing, so a late answer from an older turn neither
-  latches nor clears the current one. An allowed call changes nothing.
-  `scripts/test-pi-plan-refusal.mjs` drives the real server with a stub Pi:
-  a Read lead's refused `bash` leaves the plan pending, an allowed `read`
-  approves it (the control).
 - **`run_with_limit` returns by its deadline in every case** (`agents.rs`, the
   `pi --list-models` and `pi auth check` probes). The reader thread reports
   over a channel, never a `join`: a child that exits 0 while a descendant keeps
@@ -100,8 +84,7 @@ through the API.
   at the full stop. Clean = not aborted AND last `stopReason` is `stop`; an error
   Pi retried and recovered from is clean, no assistant message at all is not, a
   refused prompt (`octiq_rejected_prompt`, a failed message) is not. That verdict
-  is what a completion ticks on and what standing plan approval takes as
-  evidence. Fixtures `pi-rpc-error-exhausted` / `pi-rpc-error-recovered` are real
+  is what a completion ticks on. Fixtures `pi-rpc-error-exhausted` / `pi-rpc-error-recovered` are real
   pi 1.5.2 streams (`scripts/test-pi-harness.mjs`, scenes 5 and 6).
 - **A chat moved to another folder resumes by the session FILE.** Pi keys
   sessions by folder; real pi 1.5.2 given `--session <id>` from another folder

@@ -153,7 +153,6 @@ pub(super) fn slot_wait(data: &Stored, task: &Task, settings: &Settings) -> Opti
         }
     }
     if task.status != TaskStatus::Ready
-        || task.held_by_plan == Some(true)
         || task.held_by_reopen
         || task.stopped.is_some()
         || task.superseded_by.is_some()

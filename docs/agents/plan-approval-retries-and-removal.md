@@ -1,113 +1,45 @@
-# Plan approval, approvals, retries, agent removal and peer requests
+# Host approval, retries, reopen, agent removal and peer requests
 
 Moved verbatim from AGENTS.md on 2026-11-24.
 
-**Per-chat automatic plan approval is the person's standing consent.** Only
-the browser socket exposes `orchestration_auto_plan_get { chatKey }` and
-`orchestration_auto_plan_set { chatKey, enabled, includeFull? }`;
-neither command has a hook action or MCP tool. The Details switch and plan-card
-tick box share the ledger's `auto_plan_chats` setting, retained until switched
-off. Enabling needs its record first (Conventions C); disabling acts at once
-and owes a failed save. Full access stays excluded by default; only the person
-can opt this chat in with `includeFull: true`. Omitting it retains the current
-scope; disabling clears both settings. Including Full needs its record first;
-excluding it acts immediately and owes a failed save, even if the profile/index
-is away. Only existing consent can use that revocation exception; an enable
-still needs its normal eligibility checks. Get, set and the
-`orchestration-auto-plan` event return `{ chatKey, enabled, enabledAt?,
-includeFull, includeFullAt? }`; the opt-in time is stored as optional
-`auto_plan_chats.full_enabled_at`. Workers, room seats and
-unlisted chats cannot enable it. A clean full stop of the chat's own writer, including a host
-notification turn, captures its launch id, per-chat `stop_epoch`, turn sequence
-and refusal latch under the existing writer session lock, then releases every
-chat lock. Approval takes only the ledger; ordinary sends, starts and queued
-handoffs continue through their existing admission and writer paths.
-Every intentional Stop, interrupt, replacement, end, idle sweep and expired
-grace increments the per-chat AtomicU64 epoch and revokes launch evidence;
-natural one-shot reaping alone preserves them for buffered clean output.
-Every real prompt start increments the per-chat AtomicU64 turn sequence under
-its writer lock before writing, including person, queued, host notification
-and Codex app-server turns. A new launch increments it before executing its
-command-line prompt. A persistent writer refreshes its launch evidence at a
-real turn start. Every Stop/interrupt of a retained persistent process also
-sets an unattributed latch under the session lock, even while it reads idle.
-Buffered init/result pairs, however many, cannot clear it. After a post-Stop
-host write, Claude must replay that prompt's fresh native UUID and exact
-content (`isReplay`, never synthetic); Codex must return that turn/start
-request's native turn id and complete that same turn. Only that attributable
-clean end clears the latch and can qualify in the same PID. A later Stop
-resets it; another write replaces the target until recovery. Missing provider
-correlation keeps it latched until a new process. Thus recovery need not occur
-at the first real turn's end; manual plan-card approval remains available.
-Consuming CutOff::Owed still moves the queue once, without clearing the latch.
-A turn the host only observes advances the sequence, but never restores
-evidence a Stop revoked or clears attribution. Its clean end can qualify only
-while launch evidence and attribution remain intact.
-Native Codex refusals are bound under the session lock to the prompt's
-write identity and native turn id (or the written target when elicitation omits
-the id), never `busy` or the idle clock. The matching turn remains refused even
-if an older buffered end marks it idle. A late answer for another write/turn
-cannot latch or clear the current turn. This includes command/file approvals,
-MCP confirmations, unsupported/no-runtime elicitation and unanswered cards
-cancelled at a full stop. Child-thread requests belong conservatively to the
-parent's current write/correlated turn; an unknown turn remains refused when
-correlation arrives. Attribution controls only auto-plan evidence: it never
-changes which elicitation card is shown, its answer, cancellation or diagnostic.
-Only a new real write resets this refusal ownership.
-The epoch, turn-sequence and launches maps are leaves: their guards never span
-acquisition of another lock. Launch identity/success is checked before the
-ledger, under the own writer's lock; approval never reads these maps.
-The first ledger snapshot pins the pending revision and waiting set only if
-the captured epoch and turn sequence still match. Any next turn vetoes the old
-full stop, even with no plan edits or if it ended before the snapshot. Its own
-clean end retries. The staged clone, outbox and inbox commit together only if
-consent, revision, waiting set, epoch and turn sequence still match after the
-temporary write, immediately before rename/publication. The unchanged-epoch
-CAS, bracketed by unchanged-sequence checks, is the decision point. Stop and
-new turns can veto without waiting for ledger I/O or taking a chat lock there.
-No chat lock is held while the auto-approval path takes the ledger, and the
-ledger is never held while it takes a chat lock.
-Lock audit: `start_session`'s final `admit_beside_writers` takes sessions → ledger
-(read-only workspace admission), and report confirmation via `while_idle` takes
-session → ledger. Access changes (`chat_set_access_impl`'s `record_raise`,
-`remember_start`, `keep_access_for_resume`/`keep_resume_at`) also hold the
-session across ledger resume-context saves; their starts guard is released
-before the ledger is taken. `replaced_binary_keys` releases the table before its ledger
-lookup. `require_workspace_available` releases its ledger snapshot before
-sessions/starts. Ledger-held agent removal (`LeavingMark::look`,
-`turn_may_be_in_flight`) uses only nonblocking try_lock. Auto approval must
-never wait for ANY chat lock (sessions, session, queue, handoffs, launches)
-under the ledger, nor wait for the ledger while holding one; no global chat
-table spans its ledger persist I/O. Worker archive/dispatch, ended-worker
-Stop/recovery, mission cleanup and workspace lifecycle checks take chat locks
-only after ledger snapshots/mutations have returned. Auto approval approves
-the whole pending revision through `decide_plan_in` only when every waiting
-task's effective worker access is at most Auto (or this chat has opted in to
-include Full) and none is a peer request. Peer requests always need the person.
-The Full opt-in is read again under the ledger at the approval commit point,
-so switching it off vetoes a Full approval that has not committed.
-Stop, interrupt, failure, refusal or a replaced/ended process approves nothing.
-`ConsentVia::Standing` keeps `enabledAt` and `includeFull`; a durable ledger
-outbox records
-`octiq_plan_auto_approved` in the transcript and the normal host notification
-tells the lead whether automatic dispatch is paused (the coordinator starts
-the workers) or the host dispatches through the normal gates. Snapshot-only
-`run.autoPlan` reports `includeFull` and explains an access or peer-request
-hold. With Full included, no `access` hold is produced; `peerRequest` still
-holds. A task that names extra MCP servers (`workerServers`) counts as Full
-here whatever its access (`auto_plan::held`): it is held as `access` unless the
-chat included Full. This uses no provider plan mode and changes none of the task,
-permission, safety or reserve gates.
+**The host approves every task itself; nothing waits for the person to
+approve a plan.** Plan approval removed 2026-12-09; the host approves at
+creation. When a task is created or changed (a new task, a reassignment, an
+amendment of its MCP servers, a peer request) the host writes its approval at
+once (`approval::host_approve`, `FixedBy::Host`), at any access level and with
+or without `workerServers`, and its worker can start. There is no plan card,
+no auto-plan switch and no approve or reject command. `FixedBy::Plan` is kept
+only so an old ledger loads. An old ledger's `auto_plan_chats` and
+`auto_plan_notices` are ignored on read, and a run whose `planApproval` was
+still pending, or already decided, is read into `Run::legacy_plan`: on load
+`host_approve_legacy_plans` approves the unapproved, unfinished tasks of
+every pending run that has not ended, once; for a decided plan it keeps the
+time the person approved (`approved_at`) and fills each task's approved shape
+from the worker in effect (`approval::backfill`, `FixedBy::Ledger`); a stop
+and a spent retry count are kept; and it clears `legacy_plan`. A plan that was
+not approved but kept an earlier `consent` (pending after new tasks were added,
+or rejected) keeps it too: every task created before its `requestedAt`, a failed
+or blocked one included, takes the consent's time and the same shape; the tasks
+added since are approved by the host as a pending plan's are.
+
+- **The host's approval never clears `Task::stopped` and never resets
+  `Task::retries_used`.** `host_approve` is the single writer and touches
+  neither. Only the person's own Start or Continue on the page does
+  (`STOPPED_BY_PERSON`, `retry::allows`). So a stopped task is still not
+  handed on by the coordinator (`STOPPED_NOT_REASSIGNED`), amended
+  (`STOPPED_NOT_AMENDED`) or replaced (`STOPPED_NOT_REPLACED`), and a task in
+  failure is still held to its budget there, whatever the re-approval says.
 
 **An approval fixes what a task runs as, and a time stamp or a parent id is
 not that approval.** `approved_at` says a task was approved. `Task::approved`
 (`orchestration/approval.rs`) says as what: the worker in effect when the
-person approved (provider, model, effort, access, recovery policy with its
+host approved it (provider, model, effort, access, recovery policy with its
 fallback model), the assignee, the destination, the base branch, the workspace mode
 and the extra MCP servers its worker gets (`Approved::worker_servers`). Every
 start is compared with it in `reserve_attempt_for`, the one door, before an
 attempt is reserved: the coordinator's, the host's dispatch and recovery, the
-page's. Nothing but an approval writes it. So:
+page's. Nothing but an approval writes it, and the host's is the only one
+written now. So:
 
 - A new way to start a task goes through `reserve_attempt_for`, and a new
   thing an approval should fix is added to `Approved` and to
@@ -116,9 +48,7 @@ page's. Nothing but an approval writes it. So:
   may change (`orchestration_task_revise` with `taskId` and `workerServers`
   alone, `amend_servers`): only while no worker runs it, it is in no batch, the
   person has not stopped it (`STOPPED_NOT_AMENDED`) and `retry::allows` it, and
-  the task goes back on the plan card like a reassignment (rollback kept for a
-  rejection; the plan revision moves). While it is back on the card with that
-  rollback the list can be corrected again under the same guards. The page shows the list on the task's
+  the host approves the task again with the new list. The page shows the list on the task's
   row and on the stage line (`MCP servers: a, b`). A reopen that names them is
   refused (`REOPEN_SERVERS`); a manager's split takes its parent's APPROVED
   list and names none (`SPLIT_SERVERS`); a peer request takes none
@@ -130,8 +60,8 @@ page's. Nothing but an approval writes it. So:
   `task.worker` whatever it launched, a recovery's fallback model included.
 - Only a subtask its parent's own manager split goes by the parent's approval
   (`Task::split_by`, read through `approval_parent`). A task the coordinator
-  creates with `parentTaskId` is new work: on the plan card, held, and not
-  the parent's manager's to accept. A new rule about subtasks asks
+  creates with `parentTaskId` is new work: approved by the host on its own,
+  and not the parent's manager's to accept. A new rule about subtasks asks
   `approval_parent`, never `parent_task_id.is_some()`.
 - `reopen_task` keeps the approval and changes only the words. It records
   each reopen on the task and writes `octiq_task_reopened` into the
@@ -186,15 +116,14 @@ page's. Nothing but an approval writes it. So:
   (`Task::stopped`, from the socket-only `orchestration_task_stop`) do not
   start again; only the person starts the second. **Nor is a stopped task
   replaced** (`supersedable`, `STOPPED_NOT_REPLACED`): a replacement is the
-  stopped work starting again under another id, and in a run with no plan
-  card it started with nobody asked. A stopped task did not fail, so the
+  stopped work starting again under another id, started with nobody asked. A stopped task did not fail, so the
   retry budget says nothing of it and did not hold this. Once the person
   has started it again it is an ordinary task. A new way to get stopped
   work going again that is not a start of the task asks `task.stopped`
   first, the same way. **Nor does the coordinator hand a stopped task, or
   one `retry::allows` refuses, to another agent** (`ReassignedBy`,
-  `STOPPED_NOT_REASSIGNED`): a new owner puts it back on the plan card,
-  whose approval (a standing one too) clears the stop and the retry count.
+  `STOPPED_NOT_REASSIGNED`): a new owner would start the same work again,
+  and the host's re-approval of it clears neither the stop nor the count.
   The coordinator's reassignment comes only through `/hook/orchestration`
   (`task_reassign` → `orchestration_task_reassign_in_chat`, which the socket
   refuses); the person's, the mission page's `orchestration_task_reassign`
@@ -208,6 +137,32 @@ failure is a task that failed, one its worker reported blocked with no
 decision open, or one that completed with a failing verdict; a task the
 person stopped did not fail. So:
 
+- **A failure is owed until a start pays for it, and it is read from the
+  latest attempt, never only from the task's status.** A reassign or an
+  amendment moves a failed or blocked task back to ready, and a status-only
+  reading forgot the failure: every start after one went uncharged
+  (review of e671818a, H1). `retry::counted` reads a ready or pending task
+  whose latest attempt failed (or was blocked with no open decision) as still
+  in failure, so the next start retries it, takes `attempt.retry` and
+  `retries_used`, and is refused at the limit. Every path that changes status
+  after a failure is covered by that one reading: reassign, amend, gate
+  answers, `make_ready`/`recompute_run`, reopen, the host's retry scheduling,
+  a peer attempt's cancel and a replacement. A guard test for such a path
+  makes the next reservation and checks `attempt.retry` and the refusal at
+  the limit; it does not stop at the status.
+- **A replacement is one mutation.** `create_task_replacing` checks that the
+  old task can be replaced, creates the new one, links it (`link_supersession`,
+  which carries the retry count) and publishes it under one ledger lock, so a
+  losing replacement is never created or startable. Lock order is unchanged:
+  roster, then ledger, and no chat lock under the ledger.
+- **Only the person's retry may change settings.** A start from the page that
+  names the attempt it retries (`StartedBy::Page { retry_of: Some(_) }`) may
+  run the task as something else: the host approves the new settings in the
+  same write that reserves the attempt, with the stale-retry and handoff
+  fences held. It clears neither `stopped` nor `retries_used` on its own (the
+  person's start gives the budget back as it always did). A coordinator's or
+  the host's start, and a page start that retries nothing, are still held to
+  what was approved.
 - **The budget is counted at the one door, and at a replacement.**
   `Task::retries_used` goes up in `reserve_attempt_for`, with the
   reservation, for every start of a task in failure that is not the person's
@@ -234,8 +189,7 @@ person stopped did not fail. So:
   fails for a new one: that is where "does this decide something?" is
   asked. The one caller that decides is `create_gate` (is this question
   about a task in failure), and where the two readings differ it refuses.
-  The same holds for every derived fact the page reads (`heldByPlan`,
-  `heldByReopen`, `retrying`, `failure`, `awaits`): they are written onto a
+  The same holds for every derived fact the page reads (`heldByReopen`, `retrying`, `failure`, `awaits`): they are written onto a
   copy for the answer, and nothing in the host reads them back to decide.
 - **The host's provider recovery keeps its own count, and shares the
   task's.** `execution.retry_count` is the recovery policy's: how many host
@@ -250,7 +204,7 @@ person stopped did not fail. So:
   reaches: their Start (`StartedBy::Page`), their own reopen of a completed
   task from the page (`ReopenedBy::Person`), their answer on the page to a
   decision about the task (`ResolvedBy::Person` on a gate with
-  `about_task_id`), their approval of a plan the task is put back on. A task
+  `about_task_id`). A task
   that finishes well is also at zero again. A new reset is one of the
   person's own doors, never an argument an agent can send.
 - **A reopen has two doors, like a start and a gate's answer**
@@ -321,6 +275,17 @@ progress, a run one of the agent's own conversations coordinates that has
 not finished or been stopped, a turn in flight in one. An idle head is
 removed.
 
+No chat lock is waited for under the ledger, and the ledger is never waited
+for while a chat lock is held. Lock audit: `start_session`'s final
+`admit_beside_writers` takes sessions → ledger (read-only workspace
+admission), and report confirmation via `while_idle` takes session → ledger.
+Access changes (`record_raise`, `remember_start`,
+`keep_access_for_resume`/`keep_resume_at`) hold the session across ledger
+resume-context saves. `replaced_binary_keys` releases the table before its
+ledger lookup, `require_workspace_available` releases its ledger snapshot
+before sessions/starts, and ledger-held agent removal (`LeavingMark`,
+`turn_may_be_in_flight`) uses only nonblocking try_lock.
+
 - **A removal is done only when its record is.** `OrchestrationStore::leave`
   saves the ledger with the agent in `removed_agents` FIRST and writes the
   roster second, so every failure leaves the agent registered and working: a
@@ -350,7 +315,7 @@ removed.
   is let go.
 
 **Facts the page reads that are derived for the answer are never stored and
-never taken from an agent**: `workspaceChoice`, `heldByPlan`, `heldByReopen`, `failure`,
+never taken from an agent**: `heldByReopen`, `failure`,
 `retrying` and `retryLimit` on a task, `awaits` on an open gate and a pending
 native decision, `usage` and `context` on an attempt, `coordinatesRun` on a
 chat's index entry. Each is
@@ -365,10 +330,9 @@ with `retryLimit: 0` while the answer said 2 (review of 16e4188, H3). A
 ledger that holds one needs nothing done to it: the key is ignored on read
 and gone at the next write. A new derived field gets a line in
 `retry_tests::the_ledger_on_file_holds_nothing_a_read_derives`, which makes
-real writes and reads the file. A fact the host does know is said outright:
-`heldByPlan` is `true`, `false`, or exactly `set this to true or false` on every task of a run that has a plan
-approval, because a page sent nothing for "not held" could not tell it from
-a host that does not say, and read an approved task as held. `awaits` says
+real writes and reads the file. A fact the host does know is said outright,
+because a page sent nothing for "not held" could not tell it from a host that
+does not say. `awaits` says
 who must decide and nothing else; whether the attempt can go on right now is
 `continuation`'s to say. `failure` is on every task that is in failure and
 on no other, and its `awaits` is the one word for whether a failure is the

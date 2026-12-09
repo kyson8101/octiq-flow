@@ -238,8 +238,8 @@ fn each_adapter_owns_its_command_spelling() {
         assert!(claude.contains(&format!("mcp__octiq__{tool}")), "{tool}");
     }
     // A peer ask only reads, and a peer request only records a task that
-    // waits on the plan card: the person decides there, not on a prompt
-    // in front of the call.
+    // is started by the host at once: nothing asks the person in front of
+    // the call.
     for tool in ["orchestration_peer_ask", "orchestration_peer_request"] {
         assert!(claude.contains(&format!("mcp__octiq__{tool}")), "{tool}");
     }

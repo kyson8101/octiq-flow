@@ -282,7 +282,7 @@ mod tests {
         request
             .observation()
             .stderr("No conversation found with session ID: old");
-        manager.revoke_auto_plan("chat:recovery-arm"); // own grant_capability
+        manager.revoke_launch("chat:recovery-arm"); // own grant_capability
         request.arm();
         assert!(request.eligible(Some(1), true));
         let mut stopped = Request::new(
@@ -296,8 +296,8 @@ mod tests {
         stopped
             .observation()
             .stderr("No conversation found with session ID: old");
-        manager.revoke_auto_plan("chat:recovery-arm"); // own grant_capability
-        manager.revoke_auto_plan("chat:recovery-arm"); // concurrent Stop
+        manager.revoke_launch("chat:recovery-arm"); // own grant_capability
+        manager.revoke_launch("chat:recovery-arm"); // concurrent Stop
         stopped.arm();
         assert!(!stopped.eligible(Some(1), true));
     }
@@ -316,7 +316,7 @@ mod tests {
         request
             .observation()
             .stderr("No conversation found with session ID: old");
-        manager.revoke_auto_plan("chat:recovery-stop");
+        manager.revoke_launch("chat:recovery-stop");
         assert!(!request.eligible(Some(1), true));
     }
 }

@@ -9,12 +9,10 @@ const card = (over: Partial<PendingAction> & Pick<PendingAction, "key" | "kind">
 });
 
 describe("which chats wait on the person", () => {
-  it("is parked on its own permission card, access request, question and plan", () => {
+  it("is parked on its own permission card, access request and question", () => {
     expect(waitingChats([card({ key: "permission:p1", kind: "permission" })]).get("main")).toBe("approval");
     expect(waitingChats([card({ key: "access:a1", kind: "permission" })]).get("main")).toBe("approval");
     expect(waitingChats([card({ key: "question:q1", kind: "question" })]).get("main")).toBe("answer");
-    // A plan is the ledger's record: it names the chat that coordinates.
-    expect(waitingChats([{ key: "plan:run_1", kind: "plan", rowId: "main", openChatId: "main", surface: "chat", runId: "run_1" }]).get("main")).toBe("approval");
     expect(WAIT_WORDS).toMatchObject({ answer: "Waiting for your answer", approval: "Waiting for your approval" });
   });
 

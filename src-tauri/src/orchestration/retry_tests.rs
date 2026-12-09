@@ -971,18 +971,12 @@ fn the_coordinator_is_told_what_a_failure_asks_of_it() {
 #[test]
 fn what_the_rule_adds_to_a_prompt_stays_a_paragraph() {
     let lead = Lead::new();
-    // The longest brief there is: a run whose plan waits for the person.
-    let run = lead.store.require_plan_approval(&lead.run.id).unwrap();
-    assert!(run.awaiting_plan_approval());
-    let brief = master_prompt(&run).chars().count();
+    let brief = master_prompt(&lead.run).chars().count();
     let rule = retry::BRIEF.chars().count();
     assert!(rule < 900, "{rule}");
     assert!(brief < 10_000, "{brief}");
 
     let task = lead.task();
-    lead.store
-        .approve_plan(&lead.key, &lead.run.id, None, None)
-        .unwrap();
     let mut longest = 0;
     for _ in 0..=RETRY_LIMIT {
         lead.fails(&task.id);
@@ -1225,20 +1219,17 @@ fn who_reads_what_a_failure_is_shown_as() {
 // ---- derived facts are not stored (review of 16e4188, H3) ----------------
 
 /// What a read derives for a task, a gate and an attempt, by its key.
-const DERIVED_ON_A_TASK: [&str; 7] = [
+const DERIVED_ON_A_TASK: [&str; 5] = [
     "retryLimit",
     "failure",
     "slotWait",
     "retrying",
-    "heldByPlan",
     "heldByReopen",
-    "workspaceChoice",
 ];
 
 /// None of what a read derives is in the ledger's file, after real writes
 /// and with a read made in between: a task that was created, one that
-/// failed, one whose retry is at work, a decision that is open and a plan
-/// that waits. `retryLimit` was there, as `0`, on every task a build with
+/// failed, one whose retry is at work and a decision that is open. `retryLimit` was there, as `0`, on every task a build with
 /// 104d6b9 saved: `skip_deserializing` kept it from being read back and
 /// nothing kept it from being written.
 #[test]
@@ -1251,32 +1242,20 @@ fn the_ledger_on_file_holds_nothing_a_read_derives() {
     let retried = lead.task();
     lead.fails(&retried.id);
     lead.start(&retried.id).unwrap();
-    lead.store.require_plan_approval(&lead.run.id).unwrap();
-
-    lead.store
-        .auto_plan_set(&lead.key, true, Some(true))
-        .unwrap();
 
     // The read says every one of them.
     let said = serde_json::to_value(lead.snapshot()).unwrap();
-    assert_eq!(said["runs"][0]["autoPlan"]["enabled"], true);
-    assert_eq!(said["runs"][0]["autoPlan"]["includeFull"], true);
     let tasks = said["tasks"].as_array().unwrap();
     assert_eq!(tasks.len(), 3);
     assert!(tasks.iter().all(|task| task["retryLimit"] == json!(2)));
-    assert!(tasks.iter().all(|task| task["heldByPlan"].is_boolean()));
     let of = |id: &str| tasks.iter().find(|task| task["id"] == id).unwrap().clone();
     assert_eq!(of(&failed.id)["failure"]["because"], "escalated");
     assert_eq!(of(&retried.id)["retrying"], true);
-    assert!(tasks.iter().all(|task| task["workspaceChoice"].is_object()));
     assert_eq!(said["gates"][0]["awaits"], "person");
 
     // And a write after that read puts none of them in the file.
     lead.task();
     let file = lead.on_file();
-    for run in file["runs"].as_object().unwrap().values() {
-        assert!(run.get("autoPlan").is_none(), "autoPlan is derived: {run}");
-    }
     let stored = file["tasks"].as_object().unwrap();
     assert_eq!(stored.len(), 4);
     for (id, task) in stored {

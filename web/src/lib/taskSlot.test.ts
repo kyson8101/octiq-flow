@@ -13,10 +13,10 @@ it("names agent, ahead, host and an absent slot wait", () => {
   expect(taskSlot({ slotWait: { reason: "host", ahead: 0, running: 4, limit: 4 } })).toBe("Queued · machine limit (4 of 4 running)");
   expect(taskSlot({})).toBeNull();
 });
-it("lets plan, reopen and stopped holds lead", () => {
-  for (const status of ["ready", "failed"] as const) for (const patch of [{ heldByPlan: true }, { heldByReopen: true }, { stopped: { attemptId: "a", at: 1 } }]) {
+it("lets reopen and stopped holds lead", () => {
+  for (const status of ["ready", "failed"] as const) for (const patch of [{ heldByReopen: true }, { stopped: { attemptId: "a", at: 1 } }]) {
     const held = { ...task, status, ...patch };
-    const hold = taskHold(held, run, [held], 1);
+    const hold = taskHold(held, [held], 1);
     expect(hold).not.toBeNull(); expect(taskSlot(held, hold)).toBe(hold!.label);
     const snapshot = { runs: [run], tasks: [held], attempts: [], gates: [], messages: [] };
     expect(runProgress(snapshot, run, 1).rows[0]).toMatchObject({ state: "planned", why: hold!.label, hold });

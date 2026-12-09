@@ -240,7 +240,7 @@ pub(super) fn run_provider_switch(
     };
     let history = provider_history(key)?;
     let prompt = model_handoff_prompt(&history, entry.pending_turn.as_ref().map_or(
-        "The previous provider reached its account limit. Continue the latest unfinished request. Read the current workspace, task ledger and any running job outputs first; preserve completed work and do not replay tools or external actions blindly. Keep the same agent identity, plan approvals and scope.",
+        "The previous provider reached its account limit. Continue the latest unfinished request. Read the current workspace, task ledger and any running job outputs first; preserve completed work and do not replay tools or external actions blindly. Keep the same agent identity, approvals and scope.",
         |turn| turn.text.as_str()));
     // The first prompt of a fresh session carries who the agent is, outside
     // the history: a long chat's first message is past the window.

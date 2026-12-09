@@ -16,7 +16,7 @@
 /* The cards that wait on the person's decision share a tinted surface, and
    the quietest text does not hold 4.5:1 on a tint in every mode. On these
    cards it takes one step up. */
-:is(.ask-card:not(.safety-card), .handover-card.is-waiting, .chat-plan[data-pending]) {
+:is(.ask-card:not(.safety-card), .handover-card.is-waiting) {
   --fg-3: var(--fg-2);
 }
 

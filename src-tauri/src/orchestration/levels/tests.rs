@@ -518,50 +518,58 @@ fn history_pages_and_awaiting_work_are_listed() {
 }
 
 #[test]
-fn resizing_an_approved_task_puts_the_plan_back_before_any_worker_starts() {
+fn resizing_an_approved_task_keeps_it_approved_and_pays_the_new_size() {
     let store = OrchestrationStore::default();
     let run = run(&store);
-    store.require_plan_approval(&run.id).unwrap();
     let task = assigned(&store, &run, "chat:master", ada(), None);
-    let plan = |store: &OrchestrationStore| {
-        store.snapshot(Some(&run.id)).unwrap().runs[0]
-            .plan_approval
-            .clone()
-            .unwrap()
-    };
-    store
-        .approve_plan(
-            "chat:master",
-            &run.id,
-            Some(&[task.id.clone()]),
-            Some(plan(&store).revision),
-        )
-        .unwrap();
+    assert!(
+        task.approved_at.is_some(),
+        "the host approved it as created"
+    );
     // The same size again changes nothing.
-    store.set_task_size(&task.id, TaskSize::Medium).unwrap();
-    assert_eq!(plan(&store).status, PlanStatus::Approved);
+    let same = store.set_task_size(&task.id, TaskSize::Medium).unwrap();
+    assert_eq!(same.approved, task.approved);
 
     let resized = store.set_task_size(&task.id, TaskSize::Large).unwrap();
-    assert!(resized.approved_at.is_none(), "the new size is unapproved");
-    assert_eq!(plan(&store).status, PlanStatus::Pending);
-    assert!(store
-        .reserve_attempt("chat:master", &launch(&task))
-        .is_err());
-    // Approving the new revision covers the new size, and work may start.
-    store
-        .approve_plan(
-            "chat:master",
-            &run.id,
-            Some(&[task.id.clone()]),
-            Some(plan(&store).revision),
-        )
-        .unwrap();
+    assert!(
+        resized.approved_at.is_some(),
+        "a resize needs no person's approval"
+    );
+    // Work starts with no person's action, and the new size is paid.
     let attempt = start(&store, "chat:master", &task);
     settle(&store, &attempt, WorkerOutcome::Completed);
     let paid = store
         .accept_task(AcceptActor::Person, &task.id, &attempt.id)
         .unwrap();
     assert_eq!(paid.award.unwrap().xp, 150);
+}
+
+/// The host's approval never gives back a stop or a spent retry budget
+/// (`approval::host_approve`): a resize leaves both as they were.
+#[test]
+fn a_resize_never_clears_a_stop_or_spent_retries() {
+    let store = OrchestrationStore::default();
+    let run = run(&store);
+    let task = assigned(&store, &run, "chat:master", ada(), None);
+    store
+        .mutate(|data| {
+            let task = data.tasks.get_mut(&task.id).unwrap();
+            task.stopped = Some(TaskStop {
+                at: 1,
+                attempt_id: "attempt_gone".into(),
+                reason: None,
+            });
+            task.retries_used = 2;
+            Ok(())
+        })
+        .unwrap();
+    let resized = store.set_task_size(&task.id, TaskSize::Large).unwrap();
+    assert!(resized.stopped.is_some());
+    assert_eq!(resized.retries_used, 2);
+    assert!(store
+        .reserve_attempt("chat:master", &launch(&task))
+        .unwrap_err()
+        .contains("The person stopped this task's worker"));
 }
 
 #[test]
@@ -602,35 +610,6 @@ fn xp_goes_to_the_agent_the_accepted_attempt_ran_as() {
         .unwrap();
     assert_eq!(paid.award.unwrap().agent_id, "agent_ada");
     assert_eq!(store.level_profile("agent_lead", 0).unwrap().progress.xp, 0);
-}
-
-#[test]
-fn a_waiting_plan_moves_its_revision_when_a_size_changes() {
-    let store = OrchestrationStore::default();
-    let run = run(&store);
-    store.require_plan_approval(&run.id).unwrap();
-    let task = assigned(&store, &run, "chat:master", ada(), None);
-    let revision = |store: &OrchestrationStore| {
-        store.snapshot(Some(&run.id)).unwrap().runs[0]
-            .plan_approval
-            .as_ref()
-            .unwrap()
-            .revision
-    };
-    let before = revision(&store);
-    store
-        .revise_task(
-            "chat:master",
-            &task.id,
-            TaskRevision {
-                size: Some(TaskSize::Large),
-                ..TaskRevision::default()
-            },
-        )
-        .unwrap();
-    assert_eq!(revision(&store), before + 1);
-    store.set_task_size(&task.id, TaskSize::Small).unwrap();
-    assert_eq!(revision(&store), before + 2);
 }
 
 /// What `reopen_task` does to the task itself, without the retained

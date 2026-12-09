@@ -14,7 +14,7 @@
 //
 //   strip          the line above the composer        chatStrip + RunProgressStrip
 //   rows           the Agents panel's task rows        runProgress (+ the boxes above them)
-//   boxes          the panel's plan card and "Needs you" gate box   OrchestrationPanel
+//   boxes          the panel's "Needs you" gate box   OrchestrationPanel
 //   toDecide       the panel's "N to decide"           OrchestrationPanel (runAttention)
 //   tasksButton    the top bar's Tasks button          taskColumnCounts + TasksButton
 //   sidebarLine    the chat list's "Needs you" line    Sidebar (chatRunStatus)
@@ -166,7 +166,6 @@ const SHAPES: Shape[] = [
   // The reviewer's truth table, on a host that does not say who is waited on.
   { name: "all planned", host: "old", person: 0, ledger: ledger({ tasks: [task("a", { status: "pending", activeAttemptId: undefined })], attempts: [] }) },
   { name: "ordinary gate, no awaits", host: "old", person: 0, ledger: ledger({ gates: [gate("g", { taskId: "a" })] }) },
-  { name: "plan revision pending", host: "old", person: 1, ledger: ledger({ runs: [run({ planApproval: { status: "pending", revision: 2, requestedAt: 1 } })] }) },
   // History: a stopped run's gate and refusal are records, whatever they say.
   { name: "stopped run, with a gate and a refusal left open", host: "new", person: 0, ledger: parked({ runs: [run({ status: "stopped" })], gates: [gate("g", { taskId: "a", awaits: "person" })], nativeDecisions: [native("nd", "a", { awaits: "person" })] }) },
   ...cardList("pending native decision, no awaits", "old", parked({ nativeDecisions: [native("nd", "a")] }), codexCard("nd"), { delivered: 1, without: 0 }),
@@ -191,8 +190,7 @@ const SHAPES: Shape[] = [
   { name: "gate awaits the person", host: "new", person: 1, ledger: ledger({ tasks: [task("a", { status: "blocked" })], gates: [gate("g", { taskId: "a", awaits: "person" })] }) },
   { name: "gate awaits the coordinator", host: "new", person: 0, ledger: ledger({ tasks: [task("a", { status: "blocked" })], gates: [gate("g", { taskId: "a", awaits: "coordinator" })] }) },
   { name: "gate awaits nobody", host: "new", person: 0, ledger: ledger({ tasks: [task("a", { status: "blocked" })], gates: [gate("g", { taskId: "a", awaits: "nobody" })] }) },
-  { name: "a plan, a gate and a refusal at once", host: "new", person: 3, ledger: parked({
-    runs: [run({ planApproval: { status: "pending", revision: 3, requestedAt: 1 } })],
+  { name: "a gate and a refusal at once", host: "new", person: 2, ledger: parked({
     gates: [gate("g", { taskId: "a", awaits: "person" })], nativeDecisions: [native("nd", "a", { awaits: "person" })],
   }) },
   { name: "two live runs, each asking", host: "new", person: 2, ledger: parked({
@@ -217,7 +215,6 @@ const SHAPES: Shape[] = [
   { name: "the host's own ledger: a Codex safety card, no card on the page yet", host: "new", person: 1, ledger: real(hostFacts.cardPending()) },
   { name: "the host's own ledger: that card with its attempt blocked on a gate", host: "new", person: 1, ledger: real(hostFacts.cardOnGateBlocked()) },
   { name: "the host's own ledger: a Claude auto-mode refusal", host: "new", person: 0, ledger: real(hostFacts.claudeRefusal()) },
-  { name: "the host's own ledger: a pending plan beside an approved task", host: "new", person: 1, ledger: real(hostFacts.heldByPlan()) },
 
   // Whose move a failure is (`retry_tests`). One the coordinator is fixing,
   // a retry at work and a failure that is history ask nothing of the
@@ -281,8 +278,7 @@ function surfaces(orchestration: OrchestrationSnapshot, cards: Cards = {}, said:
   const stripAsked = stripHtml.includes(`data-state="${state}"`);
   const stripCount = !stripAsked ? 0
     : said === "failed" ? count(/<span class="run-strip-word">(\d+) failed<\/span>/.exec(stripHtml)?.[1])
-    : stripHtml.includes(">Plan to approve<") ? 1
-      : count(/<b class="run-strip-reason">(\d+) decisions?<\/b>/.exec(stripHtml)?.[1]);
+    : count(/<b class="run-strip-reason">(\d+) decisions?<\/b>/.exec(stripHtml)?.[1]);
 
   // The panel, as drawn for the chat: one "N to decide" per run.
   const panelHtml = renderToStaticMarkup(

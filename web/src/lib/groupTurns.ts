@@ -30,8 +30,7 @@ export function groupTurns(messages: Message[]): Message[][] {
     // second answer under the first prompt's label.
     const differentReplyTarget =
       m.replyTo?.id !== last?.[0].replyTo?.id && (!!m.replyTo || !!last?.[0].replyTo);
-    const hostPlanRecord = (message?: Message) => message?.blocks.some((b) => b.kind === "planAutoApproved");
-    const alone = !!last?.at(-1)?.turnEnd || !!m.relay || !!last?.[0].relay || ownTurn || differentReplyTarget || hostPlanRecord(m) || hostPlanRecord(last?.[0]);
+    const alone = !!last?.at(-1)?.turnEnd || !!m.relay || !!last?.[0].relay || ownTurn || differentReplyTarget;
     if (!alone && last && last[0].role === m.role && last[0].speaker?.id === m.speaker?.id)
       last.push(m);
     else turns.push([m]);

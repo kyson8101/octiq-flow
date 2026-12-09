@@ -1,14 +1,27 @@
-//! What the person's approval of a task fixes, and the one comparison every
-//! start is held to (the person's decision of 2026-10-11).
+//! What a task's approval fixes, and the one comparison every start is held
+//! to (the person's decision of 2026-10-11).
+//!
+//! Since 2026-12-09 the HOST gives the approval, the moment a task is created
+//! or changed (`FixedBy::Host`): there is no plan card and no person's click.
+//! Workers start at once. What stays is this record, so a start still runs
+//! as the task was created and a later `configure_automation` or a start's
+//! own arguments cannot widen it.
 //!
 //! `approved_at` says THAT a task was approved. It does not say as what: a
 //! start used to write whatever it was asked for over `task.worker`, and the
 //! run's defaults are the coordinator's to change at any time, so an approved
 //! Manual task could be started with Full access and stay "approved". The
-//! record here is the missing half. It is taken when the plan is approved,
-//! from the values in EFFECT then (a task with no worker of its own takes the
-//! run's defaults as they were), and is never written again by a start, a
-//! retry, a recovery or `configure_automation`.
+//! record here is the missing half. It is taken when the task is created or
+//! changed, from the values in EFFECT then (a task with no worker of its own
+//! takes the run's defaults as they were), and is never written again by a
+//! start, a retry, a recovery or `configure_automation`.
+//!
+//! INVARIANT: the host's approval never clears `Task::stopped` and never
+//! resets `Task::retries_used`. Both used to be given back by the person's
+//! approval of the plan; now an approval is written by the host for every
+//! change, and the person's own Start or Continue on the page is the only
+//! thing that clears a stop or a spent retry budget (`STOPPED_BY_PERSON`,
+//! `retry::allows`). `host_approve` is the single writer and touches neither.
 //!
 //! What it fixes, and nothing else:
 //!
@@ -29,8 +42,13 @@ use super::*;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FixedBy {
-    /// The person approved the plan that showed it.
+    /// The person approved the plan card that showed it. Never written any
+    /// more (plan approval was removed 2026-12-09); kept so a ledger written
+    /// before still reads.
     Plan,
+    /// The host approved it when it was created or changed
+    /// (`host_approve`).
+    Host,
     /// Its manager split it off an approved task (`create_task_full`): it
     /// goes by its parent's approval, with the worker the host routed it to.
     Split,
@@ -129,9 +147,13 @@ impl Approved {
                 .and_then(|proposal| proposal.plan.as_ref())
                 .map(|plan| plan.base_branch.clone())
                 .filter(|base| !base.is_empty()),
+            // A plan made before any worker was chosen assumed a writer; it
+            // fixes no mode, so a reader may still use the checkout. The
+            // approval a change to the worker takes next fixes it.
             workspace_mode: task.workspace.as_ref().map(|w| w.plan.mode).or_else(|| {
                 task.workspace_proposal
                     .as_ref()
+                    .filter(|p| !p.provisional)
                     .and_then(|p| p.plan.as_ref())
                     .map(|p| p.mode)
             }),
@@ -183,9 +205,9 @@ fn place(destination: Option<&TaskDestination>) -> String {
 /// attempt, by the coordinator or from the page, asks for it again.
 ///
 /// A start that names no base branch asks for the planned one. The assignee
-/// and the destination are the task's own: no start names them, and nothing
-/// changes them on an approved task without sending it back to the plan
-/// card, so a difference there is a ledger that was edited some other way.
+/// and the destination are the task's own: no start names them, and a change
+/// to them is re-approved by the host (`host_approve`) in the same write, so a
+/// difference there is a ledger that was edited some other way.
 pub(super) fn keeps_to(
     approved: &Approved,
     task: &Task,
@@ -253,9 +275,9 @@ pub(super) fn keeps_to(
         ));
     }
     // Like the destination, no start names them: a task's list changes only
-    // by going back to the plan card, so a difference is a ledger edited
-    // some other way, and a worker never gets a server the person did not
-    // approve for it.
+    // by an amendment the host re-approves in the same write, so a
+    // difference is a ledger edited some other way, and a worker never gets
+    // a server the host did not approve for it.
     if task.worker_servers != approved.worker_servers {
         differs.push(format!(
             "{} instead of {}",
@@ -289,7 +311,7 @@ pub(super) fn keeps_to(
         ),
     };
     Err(format!(
-        "The person approved this task as {as_approved}. This start asks for {}. Nothing was started. Start it as approved; a change to what a task runs as goes back to the person on the plan card (orchestration_task_reassign, or a new task).",
+        "This task was approved as {as_approved}. This start asks for {}. Nothing was started. Start it as approved; to run it as something else, change the task (orchestration_task_reassign) or create a new one.",
         differs.join(", and "),
     ))
 }
@@ -298,6 +320,23 @@ pub(super) fn keeps_to(
 /// task run as", uses for a task whose shape is fixed.
 pub(super) fn worker_of(task: &Task) -> Option<&automation::WorkerSettings> {
     task.approved.as_ref()?.worker.as_ref()
+}
+
+/// The host approves `task` as it stands: the one writer of an approval since
+/// plan approval was removed. It fixes what the task runs as (`Approved::of`)
+/// and nothing else.
+///
+/// INVARIANT (see the module's words): this never clears `task.stopped` and
+/// never resets `task.retries_used`. A reassignment, an amendment or a resize
+/// is re-approved here; a task the person stopped stays stopped, and a task
+/// that spent its retries stays spent, until the person's own Start.
+pub(super) fn host_approve(
+    task: &mut Task,
+    defaults: Option<&automation::WorkerDefaults>,
+    now: i64,
+) {
+    task.approved_at = Some(now);
+    task.approved = Some(Approved::of(defaults, task, FixedBy::Host, now));
 }
 
 /// Give every approved task of a ledger written before this record existed
