@@ -2,33 +2,29 @@
 // start of it.
 //
 // A task that is `ready` reads as "Ready to start" unless something says
-// otherwise, and three things do. Each is a fact the host sends, and each is
+// otherwise, and two things do. Each is a fact the host sends, and each is
 // said in the words of the host's own refusal, so a row never says a task can
 // start when a start of it would be refused:
 //
 // - `stopped`: the person stopped its worker (`orchestration_task_stop`).
 //   Only they start it again.
-// - `heldByPlan`: the plan is with the person and their approval does not
-//   cover it (`taskHeldByPlan`).
 // - `heldByReopen`: it was reopened, and the notice of that in the
 //   coordinator's chat is not confirmed on disk yet. Nobody can answer this
 //   one: the host keeps trying, and the task starts once it has.
 //
-// None of them is a decision asked of the person, so none is a "Needs you"
-// here (`lib/runWaits` counts the plan itself, once, for the run). One
-// function reads all three and every surface that names a task's state asks
+// Neither is a decision asked of the person, so neither is a "Needs you"
+// here. One function reads both and every surface that names a task's state asks
 // it: the run panel's row, its tooltip and its opened detail
 // (`lib/runProgress`), and the Agents page (`lib/agentsDashboard`).
 //
 // The same reader decides whether the page may start a task
 // (`startControl`, `startBlocker`): every control that starts an attempt is
 // drawn from it, switched off with the reason beside it when the host would
-// refuse. And it says what a pending plan holds of a whole run
-// (`planHoldsEveryStart`).
+// refuse.
 import { TASK_LABELS } from "./agentTaskBoard";
-import { isSettled, taskHeldByPlan, type OrchestrationRun, type OrchestrationTask } from "./orchestration";
+import { isSettled, type OrchestrationRun, type OrchestrationTask } from "./orchestration";
 
-export type HoldKind = "stopped" | "plan" | "reopen";
+export type HoldKind = "stopped" | "reopen";
 
 export type TaskHold = {
   kind: HoldKind;
@@ -50,13 +46,12 @@ export type TaskHold = {
 export const REOPEN_LASTED_MS = 60_000;
 
 export const STOPPED_LABEL = "Stopped by you";
-export const PLAN_LABEL = "Waiting for plan approval";
 export const REOPEN_LABEL = "Reopened · notice not yet saved";
 export const REOPEN_LASTED_LABEL = "Reopened · notice still not saved";
 
 /** The host's refusal of an agent's start of a stopped task
  *  (`STOPPED_BY_PERSON`), said to the person it names. */
-export const STOPPED_DETAIL = "You stopped this task's worker, so only you start it again: Start on its row, or your approval of a plan it is put back on.";
+export const STOPPED_DETAIL = "You stopped this task's worker, so only you start it again: Start on its row.";
 
 /** The host's refusal of a start of a reopened task (`REOPEN_NOT_TOLD`). */
 export const REOPEN_DETAIL = "This task was reopened with new instructions, and the notice of that in the coordinator's chat has not been confirmed as saved to disk yet, so it does not start. The notice may already be on screen in that chat. The host keeps trying, and the task starts once it has.";
@@ -64,9 +59,7 @@ export const REOPEN_DETAIL = "This task was reopened with new instructions, and 
 /** What the same refusal says of a hold that lasts. */
 export const REOPEN_LASTED_DETAIL = "It has stayed held: the coordinator's chat was deleted, or its transcript cannot be written or synced to disk.";
 
-export const PLAN_DETAIL = "The plan is with you, and your approval does not cover this task yet. It starts once you approve the plan.";
-
-type Held = Pick<OrchestrationTask, "id" | "runId" | "status" | "supersededBy" | "stopped" | "heldByPlan" | "heldByReopen" | "reopens" | "slotWait">;
+type Held = Pick<OrchestrationTask, "id" | "runId" | "status" | "supersededBy" | "stopped" | "heldByReopen" | "reopens" | "slotWait">;
 
 /** When the oldest reopen whose notice is still owed was made, by the
  *  host's clock. `null` when the ledger names none. */
@@ -147,23 +140,21 @@ export function holdDue(tasks: readonly (Reopened & { updatedAt?: number })[], n
 }
 
 /** What holds `task`, or `null` when nothing does: it is settled, running,
- *  replaced, or free to start. `tasks` are the ledger's, for the plan's
- *  reading and for what their stamps say of a hold's age; `now` is the
+ *  replaced, or free to start. `tasks` are the ledger's, for what their
+ *  stamps say of a hold's age; `now` is the
  *  reader's clock, the same one `seeHolds` was called with, and only the
  *  warning colour of a reopen that lasts depends on it. */
 export function taskHold(
   task: Held,
-  run: Pick<OrchestrationRun, "planApproval"> | undefined,
-  tasks: readonly (Pick<OrchestrationTask, "runId" | "heldByPlan"> & { updatedAt?: number })[],
+  tasks: readonly { updatedAt?: number }[],
   now: number,
 ): TaskHold | null {
   if (task.supersededBy) return null;
   const waiting = task.status === "pending" || task.status === "ready" || !!task.slotWait;
   // A stopped task is left failed by the host, and is held whatever became
-  // of it since: put back on a plan it is the plan's to release.
+  // of it since.
   const stopped = !!task.stopped && (waiting || task.status === "failed");
   if (!waiting && !stopped) return null;
-  if (waiting && taskHeldByPlan(task, run, tasks)) return { kind: "plan", label: PLAN_LABEL, detail: PLAN_DETAIL, tone: null };
   if (stopped) {
     const reason = task.stopped?.reason?.trim();
     return { kind: "stopped", label: STOPPED_LABEL, detail: reason ? `${STOPPED_DETAIL} Your reason: ${reason}` : STOPPED_DETAIL, tone: null };
@@ -176,59 +167,17 @@ export function taskHold(
   return null;
 }
 
-/** Whether the host would refuse every start in `run` because its plan is
- *  with the person: the one case in which "no worker starts until you
- *  approve" is true. The host says, per task, whether the plan holds it
- *  (`heldByPlan`, on a task that has not started and on one that failed or
- *  is blocked alike), and starts whatever it does not hold: a first
- *  dispatch, a retry, the person's Start of a task they stopped. So this is
- *  true only while nothing is running and every task that could take a
- *  worker is held. A task that completed, was cancelled or was replaced
- *  takes none. A host that does not say reads as the page read it before:
- *  a pending plan holds the run. */
-export function planHoldsEveryStart(
-  run: Pick<OrchestrationRun, "id" | "planApproval">,
-  tasks: readonly Pick<OrchestrationTask, "runId" | "status" | "supersededBy" | "heldByPlan">[],
-): boolean {
-  if (run.planApproval?.status !== "pending") return false;
-  const mine = tasks.filter((task) => task.runId === run.id);
-  if (!mine.some((task) => typeof task.heldByPlan === "boolean")) return true;
-  return mine.every((task) => {
-    // Settled takes no worker, whatever its check said.
-    if (task.supersededBy || isSettled(task) || task.status === "cancelled") return true;
-    // What is in flight is not held, whatever a later change did to its plan.
-    return task.status !== "running" && task.heldByPlan === true;
-  });
-}
-
 /* ---- Starting a task from the page -------------------------------------- */
 
-type Startable = Pick<OrchestrationTask, "id" | "runId" | "status" | "supersededBy" | "stopped" | "heldByPlan" | "heldByReopen" | "activeAttemptId">;
-type Listed = Pick<OrchestrationTask, "id" | "runId" | "title" | "heldByPlan">;
-type StartRun = Pick<OrchestrationRun, "status" | "archivedAt" | "planApproval" | "workspaceMode">;
-
-/** Whether the host would refuse a start of `task` because the plan holds
- *  it. The host says so per task, of one that has not started and of one
- *  that failed or is blocked alike. A host that does not say reads as the
- *  page read it before: an unstarted task waits for a pending plan, and a
- *  retry is held only in a mission, whose plan goes back to approval when a
- *  task changes hands. */
-function planHoldsStart(task: Startable, run: StartRun | undefined, tasks: readonly Listed[]): boolean {
-  const unstarted = task.status === "pending" || task.status === "ready";
-  if (!unstarted && task.status !== "failed" && task.status !== "blocked") return false;
-  if (typeof task.heldByPlan === "boolean") return task.heldByPlan;
-  if (tasks.some((other) => other.runId === task.runId && typeof other.heldByPlan === "boolean")) return false;
-  if (run?.planApproval?.status !== "pending") return false;
-  return unstarted || run.workspaceMode === "mission";
-}
+type Startable = Pick<OrchestrationTask, "id" | "runId" | "status" | "supersededBy" | "stopped" | "heldByReopen" | "activeAttemptId">;
+type Listed = Pick<OrchestrationTask, "id" | "title">;
+type StartRun = Pick<OrchestrationRun, "status" | "archivedAt">;
 
 /** Why the host would refuse the page's start of `task`, or `null` when it
  *  would take it. Asked in the host's own order (`reserve_attempt_for`):
- *  the plan, a reopen whose notice is not confirmed, a task that was
- *  replaced. The person's stop refuses every start but theirs, so it is no
+ *  a reopen whose notice is not confirmed, a task that was replaced. The person's stop refuses every start but theirs, so it is no
  *  refusal here: which start is theirs is `startControl`'s to say. */
-export function startBlocker(task: Startable, run: StartRun | undefined, tasks: readonly Listed[]): string | null {
-  if (planHoldsStart(task, run, tasks)) return PLAN_DETAIL;
+export function startBlocker(task: Startable, tasks: readonly Listed[]): string | null {
   if (task.heldByReopen === true) return REOPEN_DETAIL;
   if (task.supersededBy) {
     const by = tasks.find((other) => other.id === task.supersededBy)?.title;
@@ -294,7 +243,7 @@ export function startControl<A extends { id: string; taskId: string; number: num
   const note = kind === "again" ? null
     : attempt.cwd ? "This attempt settled. Continue in the same workspace with a new authoritative attempt."
     : "This attempt settled before a workspace was assigned. Start a fresh authoritative attempt.";
-  return { kind, label: START_LABEL[kind], attempt, note, blocked: startBlocker(task, run, tasks) };
+  return { kind, label: START_LABEL[kind], attempt, note, blocked: startBlocker(task, tasks) };
 }
 
 /** The label of the person's reopen of a settled task. */

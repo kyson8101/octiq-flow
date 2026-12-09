@@ -22,7 +22,7 @@
 // provider or model, keeps its work where it was.
 import { failureShown, isRetrying, type OrchestrationAttempt, type OrchestrationRun, type OrchestrationSnapshot, type OrchestrationTask } from "./orchestration";
 import { RETRYING_WORD, taskReading } from "./runProgress";
-import { ledgerWaits, NO_WAITS, planWaits, type LedgerWaits, type Waiting, type Waits } from "./runWaits";
+import { ledgerWaits, NO_WAITS, type LedgerWaits, type Waiting, type Waits } from "./runWaits";
 import { taskSlot } from "./taskSlot";
 import { taskHold, type TaskHold } from "./taskHold";
 // Types only: agentsMode opens the socket bridge on import, and this module
@@ -242,9 +242,7 @@ export function taskState(
   if (waits.coordinator.length) return { state: "blocked", label: "Waiting on the coordinator" };
   if ([...waits.nobody, ...waits.unsaid].some((wait) => wait.kind === "gate")) return { state: "blocked", label: "Decision open" };
   // Something holds it and the host would refuse a start: it is waiting,
-  // and says what for. The plan is the lead's to have approved, and a task
-  // the person already approved is not held by a later revision of it. A
-  // task the person stopped is left failed by the host and did not fail. A
+  // and says what for. A task the person stopped is left failed by the host and did not fail. A
   // reopened task whose notice is not confirmed is not "Ready to start".
   if (hold) return { state: "queued", label: hold.label, detail: hold.detail, ...(hold.tone ? { tone: hold.tone } : {}) };
   // Blocked with a decision on record that the host put no name to: the
@@ -298,7 +296,7 @@ export function workingTaskCount(snapshot: OrchestrationSnapshot, held?: Waiting
     const attempt = latestAttempt(snapshot, task);
     const run = runs.get(task.runId);
     // A hold only ever says "queued": whether one lasts is not asked here.
-    return taskState(task, run, attempt, taskWaits(waits, task), taskHold(task, run, snapshot.tasks, 0))?.state === "working";
+    return taskState(task, run, attempt, taskWaits(waits, task), taskHold(task, snapshot.tasks, 0))?.state === "working";
   }).length;
 }
 
@@ -309,10 +307,8 @@ const taskWaits = (waits: LedgerWaits, task: Pick<OrchestrationTask, "id" | "run
  *  anything: ended, or idle between turns. */
 export function leadState(
   activity: ChatActivity,
-  planPending: boolean,
   waiting: number,
 ): { state: AgentState; label: string } | null {
-  if (planPending) return { state: "needs_you", label: "Plan awaiting approval" };
   if (waiting > 0) return { state: "needs_you", label: "Needs your answer" };
   if (activity === "busy") return { state: "working", label: "In conversation" };
   if (activity === "unknown") return { state: "unknown", label: "Session open" };
@@ -347,7 +343,7 @@ export function agentRoster(input: RosterInput): AgentRow[] {
     const attempt = latestAttempt(snapshot, task);
     if (attempt && input.chatExists(attempt.workerChatKey)) touch(assignee, attempt.workerChatKey, task.title, attempt.updatedAt);
     const current = taskState(task, run, attempt, waits ? taskWaits(waits, task) : NO_WAITS,
-      taskHold(task, run, snapshot.tasks, input.now ?? 0));
+      taskHold(task, snapshot.tasks, input.now ?? 0));
     if (!current) continue;
     const destination = task.destination;
     add(assignee, {
@@ -371,13 +367,11 @@ export function agentRoster(input: RosterInput): AgentRow[] {
     const title = input.chatTitle(record.chatKey) ?? coordinated?.objective ?? "Conversation";
     touch(record.leadId, record.chatKey, title, Math.max(record.createdAt, coordinated?.updatedAt ?? 0));
     // What the lead's own runs wait on the person for and no task holds: a
-    // plan to approve, a decision of the run itself (`lib/runWaits`). A
-    // task's waits are said on the task's row.
+    // decision of the run itself (`lib/runWaits`). A task's waits are said on
+    // the task's row.
     const mine = (snapshot?.runs ?? []).filter((run) => run.coordinatorChatKey === record.chatKey)
       .flatMap((run) => waits?.runs.get(run.id)?.person.filter((wait) => !wait.taskId) ?? []);
-    const plan = mine.find((wait) => wait.kind === "plan");
-    const current = leadState(input.leadActivity(record.chatKey), !!plan,
-      input.waitingOn(record.chatKey) + mine.filter((wait) => wait.kind !== "plan").length);
+    const current = leadState(input.leadActivity(record.chatKey), input.waitingOn(record.chatKey) + mine.length);
     if (!current) continue;
     add(record.leadId, {
       key: `lead:${record.chatKey}`,
@@ -387,7 +381,7 @@ export function agentRoster(input: RosterInput): AgentRow[] {
       project: record.crossProject ? null : projectById.get(record.projectId) ?? null,
       crossProject: !!record.crossProject,
       chatKey: record.chatKey,
-      runId: plan?.runId ?? coordinated?.id,
+      runId: mine[0]?.runId ?? coordinated?.id,
       at: coordinated?.updatedAt ?? record.createdAt,
     });
   }
@@ -451,19 +445,4 @@ export function rosterSummary(rows: readonly AgentRow[]): { state: AgentState; c
   const counts = new Map<AgentState, number>();
   for (const row of rows) counts.set(row.state, (counts.get(row.state) ?? 0) + 1);
   return PRIMARY_ORDER.filter((state) => counts.has(state)).map((state) => ({ state, count: counts.get(state)! }));
-}
-
-/** The run of a lead's chat that is waiting on the person's approval. */
-export function pendingPlan(snapshot: OrchestrationSnapshot, chatKey: string | null) {
-  if (!chatKey) return null;
-  const run = snapshot.runs.find((item) =>
-    item.coordinatorChatKey === chatKey
-    && item.planApproval?.status === "pending"
-    && !["stopped", "completed", "failed"].includes(item.status));
-  if (!run) return null;
-  const tasks = snapshot.tasks.filter((task) => task.runId === run.id);
-  // The card is drawn for an empty plan too: it says the lead is still
-  // drafting. Whether anything is there to approve is `planWaits`' to say,
-  // and only that may be called "awaiting approval" (a tab's label, a count).
-  return { run, tasks, approvable: planWaits(run, tasks) !== null };
 }
