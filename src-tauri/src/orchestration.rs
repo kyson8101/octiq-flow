@@ -5061,12 +5061,6 @@ fn host_approve_pending_plans(data: &mut Stored) -> bool {
     changed
 }
 
-fn task_has_attempt(data: &Stored, task_id: &str) -> bool {
-    data.attempts
-        .values()
-        .any(|attempt| attempt.task_id == task_id)
-}
-
 /// A manager's split names no MCP servers of its own: it takes the ones
 /// approved for the task it splits (`create_task_with_effort`).
 pub(crate) const SPLIT_SERVERS: &str = "A subtask you split off your own task gets the MCP servers approved for that task, and names none of its own. Leave workerServers out; if the work needs another server, tell your coordinator.";

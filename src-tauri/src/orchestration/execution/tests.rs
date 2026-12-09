@@ -538,16 +538,17 @@ fn recovery_is_bounded_uses_fallback_and_fences_superseded_attempts() {
     let mut attempt = running_worker(&store, &run);
     store
         .mutate(|data| {
-            data.tasks
-                .get_mut(&attempt.task_id)
-                .unwrap()
-                .worker
-                .as_mut()
-                .unwrap()
-                .recovery = Some(RecoveryPolicy {
+            let defaults = data
+                .runs
+                .get(&data.tasks[&attempt.task_id].run_id)
+                .and_then(|run| run.worker_defaults.clone());
+            let task = data.tasks.get_mut(&attempt.task_id).unwrap();
+            task.worker.as_mut().unwrap().recovery = Some(RecoveryPolicy {
                 fallback_model: Some("gpt-5.6-terra".into()),
                 ..RecoveryPolicy::default()
             });
+            // The host approves the recovery policy with the task's change.
+            approval::host_approve(task, defaults.as_ref(), now_ms());
             Ok(())
         })
         .unwrap();

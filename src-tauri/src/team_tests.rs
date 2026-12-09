@@ -468,7 +468,7 @@ fn a_workers_peer_brief_lists_teammates_who_may_look_at_its_project() {
     // Work is the other tool, with its own bounds; the worker of a peer
     // request is told how to ask and never how to hand work on.
     assert!(brief.contains("Work is orchestration_peer_request"));
-    assert!(brief.contains("nothing starts until the person approves it"));
+    assert!(brief.contains("the host starts it at once as asked"));
     assert!(brief.contains("At most 2 per attempt"));
     assert!(brief.contains("It changes nobody's manager."));
     let asks_only = peer_brief(&everyone, &all_teams, &ada, "p1", false).unwrap();
