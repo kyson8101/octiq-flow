@@ -62,6 +62,7 @@ mod personal_preferences;
 mod pi_gate;
 mod pr_workflow;
 mod proc;
+mod proc_identity;
 mod profile;
 mod profile_lock;
 mod provider_failover;

@@ -23,6 +23,14 @@ or shows a process already running with the MCP `job_register`; the page reads
   carry the job's own token, because a job outlives the agent process that
   started it. The token is memory only; a restart marks running jobs
   `interrupted` and says so in their chat.
+- **A chat that ends takes its wrappers with it.** Completing a chat
+  (`close_completed`) or deleting it (`chat_index_remove`) calls
+  `chat_jobs::Store::stop_chat`: every `octiq-job` wrapper of the chat's
+  still running, one a restart left adrift included, gets SIGTERM and, 10 s
+  later, SIGKILL (its process group when it leads one). Its wake is turned
+  off first, or its end would start the finished chat again. A pid is acted
+  on only while it carries the mark taken at the job's start
+  (`proc_identity`); a registered job is never ended.
 - **The wrapper never fails the command for the host's sake**: with no hook
   environment, or a host that does not answer, it runs the command, passes
   its output through unchanged and exits with its code.

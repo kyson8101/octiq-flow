@@ -24,6 +24,11 @@
 //! job it started (the wrapper's token and the pid watch are in memory), so
 //! every job still running at load is marked interrupted, and its chat is
 //! told.
+//!
+//! **A chat that ends takes its wrappers with it** (`stop_chat`): completing
+//! or deleting a chat ends every `octiq-job` wrapper of its that still runs,
+//! one a restart left running included, by its pid and process mark
+//! (`proc_identity`), so a pid another process reused is never signalled.
 
 use crate::job_progress::{Format, Parser, Progress, Splitter, Tail};
 use serde::{Deserialize, Serialize};
@@ -111,6 +116,12 @@ pub(crate) struct Job {
     /// wrapper's, whose going without an end report interrupts the job.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pid: Option<u32>,
+    /// A wrapper's process mark (`proc_identity::wrapper_mark`), taken as
+    /// the job starts: what lets the host end the wrapper when its chat ends,
+    /// across a restart too, and never a process that only reused its pid.
+    /// `None` for a registered job, and for a pid that named no wrapper.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pid_mark: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     log_file: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -131,6 +142,18 @@ fn no_wake() -> Wake {
 impl Job {
     fn running(&self) -> bool {
         self.status == Status::Running
+    }
+
+    /// The wrapper's pid and mark, while that very process still runs.
+    fn live_wrapper(&self) -> Option<(u32, u64)> {
+        let (pid, mark) = (self.pid?, self.pid_mark?);
+        crate::proc_identity::same(pid, mark).then_some((pid, mark))
+    }
+
+    /// An interrupted wrapper job whose wrapper still runs: a restart
+    /// stopped following it, and its command goes on.
+    fn adrift(&self) -> bool {
+        self.status == Status::Interrupted && self.live_wrapper().is_some()
     }
 
     /// The job as the page reads it (the contract in `docs/jobs.md`).
@@ -355,13 +378,15 @@ impl Store {
                 .or_default()
                 .push((job.id.clone(), job.label.clone()));
         }
-        // What is old and told is not kept for ever.
+        // What is old and told is not kept for ever, except a wrapper a
+        // restart left running: its record is how its chat ends it.
         jobs.retain(|_, job| {
             job.running()
                 || job.wake_turn == Wake::Owed
                 || job
                     .ended_at
                     .is_none_or(|ended| now.saturating_sub(ended) < KEEP_MS)
+                || job.adrift()
         });
         store
             .inner
@@ -430,6 +455,68 @@ impl Store {
                 .values()
                 .any(|job| job.chat_key == chat && job.running())
         })
+    }
+
+    /// End the jobs of a chat that ended (completed, or deleted): every
+    /// wrapper of the chat's that still runs, a running job's and one a
+    /// restart left adrift. Each wrapper is asked to end (it hands that on
+    /// to its command) and ended hard `proc_identity::GRACE` later if it
+    /// has not. A running job's wake is turned off first, so its end does
+    /// not start the chat that was just finished with. `why` becomes the
+    /// job's reason. A registered job is never ended: the agent only pointed
+    /// at that process. Says how many wrappers were asked to end.
+    ///
+    /// Takes the jobs lock alone and waits on nothing: the grace runs on a
+    /// thread of its own.
+    pub(crate) fn stop_chat(&self, chat: &str, why: &str) -> usize {
+        let asked: Vec<(u32, u64)> = self
+            .stopping(chat, why)
+            .into_iter()
+            .filter(|&(pid, mark)| crate::proc_identity::ask_to_end(pid, mark))
+            .collect();
+        let count = asked.len();
+        if count > 0 {
+            std::thread::spawn(move || {
+                std::thread::sleep(crate::proc_identity::GRACE);
+                for (pid, mark) in asked {
+                    crate::proc_identity::end_hard(pid, mark);
+                }
+            });
+        }
+        count
+    }
+
+    /// The wrappers `stop_chat` ends, each job marked first: its wake off
+    /// and `why` its reason, said and saved.
+    fn stopping(&self, chat: &str, why: &str) -> Vec<(u32, u64)> {
+        let Ok(mut inner) = self.inner.lock() else {
+            return Vec::new();
+        };
+        let now = now_ms();
+        let mut targets = Vec::new();
+        let mut views = Vec::new();
+        for job in inner.jobs.values_mut().filter(|job| {
+            job.chat_key == chat
+                && job.source == Source::Wrapper
+                && (job.running() || job.status == Status::Interrupted)
+        }) {
+            let Some(target) = job.live_wrapper() else {
+                continue;
+            };
+            job.wake = false;
+            job.reason = Some(clean(why, TEXT_MAX));
+            job.updated_at = now;
+            views.push(job.view(now));
+            targets.push(target);
+        }
+        if !targets.is_empty() {
+            self.save(&mut inner);
+        }
+        drop(inner);
+        for view in &views {
+            say(view);
+        }
+        targets
     }
 
     /// A wrapper's start. Answers the job's id and the token its progress
@@ -576,6 +663,11 @@ impl Store {
             updated_at: now,
             ended_at: None,
             pid,
+            // Only a wrapper's: a registered pid is a process the agent
+            // pointed at, and the host never ends it.
+            pid_mark: pid
+                .filter(|_| source == Source::Wrapper)
+                .and_then(crate::proc_identity::wrapper_mark),
             log_file: None,
             pattern: None,
             progress_file: None,
@@ -665,7 +757,7 @@ impl Store {
             return Ok(());
         };
         job.status = Status::Interrupted;
-        job.reason = Some(WRAPPER_GONE.into());
+        job.reason.get_or_insert_with(|| WRAPPER_GONE.into());
         self.finish(inner, id);
         Ok(())
     }
@@ -794,7 +886,9 @@ impl Store {
                         }
                         Source::Wrapper => {
                             job.status = Status::Interrupted;
-                            job.reason = Some(WRAPPER_GONE.into());
+                            // A wrapper `stop_chat` ended hard keeps the
+                            // reason it was ended for.
+                            job.reason.get_or_insert_with(|| WRAPPER_GONE.into());
                         }
                     }
                 }

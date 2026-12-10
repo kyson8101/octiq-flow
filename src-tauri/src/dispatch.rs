@@ -1332,7 +1332,13 @@ pub fn dispatch(svc: &Services, cmd: &str, args: Value) -> Result<Value, String>
                 .iter()
                 .any(|meta| meta.id == id)
             {
-                crate::agent_chat::chat_stop_impl(&svc.chats, format!("chat:{id}"))?;
+                let key = format!("chat:{id}");
+                // The jobs first: a stop that fails still leaves no wrapper
+                // of a deleted chat running (`chat_jobs::Store::stop_chat`).
+                svc.chats
+                    .jobs
+                    .stop_chat(&key, crate::agent_chat::JOBS_STOPPED_ON_DELETE);
+                crate::agent_chat::chat_stop_impl(&svc.chats, key)?;
             }
             Ok(Value::Null)
         }

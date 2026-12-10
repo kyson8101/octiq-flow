@@ -14,6 +14,11 @@ Moved verbatim from AGENTS.md on 2026-11-24.
   POSIX-quoted line; `proc::resolve_agent_shell` picks that shell (Git for
   Windows' bash off Windows' own `PATH`). Each provider's command line and
   stream vocabulary live in `agent_provider.rs`, behind `provider_for`.
+- `proc_identity.rs` — which process a pid names: a start-time **mark** kept
+  beside a job's wrapper pid, so the host ends a wrapper only while that very
+  process runs, and marks only a process running this server's binary or
+  `octiq-job` (the pid comes from the agent's side). Used by
+  `chat_jobs::Store::stop_chat`; see `docs/jobs.md`, Stopping a chat's jobs.
 - Antigravity CLI (`agy --input-format stream-json --output-format
   stream-json`) keeps one process per chat like Claude: each turn is one NDJSON
   line on stdin, and `--conversation <id>` resumes a conversation in a new

@@ -804,3 +804,127 @@ fn a_wake_whose_record_cannot_be_read_stays_owed_and_is_never_handed_over_twice(
         "the restarted server sent nothing"
     );
 }
+
+/// A stand-in wrapper: this test binary run again, which `proc_identity`
+/// takes for a wrapper as it takes `octiq-server job` live.
+fn stand_in_wrapper() -> std::process::Child {
+    crate::agent_chat::stand_in::still()
+        .spawn()
+        .expect("a stand-in")
+}
+
+fn start_wrapped(store: &Store, chat: &str, pid: u32) -> String {
+    let (job, _token) = store
+        .start(
+            chat,
+            serde_json::from_value(json!({
+                "label": "dev server", "command": "pnpm dev", "wrapperPid": pid,
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+    job["id"].as_str().unwrap().to_string()
+}
+
+fn still_running(child: &mut std::process::Child) -> bool {
+    child.try_wait().unwrap().is_none()
+}
+
+/// The loss this prevents: a completed or deleted chat leaves its dev
+/// server running for days, and its end starts the finished chat again.
+/// Another chat's wrapper and a registered process are not the chat's to end.
+#[test]
+fn a_chat_that_ends_ends_its_own_wrappers_with_their_wake_off_and_nothing_else() {
+    let dir = TestDir::new("jobs");
+    let store = store_at(&dir);
+    let (chat, other_chat) = (chat(), chat());
+    let mut own = stand_in_wrapper();
+    let mut others = stand_in_wrapper();
+    let mut registered = stand_in_wrapper();
+    let id = start_wrapped(&store, &chat, own.id());
+    start_wrapped(&store, &other_chat, others.id());
+    store
+        .register(
+            &chat,
+            serde_json::from_value(json!({ "label": "watch", "pid": registered.id() })).unwrap(),
+        )
+        .unwrap();
+
+    assert_eq!(store.stop_chat(&chat, "the chat was completed"), 1);
+
+    let ended = own.wait().unwrap();
+    assert!(!ended.success(), "the chat's wrapper was ended");
+    assert!(still_running(&mut others), "another chat's wrapper runs on");
+    assert!(
+        still_running(&mut registered),
+        "a registered process runs on"
+    );
+    let job = store
+        .list(Some(&chat))
+        .unwrap()
+        .into_iter()
+        .find(|job| job["id"] == id.as_str())
+        .unwrap();
+    assert_eq!(job["wake"], false);
+    assert_eq!(job["reason"], "the chat was completed");
+    // Its end, when the pid watch sees the wrapper gone, owes no wake and
+    // keeps the reason it was ended for.
+    store.look(&crate::job_spool::process_alive);
+    let inner = store.inner.lock().unwrap();
+    assert_eq!(inner.jobs[&id].wake_turn, Wake::None);
+    assert_eq!(
+        inner.jobs[&id].reason.as_deref(),
+        Some("the chat was completed")
+    );
+    drop(inner);
+    for child in [&mut others, &mut registered] {
+        child.kill().unwrap();
+        child.wait().unwrap();
+    }
+}
+
+/// The loss this prevents: a restart forgets a wrapper that is still
+/// running, and its record is dropped a week later while the command runs
+/// on (a dev server left for seven days, 2026-12-10). One whose wrapper is
+/// gone is dropped as before.
+#[test]
+fn a_wrapper_a_restart_left_running_is_kept_past_the_week_and_its_chat_still_ends_it() {
+    let dir = TestDir::new("jobs");
+    let chat = chat();
+    let mut alive = stand_in_wrapper();
+    let mut gone = stand_in_wrapper();
+    let (alive_id, gone_id) = {
+        let store = store_at(&dir);
+        (
+            start_wrapped(&store, &chat, alive.id()),
+            start_wrapped(&store, &chat, gone.id()),
+        )
+    };
+    gone.kill().unwrap();
+    gone.wait().unwrap();
+    // Restarted once (both interrupted), then again more than a week later.
+    drop(store_at(&dir));
+    let path = dir.join("jobs.json");
+    let mut file: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let long_ago = now_ms() - KEEP_MS - 60_000;
+    for id in [&alive_id, &gone_id] {
+        assert_eq!(file[id]["status"], "interrupted");
+        file[id]["endedAt"] = json!(long_ago);
+    }
+    std::fs::write(&path, serde_json::to_vec(&file).unwrap()).unwrap();
+    let store = store_at(&dir);
+    let kept: Vec<String> = store
+        .list(Some(&chat))
+        .unwrap()
+        .into_iter()
+        .map(|job| job["id"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(
+        kept,
+        vec![alive_id],
+        "only the wrapper still running is kept"
+    );
+
+    assert_eq!(store.stop_chat(&chat, "the chat was deleted"), 1);
+    assert!(!alive.wait().unwrap().success(), "its chat ended it");
+}
