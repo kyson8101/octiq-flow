@@ -7673,6 +7673,9 @@ fn close_completed(
         done_at
     };
     cancel_auto_resume(manager, key, "cancelled when the chat completed");
+    // Its `octiq-job` wrappers end with it: a dev server or watcher it left
+    // running would otherwise outlive the chat and every restart after it.
+    manager.jobs.stop_chat(key, JOBS_STOPPED_ON_COMPLETE);
     // The person is finished with this chat: the settled workers of every run
     // it coordinated leave the Codex app. Restarting the chat later loses
     // nothing; a resumed worker is unarchived first (`codex_threads`).
@@ -7694,6 +7697,14 @@ fn close_completed(
     }
     Ok(done_at)
 }
+
+/// A job's reason when its chat was completed while it ran
+/// (`chat_jobs::Store::stop_chat`).
+pub(crate) const JOBS_STOPPED_ON_COMPLETE: &str =
+    "OctiqFlow stopped this job because its chat was completed.";
+/// A job's reason when its chat was deleted while it ran.
+pub(crate) const JOBS_STOPPED_ON_DELETE: &str =
+    "OctiqFlow stopped this job because its chat was deleted.";
 
 /// Anything the person allowed "always" was allowed for THIS piece of work.
 /// Outliving it would be a permission nobody remembers giving.

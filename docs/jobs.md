@@ -371,7 +371,44 @@ The job "render · "final" cut" failed: exit code 1, after 2m 14s.
 - **A restart interrupts.** The wrapper's token and the pid watch are in
   memory, so every job still running at load is marked `interrupted` and its
   chat is told. A wrapper still running after a restart goes on running its
-  command; its reports are refused.
+  command; its reports are refused. Its record is kept past the week for as
+  long as that wrapper runs, so its chat can still end it (Stopping a chat's
+  jobs).
+
+## Stopping a chat's jobs
+
+A job outlives the agent's turn on purpose, but not its chat. Before this,
+nothing ever ended a job: a `--detach`ed Vite dev server started from a chat
+on 2026-12-03 was still running a week later, through every restart, after
+its worktree was gone (`chat_jobs::Store::stop_chat`).
+
+- **When.** A chat that is completed (`agent_chat::close_completed`, as the
+  chat is ticked done) or deleted (`chat_index_remove`, once the index says
+  it is deleted) ends its jobs. Stop, a model switch and a restart do not.
+- **Which.** Every wrapper job of that chat whose wrapper still runs:
+  `running`, and `interrupted` by a restart. **A registered job is never
+  ended**: `job_register` points at a process the agent did not start
+  through OctiqFlow.
+- **How.** SIGTERM to the wrapper, which hands it on to its command (Windows:
+  `taskkill /T /F` on the wrapper, which hands on no signal). After 10 s
+  (`proc_identity::GRACE`), on a thread of its own, SIGKILL: to the wrapper's
+  process group when it leads one (`--detach` starts it in a session of its
+  own, so its command is in that group), otherwise to the wrapper alone.
+- **Its wake is turned off first**, and the reason (`OctiqFlow stopped this
+  job because its chat was completed.` / `deleted.`) is written on the job,
+  said and saved. A wake would start the chat the person just finished with.
+  A wrapper ended hard keeps that reason when the pid watch sees it go.
+- **Never another process.** The host acts on a pid only while it carries
+  the **mark** taken when the job started (`proc_identity::wrapper_mark`:
+  the process's start time, macOS `proc_pidinfo`, Linux `/proc/<pid>/stat`,
+  Windows `GetProcessTimes`), so a pid the system handed to another process
+  is never signalled. And a mark is given only to a process running this
+  server's binary or one named `octiq-job`: the pid comes from the agent's
+  side (`wrapperPid` over the hook, or a spool line a sandboxed agent wrote),
+  so a pid naming anything else is never marked and never ended. A job saved
+  before marks existed has none and is not ended.
+- Completing or deleting never waits on it: it takes the jobs lock alone,
+  and a save that fails is owed like any other.
 - **A registered pid's exit code is unknown**, and a pid can be reused by
   another process after it exits. On Windows give the Windows PID, not Git
   Bash's `$!` (read `/proc/$!/winpid`).
