@@ -267,7 +267,7 @@ browser ──HTTP/WS──► web.rs ──► dispatch.rs ──► the backen
 A suite is paid for in seconds and in edits: a plural-suffix change failed 66
 web tests, and six tests were 18 of the 28 seconds of the web suite (hand
 mutation sample of 2026-11-19, 125 mutations on five modules). A test earns its
-place by what it catches. Six rules:
+place by what it catches. Seven rules:
 
 - **A test names the loss it prevents.** If the only honest description is
   "the code is still written this way", it is not written. Five run-panel
@@ -295,6 +295,13 @@ place by what it catches. Six rules:
 - **A boundary gets a test at the boundary** (exactly the limit, and one
   past it). A constant is not restated by a test: it fails only when someone
   changes it on purpose.
+- **A guard on a lifecycle move is tested by the move it guards.** A test for
+  the retry budget, a stop, or what a start may run as, after a reassign,
+  amend, replace or reopen, makes the next reservation and checks what it
+  got (`attempt.retry`, the refusal at the limit), never only that a stored
+  field such as `retries_used` kept its value. On 2026-12-09 every
+  such test passed while reassign and amend gave unlimited free starts:
+  the count was kept, but the next start no longer read it.
 
 Not cut by any of this: Rust authority, durability and race tests (a trashed
 chat counted as listed and a read mark that moved backwards were caught by no
