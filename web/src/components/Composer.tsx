@@ -12,6 +12,7 @@
 // Detected from the POINTER, not the screen width: a narrow window on a desktop
 // still has a real keyboard and should still send on Enter.
 import { ActionIcon } from "./ActionIcon";
+import { Arrive } from "./Arrive";
 import { bindPasteSave, deliverPaste, pasteSaveFor, type PasteOwner, type PasteSaveResult } from "../lib/pasteStore";
 import { ContextMeter, Working } from "./ComposerStatus";
 import { useProviderModels, AccessList, SlidersIcon, SettingsSheet, ModelPicker, EffortBars, EffortSlider } from "./ComposerSettings";
@@ -960,33 +961,35 @@ export function Composer({
 
   return (
     <div className={`composer ${focusMode ? "composer-focus" : ""} ${focusMode && focusOptions ? "focus-options-open" : ""}`} data-composer-style={choice.composerStyle} data-model-id={choice.id}>
-      {/* No height of its own: the bubble hangs upward over the foot of the
-          chat, so neither the messages nor the composer move for it, and
-          nothing of the composer is under it. */}
-      {bubble && (
-        <div className="composer-suggest" key={bubble.uuid || bubble.text}>
-          <div className="composer-suggest-bubble">
-            <button
-              className="composer-suggest-take"
-              type="button"
-              aria-label={`Use suggestion: ${bubble.text}`}
-              onPointerDown={(e) => e.preventDefault()}
-              onClick={() => takeSuggestion(bubble.text)}
-            >
-              <span className="composer-suggest-text">{bubble.text}</span>
-            </button>
-            <button
-              className="composer-suggest-dismiss"
-              type="button"
-              aria-label="Dismiss suggestion"
-              onPointerDown={(e) => e.preventDefault()}
-              onClick={() => setDeclined(bubble.uuid || bubble.text)}
-            >
-              <span aria-hidden="true">×</span>
-            </button>
+      {/* In flow, like a row above the composer: the messages give up its
+          height, the box stays where it is, and no card, row or button of the
+          chat is ever under it. */}
+      <Arrive when={!!bubble} scope={session} className="composer-suggest">
+        {bubble && (
+          <div className="composer-suggest-row" key={bubble.uuid || bubble.text}>
+            <div className="composer-suggest-bubble">
+              <button
+                className="composer-suggest-take"
+                type="button"
+                aria-label={`Use suggestion: ${bubble.text}`}
+                onPointerDown={(e) => e.preventDefault()}
+                onClick={() => takeSuggestion(bubble.text)}
+              >
+                <span className="composer-suggest-text">{bubble.text}</span>
+              </button>
+              <button
+                className="composer-suggest-dismiss"
+                type="button"
+                aria-label="Dismiss suggestion"
+                onPointerDown={(e) => e.preventDefault()}
+                onClick={() => setDeclined(bubble.uuid || bubble.text)}
+              >
+                <span aria-hidden="true">×</span>
+              </button>
+            </div>
           </div>
-        </div>
-      )}
+        )}
+      </Arrive>
       {focusMode && <div className="focus-activity" role="status" data-waiting={(busy && waiting) || undefined}>{liveInTranscript ? "\u00a0" : busy && waiting ? WAIT_WORDS[waiting] : activity || (busy ? "Working…" : "\u00a0")}</div>}
       {/* Everything ABOUT the turn sits above the box: the thought being had,
           and under it how long this has taken and the current activity.

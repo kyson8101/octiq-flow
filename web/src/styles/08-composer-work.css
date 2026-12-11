@@ -298,31 +298,23 @@
   white-space: nowrap;
 }
 
-/* The same suggestion on a touch screen: a bubble above the composer. The
-   anchor has no height, so the bubble hangs upward and moves nothing. It stays
-   under the menus that open from the composer, and leaves the right-hand lane
-   to the transcript's jump button. */
-.composer-suggest {
-  position: relative;
-  z-index: 4;
+/* The same suggestion on a touch screen: a bubble above the composer, in
+   flow (`Arrive`), so it takes room of its own and covers nothing. */
+.composer-suggest-row {
+  display: flex;
   max-width: var(--chat-column);
-  height: 0;
   margin: 0 auto;
+  padding-bottom: var(--space-2);
 }
 
 .composer-suggest-bubble {
-  position: absolute;
-  bottom: 0;
-  left: 0;
   display: flex;
   align-items: stretch;
-  max-width: calc(100% - 56px);
+  min-width: 0;
+  max-width: 100%;
   border: 1px solid color-mix(in srgb, var(--composer-accent) 35%, var(--border));
   border-radius: var(--r-lg);
-  /* Mixed into the surface, not over transparency: words are behind it. */
   background: color-mix(in srgb, var(--composer-accent) 12%, var(--bg-1));
-  box-shadow: var(--shadow-sm);
-  animation: composer-suggest-in 150ms ease-out;
 }
 
 .composer-suggest button {
@@ -365,12 +357,7 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .composer-ghost,
-  .composer-suggest-bubble { animation: none; }
-}
-
-@keyframes composer-suggest-in {
-  from { opacity: 0; transform: translateY(4px); }
+  .composer-ghost { animation: none; }
 }
 
 @keyframes composer-ghost-in {
