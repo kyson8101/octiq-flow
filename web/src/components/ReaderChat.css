@@ -28,7 +28,7 @@
   #dock[data-reader-chat] .panel-body { overflow-anchor: none; overscroll-behavior: contain; }
   #dock[data-reader-chat] .reader-return-highlight { background: var(--accent-tint); }
   #dock[data-reader-chat] .composer { flex-shrink: 0; padding: 8px 10px max(8px, env(safe-area-inset-bottom)); }
-  #dock[data-reader-chat] .composer > :not(.composer-box) { display: none; }
+  #dock[data-reader-chat] .composer > :not(.composer-box):not(.composer-suggest) { display: none; }
   #dock[data-reader-chat] .composer-box {
     display: grid;
     grid-template-columns: minmax(0, 1fr) auto;

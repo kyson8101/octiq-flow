@@ -1,7 +1,8 @@
-// The ghost text in the empty box: what Tab, a tap and Enter send. Presses the
-// real handlers (see lib/__fixtures__/pressTree).
+// The suggested next message: ghost text in the empty box, or a bubble above
+// the composer on a touch screen. Presses the real handlers (see
+// lib/__fixtures__/pressTree).
 import type { ComponentProps } from "react";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("react", async (original) =>
   (await import("../lib/__fixtures__/pressTree")).withStubbedHooks(await original<typeof import("react")>()));
@@ -13,19 +14,22 @@ vi.mock("./Background", () => ({ BackgroundNote: () => null, useHasRunningJob: (
 vi.stubGlobal("requestAnimationFrame", () => 0);
 
 import { Composer, MODELS } from "./Composer";
-import { byLabel, byTag, draw, elements, key, press, sets } from "../lib/__fixtures__/pressTree";
+import { buttonLabels, byLabel, byTag, draw, elements, key, press, sets } from "../lib/__fixtures__/pressTree";
 
 const suggestion = { text: "run the tests", uuid: "s1" };
 /** The box's words are the composer's first state. */
 const TEXT = 0;
 const filled = () => sets.filter((set) => set.index === TEXT).map((set) => set.value);
 
+const baseProps = () => ({
+  choice: MODELS.find((m) => m.agent === "claude")!, onChoice: () => {}, access: "auto", onAccess: () => {},
+  effort: "high", onEffort: () => {}, lite: false, onLite: () => {}, onSend: () => {}, onStop: () => {},
+  busy: false, suggestion,
+}) as ComponentProps<typeof Composer>;
+
 function box(over: Partial<ComponentProps<typeof Composer>> = {}, words = "") {
   const onSend = vi.fn();
-  const props = {
-    choice: MODELS.find((m) => m.agent === "claude")!, onChoice: () => {}, access: "auto", onAccess: () => {},
-    effort: "high", onEffort: () => {}, onSend, onStop: () => {}, busy: false, suggestion, ...over,
-  } as ComponentProps<typeof Composer>;
+  const props = { ...baseProps(), onSend, ...over } as ComponentProps<typeof Composer>;
   const tree = draw(Composer, props, words ? { [TEXT]: words } : {});
   const field = byTag(tree, "textarea");
   const press_ = (name: string, extra: Record<string, unknown> = {}) => {
@@ -107,5 +111,62 @@ describe("a suggestion in the empty box", () => {
     expect(ghost()).toBe(false);
     expect(press("Tab").preventDefault).not.toHaveBeenCalled();
     expect(filled()).toEqual([]);
+  });
+});
+
+describe("a suggestion on a touch screen", () => {
+  const onGlass = () => vi.stubGlobal("matchMedia", (query: string) => ({ matches: query === "(pointer: coarse)" }));
+  afterEach(() => { vi.stubGlobal("matchMedia", undefined); });
+
+  it("is a bubble, with nothing drawn over the field", () => {
+    onGlass();
+    const { field, ghost, tree } = box();
+    expect(ghost()).toBe(false);
+    expect(field.props.placeholder).not.toBe("");
+    expect(field.props["aria-describedby"]).toBeTruthy();
+    expect(buttonLabels(tree)).toContain("Dismiss suggestion");
+  });
+
+  it("is put in the box by the bubble, and not sent", () => {
+    onGlass();
+    const { tree, onSend } = box();
+    const bubble = byLabel(tree, `Use suggestion: ${suggestion.text}`);
+    // The press must not take the focus from the field, or the keyboard drops.
+    const down = { preventDefault: vi.fn() };
+    (bubble.props.onPointerDown as (e: unknown) => void)(down);
+    expect(down.preventDefault).toHaveBeenCalled();
+    press(bubble);
+    expect(filled()).toEqual([suggestion.text]);
+    expect(onSend).not.toHaveBeenCalled();
+  });
+
+  it("is turned down by the ×, and the bubble is then gone", () => {
+    onGlass();
+    const { tree, onSend } = box();
+    press(byLabel(tree, "Dismiss suggestion"));
+    const turnedDown = sets.filter((set) => set.value === suggestion.uuid);
+    expect(turnedDown).toHaveLength(1);
+    expect(filled()).toEqual([]);
+    expect(onSend).not.toHaveBeenCalled();
+    // Drawn again holding what the press set.
+    const [{ index, value }] = turnedDown;
+    const labels = buttonLabels(draw(Composer, baseProps(), { [index]: value }));
+    expect(labels).not.toContain("Dismiss suggestion");
+    expect(labels).not.toContain(`Use suggestion: ${suggestion.text}`);
+  });
+
+  it("is still taken by a hardware Tab", () => {
+    onGlass();
+    const { press: pressKey } = box();
+    expect(pressKey("Tab").preventDefault).toHaveBeenCalled();
+    expect(filled()).toEqual([suggestion.text]);
+  });
+
+  it.each([
+    ["words are in the box", {}, "my own"],
+    ["a turn is running", { busy: true }, ""],
+  ] as const)("has no bubble when %s", (_why, over, words) => {
+    onGlass();
+    expect(buttonLabels(box(over, words).tree)).not.toContain("Dismiss suggestion");
   });
 });

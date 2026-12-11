@@ -52,6 +52,7 @@ import { WAIT_WORDS, type ChatHold } from "../lib/chatWait";
 import { type TurnWaits } from "../lib/turnClock";
 import { commandToken, replaceCommandToken, withCommandTrigger } from "../lib/commandMenu";
 import { opensCommand } from "../lib/bangCommand";
+import { isTouchScreen } from "../lib/touchScreen";
 import { AGENT_NAME, effortSteps, providerFor, type AccessLevel, type AgentCommand, type Effort, type ModelChoice, type Provider } from "../lib/agentProviders";
 
 // Kept as exports while the components that use the picker migrate. Their
@@ -211,8 +212,9 @@ export function Composer({
   suggestion,
 }: {
   /** What Claude expects to be asked next (`chat.shownSuggestion`), drawn as
-   *  ghost text in the empty box. Tab or a tap puts it in the box; only the
-   *  person's own send ever sends it. */
+   *  ghost text in the empty box, where Tab takes it, or on a touch screen as
+   *  a bubble above the composer, where a tap does. Only the person's own
+   *  send ever sends it. */
   suggestion?: PromptSuggestion;
   /** An agent's chat whose runtime the person may change from inside it:
    *  the settings text beside the name opens a sheet with the model and
@@ -598,6 +600,10 @@ export function Composer({
 
   const [savingPastes, setSavingPastes] = useState(0);
   const ghost = savingPastes ? undefined : offer;
+  // With no Tab key the suggestion is a bubble above the composer, and the
+  // field keeps its own placeholder: a tap on it is only ever for typing.
+  const touch = isTouchScreen();
+  const bubble = touch ? ghost : undefined;
   const pasteText = useCallback(async (value: string, owner: PasteOwner = { store: drafts.current, session: shownFor.current }) => {
     const error = pastedTextSizeError(value);
     if (error) { deliverPaste(owner, { error }); return; }
@@ -954,6 +960,33 @@ export function Composer({
 
   return (
     <div className={`composer ${focusMode ? "composer-focus" : ""} ${focusMode && focusOptions ? "focus-options-open" : ""}`} data-composer-style={choice.composerStyle} data-model-id={choice.id}>
+      {/* No height of its own: the bubble hangs upward over the foot of the
+          chat, so neither the messages nor the composer move for it, and
+          nothing of the composer is under it. */}
+      {bubble && (
+        <div className="composer-suggest" key={bubble.uuid || bubble.text}>
+          <div className="composer-suggest-bubble">
+            <button
+              className="composer-suggest-take"
+              type="button"
+              aria-label={`Use suggestion: ${bubble.text}`}
+              onPointerDown={(e) => e.preventDefault()}
+              onClick={() => takeSuggestion(bubble.text)}
+            >
+              <span className="composer-suggest-text">{bubble.text}</span>
+            </button>
+            <button
+              className="composer-suggest-dismiss"
+              type="button"
+              aria-label="Dismiss suggestion"
+              onPointerDown={(e) => e.preventDefault()}
+              onClick={() => setDeclined(bubble.uuid || bubble.text)}
+            >
+              <span aria-hidden="true">×</span>
+            </button>
+          </div>
+        </div>
+      )}
       {focusMode && <div className="focus-activity" role="status" data-waiting={(busy && waiting) || undefined}>{liveInTranscript ? "\u00a0" : busy && waiting ? WAIT_WORDS[waiting] : activity || (busy ? "Working…" : "\u00a0")}</div>}
       {/* Everything ABOUT the turn sits above the box: the thought being had,
           and under it how long this has taken and the current activity.
@@ -1121,7 +1154,7 @@ export function Composer({
             aria-label="Message"
             rows={2}
             value={text}
-            placeholder={disabled ? "Chat unavailable" : ghost ? "" : composerPlaceholder(identity, choice.name)}
+            placeholder={disabled ? "Chat unavailable" : ghost && !touch ? "" : composerPlaceholder(identity, choice.name)}
             aria-describedby={ghost ? ghostId : undefined}
             disabled={disabled}
             onChange={(e) => {
@@ -1246,12 +1279,12 @@ export function Composer({
               }
             }}
           />
-          {ghost && (
+          {ghost && !touch && (
             <>
               {/* Laid over the empty field, so nothing moves when it comes or
-                  goes. A mouse goes through it to the field; on glass the
-                  words themselves are the button. Out of the tab order: Tab
-                  belongs to the field, which takes the suggestion. */}
+                  goes. A mouse goes through it to the field. Out of the tab
+                  order: Tab belongs to the field, which takes the
+                  suggestion. */}
               <button
                 key={ghost.uuid || ghost.text}
                 className="composer-ghost"
@@ -1263,10 +1296,12 @@ export function Composer({
                 <span className="composer-ghost-text">{ghost.text}</span>
                 <span className="composer-ghost-key" aria-hidden="true">Tab</span>
               </button>
-              <span id={ghostId} className="composer-ghost-said">
-                {`Suggestion: ${ghost.text}. ${TYPES_ON_GLASS ? "Tap it to use." : "Press Tab to use."}`}
-              </span>
             </>
+          )}
+          {ghost && (
+            <span id={ghostId} className="composer-ghost-said">
+              {`Suggestion: ${ghost.text}. ${touch ? "Use the button above the box." : "Press Tab to use."}`}
+            </span>
           )}
         </div>
         <div className={`composer-row${fit.tight ? " is-tight" : ""}`} ref={rowRef}>

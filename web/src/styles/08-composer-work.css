@@ -298,13 +298,79 @@
   white-space: nowrap;
 }
 
-@media (pointer: coarse) {
-  .composer-ghost { pointer-events: auto; cursor: pointer; }
-  .composer-ghost-key { display: none; }
+/* The same suggestion on a touch screen: a bubble above the composer. The
+   anchor has no height, so the bubble hangs upward and moves nothing. It stays
+   under the menus that open from the composer, and leaves the right-hand lane
+   to the transcript's jump button. */
+.composer-suggest {
+  position: relative;
+  z-index: 4;
+  max-width: var(--chat-column);
+  height: 0;
+  margin: 0 auto;
+}
+
+.composer-suggest-bubble {
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  display: flex;
+  align-items: stretch;
+  max-width: calc(100% - 56px);
+  border: 1px solid color-mix(in srgb, var(--composer-accent) 35%, var(--border));
+  border-radius: var(--r-lg);
+  /* Mixed into the surface, not over transparency: words are behind it. */
+  background: color-mix(in srgb, var(--composer-accent) 12%, var(--bg-1));
+  box-shadow: var(--shadow-sm);
+  animation: composer-suggest-in 150ms ease-out;
+}
+
+.composer-suggest button {
+  border: 0;
+  background: transparent;
+  font-family: inherit;
+  cursor: pointer;
+}
+
+.composer-suggest button:focus-visible {
+  outline: 2px solid var(--composer-accent);
+  outline-offset: -2px;
+}
+
+.composer-suggest-take {
+  min-width: 0;
+  min-height: 44px;
+  padding: 8px 4px 8px 14px;
+  border-radius: var(--r-lg) 0 0 var(--r-lg);
+  color: var(--fg-0);
+  font-size: 14px;
+  line-height: 1.4;
+  text-align: left;
+}
+
+.composer-suggest-text {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+
+.composer-suggest-dismiss {
+  flex: 0 0 44px;
+  padding: 0;
+  border-radius: 0 var(--r-lg) var(--r-lg) 0;
+  color: var(--fg-2);
+  font-size: 18px;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .composer-ghost { animation: none; }
+  .composer-ghost,
+  .composer-suggest-bubble { animation: none; }
+}
+
+@keyframes composer-suggest-in {
+  from { opacity: 0; transform: translateY(4px); }
 }
 
 @keyframes composer-ghost-in {
