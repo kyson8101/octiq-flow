@@ -345,11 +345,16 @@
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
   overflow: hidden;
-  overflow-wrap: anywhere;
+  /* Not `anywhere`: that lets the least width the bubble can be fall to one
+     letter. */
+  overflow-wrap: break-word;
 }
 
 .composer-suggest-dismiss {
+  /* The width as well as the basis: WebKit sizes the bubble from the ×
+     glyph, not from the basis, and takes the difference out of the words. */
   flex: 0 0 44px;
+  width: 44px;
   padding: 0;
   border-radius: 0 var(--r-lg) var(--r-lg) 0;
   color: var(--fg-2);
