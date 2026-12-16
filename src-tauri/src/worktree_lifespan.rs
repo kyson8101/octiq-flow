@@ -1747,10 +1747,13 @@ pub(crate) fn owner_at(
     path: &str,
 ) -> (String, String, bool) {
     let allocations = store.lifespan_allocations().unwrap();
+    // A checkout is listed under its canonical name; `path` may be spelled
+    // as the chat recorded it (on Windows a branch folder keeps its `/`).
+    let path = crate::paths::canonicalize(path).unwrap();
     let checkout = checkouts(repo)
         .unwrap()
         .into_iter()
-        .find(|c| c.path == path)
+        .find(|c| Path::new(&c.path) == path)
         .unwrap();
     let a = allocation_for(&checkout, repo, &allocations);
     (a.owner.kind, a.owner.label, a.active.is_some())
