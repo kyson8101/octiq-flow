@@ -160,6 +160,8 @@ impl OrchestrationStore {
                     chat_key: None,
                 },
                 swept_at: ws.swept_at,
+                guest: run.workspace_mode == WorkspaceMode::Chat
+                    && ws.plan.mode == WorkspaceMode::Direct,
                 reconcilable: matches!(
                     ws.state,
                     workspaces::WorkspaceState::Ready | workspaces::WorkspaceState::Retained
@@ -192,6 +194,7 @@ impl OrchestrationStore {
                     },
                     swept_at: None,
                     reconcilable: true,
+                    guest: false,
                 });
             }
         }

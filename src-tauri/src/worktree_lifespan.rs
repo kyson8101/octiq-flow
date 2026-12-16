@@ -304,6 +304,10 @@ pub(crate) struct Allocation {
     pub owner: Owner,
     pub swept_at: Option<i64>,
     pub reconcilable: bool,
+    /// Works in a folder that is not this record's: a chat's run in the
+    /// chat's own folder. Its activity and hold count; who owns the folder
+    /// is decided without it.
+    pub guest: bool,
 }
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -1302,11 +1306,11 @@ fn chats_in(path: &str) -> Vec<crate::chat_index::ChatMeta> {
         .collect()
 }
 fn allocation_for(checkout: &Checkout, repo: &str, allocations: &[Allocation]) -> Allocation {
-    let mut owned: Vec<_> = allocations
+    let (guests, mut owned): (Vec<_>, Vec<_>) = allocations
         .iter()
         .filter(|a| a.path == checkout.path)
         .cloned()
-        .collect();
+        .partition(|a| a.guest);
     let mut a = owned.pop().unwrap_or_else(|| Allocation {
         path: checkout.path.clone(),
         repo: repo.into(),
@@ -1318,7 +1322,13 @@ fn allocation_for(checkout: &Checkout, repo: &str, allocations: &[Allocation]) -
         owner: Owner::unknown(),
         swept_at: None,
         reconcilable: false,
+        guest: false,
     });
+    for other in &guests {
+        a.last_activity = a.last_activity.max(other.last_activity);
+        a.active = a.active.take().or_else(|| other.active.clone());
+        a.chats.extend(other.chats.iter().cloned());
+    }
     for other in owned {
         a.last_activity = a.last_activity.max(other.last_activity);
         a.active = a.active.or(other.active);
@@ -1333,7 +1343,9 @@ fn allocation_for(checkout: &Checkout, repo: &str, allocations: &[Allocation]) -
         a.chats.push(format!("chat:{}", chat.id));
     }
     if a.owner.kind == "unknown"
-        && !allocations.iter().any(|a| a.path == checkout.path)
+        && !allocations
+            .iter()
+            .any(|a| a.path == checkout.path && !a.guest)
         && !checkout.primary
         && checkout
             .branch
@@ -1343,7 +1355,12 @@ fn allocation_for(checkout: &Checkout, repo: &str, allocations: &[Allocation]) -
             .components()
             .any(|c| c.as_os_str() == ".worktrees")
     {
-        if let Some(chat) = chats.first() {
+        // The chat itself, not a worker it sent into its folder.
+        let worker = |id: &str| {
+            let key = format!("chat:{id}");
+            guests.iter().any(|guest| guest.chats.contains(&key))
+        };
+        if let Some(chat) = chats.iter().find(|c| !worker(&c.id)).or(chats.first()) {
             a.owner = Owner {
                 kind: "chat".into(),
                 label: chat.title.clone(),
@@ -1720,6 +1737,23 @@ fn current(svc: &Services, state: &Store, path: &str) -> Result<(Allocation, Che
         .ok_or("Git no longer records this checkout.")?;
     let a = allocation_for(&checkout, &repo, &allocations);
     Ok((a, checkout))
+}
+/// Who owns the worktree at `path`, as the sweep would read it: the kind, the
+/// label, and whether something holds it.
+#[cfg(test)]
+pub(crate) fn owner_at(
+    store: &crate::orchestration::OrchestrationStore,
+    repo: &str,
+    path: &str,
+) -> (String, String, bool) {
+    let allocations = store.lifespan_allocations().unwrap();
+    let checkout = checkouts(repo)
+        .unwrap()
+        .into_iter()
+        .find(|c| c.path == path)
+        .unwrap();
+    let a = allocation_for(&checkout, repo, &allocations);
+    (a.owner.kind, a.owner.label, a.active.is_some())
 }
 fn verify_delivery(svc: &Services, a: &Allocation, item: &Item) -> Result<(), String> {
     for chat in chats_in(&item.path) {

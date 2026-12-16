@@ -19,7 +19,8 @@ pub const CLAUDE_TOOLS: &str = "EnterWorktree,ExitWorktree";
 /// How deep `sh -c` inside `sh -c` is followed.
 const DEPTH: usize = 4;
 
-/// Why this tool call may not run, when it would make a worktree.
+/// The hook's and the gates' one question about worktrees. What a chat may
+/// write at all is `write_guard::check`, which asks this first.
 pub fn refusal(tool_name: &str, input: &Value) -> Option<&'static str> {
     let makes_one = match tool_name {
         "EnterWorktree" => true,
@@ -49,20 +50,19 @@ pub fn adds_worktree(command: &str) -> bool {
 fn scan(script: &str, depth: usize) -> bool {
     commands(script)
         .iter()
-        .any(|command| runs_worktree_add(command, depth))
+        .any(|command| runs_worktree_add(&command.words, depth))
 }
 
-fn program(word: &str) -> String {
+pub(crate) fn program(word: &str) -> String {
     let name = word.rsplit(['/', '\\']).next().unwrap_or(word);
     let name = name.to_ascii_lowercase();
     name.strip_suffix(".exe").unwrap_or(&name).to_string()
 }
 
-/// One simple command, already split into words.
-fn runs_worktree_add(words: &[String], depth: usize) -> bool {
+/// The words from the program on: what may stand in front of it (assignments,
+/// shell words and the programs that only run another one) is dropped.
+pub(crate) fn unwrapped(words: &[String]) -> &[String] {
     let mut words = words;
-    // What may stand in front of the program: assignments, shell words and the
-    // programs that only run another one.
     while let Some(first) = words.first() {
         let wraps = matches!(
             program(first).as_str(),
@@ -95,7 +95,29 @@ fn runs_worktree_add(words: &[String], depth: usize) -> bool {
         }
         words = &words[1..];
     }
-    let Some((first, rest)) = words.split_first() else {
+    words
+}
+
+/// The script a shell command hands on: `sh -c <this>`, `cmd /c <this>`.
+pub(crate) fn inner_script(program: &str, rest: &[String]) -> Option<String> {
+    match program {
+        "sh" | "bash" | "zsh" | "dash" | "powershell" | "pwsh" | "cmd" => {
+            let at = rest.iter().position(|word| {
+                let word = word.to_ascii_lowercase();
+                word == "/c"
+                    || word == "-command"
+                    || (word.starts_with('-') && !word.starts_with("--") && word.ends_with('c'))
+            })?;
+            Some(rest[at + 1..].join(" "))
+        }
+        "eval" => Some(rest.join(" ")),
+        _ => None,
+    }
+}
+
+/// One simple command, already split into words.
+fn runs_worktree_add(words: &[String], depth: usize) -> bool {
+    let Some((first, rest)) = unwrapped(words).split_first() else {
         return false;
     };
     match program(first).as_str() {
@@ -113,44 +135,46 @@ fn runs_worktree_add(words: &[String], depth: usize) -> bool {
             }
             false
         }
-        "sh" | "bash" | "zsh" | "dash" | "powershell" | "pwsh" | "cmd" if depth > 0 => {
-            let at = rest.iter().position(|word| {
-                let word = word.to_ascii_lowercase();
-                word == "/c"
-                    || word == "-command"
-                    || (word.starts_with('-') && !word.starts_with("--") && word.ends_with('c'))
-            });
-            match at {
-                Some(at) => scan(&rest[at + 1..].join(" "), depth - 1),
-                None => false,
-            }
+        shell if depth > 0 => {
+            inner_script(shell, rest).is_some_and(|script| scan(&script, depth - 1))
         }
-        "eval" if depth > 0 => scan(&rest.join(" "), depth - 1),
         _ => false,
     }
 }
 
 /// The simple commands in a script, each as its words. Quotes are read, a
-/// heredoc's body is skipped (it is text, not commands), and what `$( )` runs
-/// inside double quotes counts as a command of its own.
-fn commands(script: &str) -> Vec<Vec<String>> {
+/// heredoc's body and a comment are skipped (text, not commands), and what
+/// `$( )` runs inside double quotes counts as a command of its own. The files
+/// a command redirects into are kept apart from its words.
+pub(crate) fn commands(script: &str) -> Vec<Simple> {
     let mut found = Vec::new();
     let mut words: Vec<String> = Vec::new();
+    let mut writes: Vec<String> = Vec::new();
+    let mut redirected = false;
     let mut word: Option<String> = None;
     let mut heredocs: Vec<String> = Vec::new();
     let mut chars = script.chars().peekable();
     macro_rules! end_word {
         () => {
             if let Some(done) = word.take() {
-                words.push(done);
+                if std::mem::take(&mut redirected) {
+                    writes.push(done);
+                } else {
+                    words.push(done);
+                }
             }
         };
     }
     macro_rules! end_command {
         () => {
             end_word!();
-            if !words.is_empty() {
-                found.push(std::mem::take(&mut words));
+            // A redirect with no file after it names nothing to the next command.
+            let _ = std::mem::take(&mut redirected);
+            if !words.is_empty() || !writes.is_empty() {
+                found.push(Simple {
+                    words: std::mem::take(&mut words),
+                    writes: std::mem::take(&mut writes),
+                });
             }
         };
     }
@@ -217,6 +241,28 @@ fn commands(script: &str) -> Vec<Vec<String>> {
                     }
                 }
             }
+            '>' => {
+                // `2>` is the stream's number, not a word of the command.
+                if word
+                    .as_deref()
+                    .is_some_and(|w| w.chars().all(|c| c.is_ascii_digit()))
+                {
+                    word = None;
+                }
+                end_word!();
+                chars.next_if(|c| *c == '>' || *c == '|');
+                if chars.next_if_eq(&'&').is_some() {
+                    // `>&2` copies a stream; `>& file` still writes a file.
+                    let mut copied = false;
+                    while chars.next_if(|c| c.is_ascii_digit() || *c == '-').is_some() {
+                        copied = true;
+                    }
+                    redirected = !copied;
+                } else {
+                    redirected = true;
+                }
+            }
+            '#' if word.is_none() => while chars.next_if(|c| *c != '\n').is_some() {},
             ';' | '|' | '&' | '(' | ')' | '{' | '}' | '`' => {
                 end_command!();
             }
@@ -228,8 +274,8 @@ fn commands(script: &str) -> Vec<Vec<String>> {
     found
 }
 
-/// The `--settings` a Claude launch carries: the hook on every shell command
-/// and subagent, and on Claude Code's own worktree creation. None when the
+/// The `--settings` a Claude launch carries: the hook on every shell command,
+/// file edit and subagent, and on Claude Code's own worktree creation. None when the
 /// path of this program cannot be written into a command line.
 pub fn claude_settings() -> Option<String> {
     let program = std::env::current_exe().ok()?;
@@ -241,15 +287,16 @@ pub fn claude_settings() -> Option<String> {
     let hook = json!([{ "type": "command", "command": format!("\"{program}\" guard-worktree") }]);
     Some(
         json!({ "hooks": {
-            "PreToolUse": [{ "matcher": "Bash|PowerShell|Agent|Task|EnterWorktree", "hooks": hook }],
+            "PreToolUse": [{ "matcher": "Bash|PowerShell|Agent|Task|EnterWorktree|Edit|Write|MultiEdit|NotebookEdit", "hooks": hook }],
             "WorktreeCreate": [{ "hooks": hook }],
         } })
         .to_string(),
     )
 }
 
-/// What the hook answers: its exit code, stdout and stderr.
-fn answer(input: &str) -> (i32, String, String) {
+/// What the hook answers: its exit code, stdout and stderr. `guard` is the
+/// chat's guard files (`write_guard`).
+fn answer(input: &str, guard: Option<&std::path::Path>) -> (i32, String, String) {
     let input: Value = serde_json::from_str(input).unwrap_or(Value::Null);
     // Claude Code asks this hook to make the worktree itself; a failure is
     // how it is refused.
@@ -261,7 +308,9 @@ fn answer(input: &str) -> (i32, String, String) {
         .and_then(Value::as_str)
         .unwrap_or_default();
     let empty = Value::Null;
-    match refusal(tool, input.get("tool_input").unwrap_or(&empty)) {
+    let cwd = input.get("cwd").and_then(Value::as_str).unwrap_or_default();
+    let tool_input = input.get("tool_input").unwrap_or(&empty);
+    match crate::write_guard::check(guard, cwd, tool, tool_input) {
         Some(reason) => (
             0,
             json!({ "hookSpecificOutput": {
@@ -283,7 +332,7 @@ pub fn hook_main() -> i32 {
     if std::io::Read::read_to_string(&mut std::io::stdin(), &mut input).is_err() {
         return 0;
     }
-    let (code, out, err) = answer(&input);
+    let (code, out, err) = answer(&input, crate::write_guard::from_env().as_deref());
     if !out.is_empty() {
         println!("{out}");
     }
@@ -291,6 +340,13 @@ pub fn hook_main() -> i32 {
         eprintln!("{err}");
     }
     code
+}
+
+/// One command of a script: its words, and the files it redirects into.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct Simple {
+    pub words: Vec<String>,
+    pub writes: Vec<String>,
 }
 
 #[cfg(test)]
@@ -340,8 +396,48 @@ mod tests {
     }
 
     #[test]
+    fn the_hook_is_asked_about_every_call_it_refuses() {
+        let settings: Value = serde_json::from_str(&claude_settings().unwrap()).unwrap();
+        let matcher = settings["hooks"]["PreToolUse"][0]["matcher"]
+            .as_str()
+            .unwrap();
+        let dir = crate::test_dir::TestDir::new("worktree-guard");
+        let base = dir.join("chat");
+        let folder = dir.join("held").to_string_lossy().into_owned();
+        std::fs::write(
+            base.with_extension("lock"),
+            json!([{ "root": folder, "task": "Writer" }]).to_string(),
+        )
+        .unwrap();
+        let file = json!({ "file_path": format!("{folder}/a.txt") });
+        let worktree = json!({ "command": "git worktree add x" });
+        for (tool, input) in [
+            ("Bash", worktree.clone()),
+            ("PowerShell", worktree),
+            ("Agent", json!({ "isolation": "worktree" })),
+            ("Task", json!({ "isolation": "worktree" })),
+            ("EnterWorktree", json!({})),
+            ("Edit", file.clone()),
+            ("Write", file.clone()),
+            ("MultiEdit", file),
+            (
+                "NotebookEdit",
+                json!({ "notebook_path": format!("{folder}/a.ipynb") }),
+            ),
+        ] {
+            let call = json!({ "tool_name": tool, "tool_input": input, "cwd": folder });
+            let (_, out, _) = answer(&call.to_string(), Some(&base));
+            assert!(
+                out.contains(r#""permissionDecision":"deny""#),
+                "{tool}: {out}"
+            );
+            assert!(matcher.split('|').any(|name| name == tool), "{tool}");
+        }
+    }
+
+    #[test]
     fn the_hook_denies_a_worktree_and_stays_quiet_otherwise() {
-        let ask = |input: Value| answer(&input.to_string());
+        let ask = |input: Value| answer(&input.to_string(), None);
         for refused in [
             json!({ "tool_name": "Bash", "tool_input": { "command": "git worktree add x" } }),
             json!({ "tool_name": "EnterWorktree", "tool_input": {} }),

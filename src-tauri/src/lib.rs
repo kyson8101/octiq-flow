@@ -43,6 +43,7 @@ mod file_watch;
 mod fsbrowse;
 mod git;
 mod git_ops;
+pub mod git_shim;
 mod git_watch;
 mod handover;
 mod job_progress;
@@ -90,6 +91,7 @@ mod worker_browser;
 mod workspaces;
 pub mod worktree_guard;
 mod worktree_lifespan;
+mod write_guard;
 
 /// Run the backend as a service: no window, no Dock icon.
 ///

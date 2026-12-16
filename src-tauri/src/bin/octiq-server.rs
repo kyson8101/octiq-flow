@@ -15,11 +15,18 @@ fn main() {
     // `octiq-server job -- <cmd>` is `octiq-job` (docs/jobs.md), so one
     // binary serves both: the launcher agents are given (`OCTIQ_JOB`) runs
     // this, and the npm package ships nothing else.
-    let mut args = std::env::args().skip(1);
-    match args.next().as_deref() {
-        Some("job") => std::process::exit(octiq_flow_lib::job_wrapper::main(args.collect())),
+    let first = std::env::args_os().nth(1);
+    match first.as_deref().and_then(std::ffi::OsStr::to_str) {
+        Some("job") => std::process::exit(octiq_flow_lib::job_wrapper::main(
+            std::env::args().skip(2).collect(),
+        )),
         // The hook a Claude launch carries (`worktree_guard`).
         Some("guard-worktree") => std::process::exit(octiq_flow_lib::worktree_guard::hook_main()),
+        // The `git` an agent's chat finds first (`git_shim`). Its arguments
+        // may not be UTF-8.
+        Some("git-shim") => std::process::exit(octiq_flow_lib::git_shim::main(
+            std::env::args_os().skip(2).collect(),
+        )),
         _ => {}
     }
     let runtime = match tokio::runtime::Runtime::new() {

@@ -1061,6 +1061,9 @@ pub struct OrchestrationStore {
     /// The chats the person can open, as last read for a failure's
     /// `awaits`, and when (`retry::Reach`). In memory only.
     listed_chats: Mutex<retry::Listed>,
+    /// The folders each coordinator chat may not write in just now, as last
+    /// written for the guards (`write_guard`). `None` before the first write.
+    held: Mutex<Option<BTreeMap<String, Vec<crate::write_guard::Hold>>>>,
 }
 
 impl OrchestrationStore {
@@ -1224,6 +1227,7 @@ impl Default for OrchestrationStore {
             scheduling_last: Mutex::new(None),
             reopen_waits: Mutex::default(),
             listed_chats: Mutex::default(),
+            held: Mutex::default(),
         }
     }
 }
@@ -1303,7 +1307,13 @@ impl OrchestrationStore {
             scheduling_last: Mutex::new(None),
             reopen_waits: Mutex::default(),
             listed_chats: Mutex::default(),
+            held: Mutex::default(),
         };
+        // Also clears what a stopped server left: its workers are no longer
+        // writing anything.
+        if let Ok(inner) = store.inner.lock() {
+            store.publish_holds(&inner.data);
+        }
         if recovered {
             let result = store
                 .inner
@@ -1510,6 +1520,27 @@ impl OrchestrationStore {
         // Destruction can be proportional to the ledger's size, too.
         drop(previous_workers);
         drop(previous);
+        self.publish_holds(&inner.data);
+    }
+
+    /// Tell the guards which folders a worker is writing, so the chat that
+    /// coordinates it is refused its own writes there until it settles.
+    /// Called under the ledger mutex, which keeps the files in ledger order.
+    fn publish_holds(&self, data: &Stored) {
+        let Some(dir) = self.path.as_deref().and_then(Path::parent) else {
+            return;
+        };
+        let wanted = coordinator_holds(data);
+        let mut held = self.held.lock().unwrap_or_else(|e| e.into_inner());
+        if held.as_ref() == Some(&wanted) {
+            return;
+        }
+        match crate::write_guard::sync(&dir.join("guard"), &wanted) {
+            Ok(()) => *held = Some(wanted),
+            Err(error) => {
+                eprintln!("[orchestration] the write locks could not be saved: {error}")
+            }
+        }
     }
 
     /// Read only the host's recorded allocations; disk inventory never reads ledger files.
@@ -5507,6 +5538,34 @@ fn keeps_to_handoff(
         ));
     }
     Ok(())
+}
+
+/// By coordinator chat, the folders one of its run's workers is writing now.
+fn coordinator_holds(data: &Stored) -> BTreeMap<String, Vec<crate::write_guard::Hold>> {
+    let mut holds: BTreeMap<String, Vec<crate::write_guard::Hold>> = BTreeMap::new();
+    for task in data.tasks.values() {
+        let Some(workspace) = &task.workspace else {
+            continue;
+        };
+        let writes = workspace
+            .lease_attempt_id
+            .as_ref()
+            .and_then(|id| data.attempts.get(id))
+            .is_some_and(|owner| owner.access != Access::Read && attempt_is_unsettled(data, owner));
+        if !writes {
+            continue;
+        }
+        if let Some(run) = data.runs.get(&task.run_id) {
+            holds
+                .entry(run.coordinator_chat_key.clone())
+                .or_default()
+                .push(crate::write_guard::Hold {
+                    root: workspace.plan.checkout_root.clone(),
+                    task: task.title.clone(),
+                });
+        }
+    }
+    holds
 }
 
 fn attempt_is_unsettled(data: &Stored, attempt: &Attempt) -> bool {

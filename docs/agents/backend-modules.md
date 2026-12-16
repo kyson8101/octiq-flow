@@ -73,9 +73,11 @@ Moved verbatim from AGENTS.md on 2026-11-24.
   worktree was removed, before its agent starts. See **A chat whose folder was
   removed is recovered before it starts** below.
 - `chat_move.rs` — moves a chat with no worktree into a new one, once.
-  `worktree_guard.rs` — refuses an agent's own attempt to make a worktree. See
-  **A chat has at most one worktree, and only the person makes it** in
-  `chat-status-and-folder-recovery.md`.
+  `worktree_guard.rs` — refuses an agent's own attempt to make a worktree.
+  `write_guard.rs` — refuses the coordinator's writes while a worker holds the
+  chat's folder. `git_shim.rs` — the `git` first on every agent's `PATH` that
+  enforces both for shell commands. See **A chat has at most one worktree, and
+  only the person makes it** in `chat-status-and-folder-recovery.md`.
 - `fsbrowse.rs` — file browser listing and reads.
 - `memory.rs` — what this app holds in RAM, and which chat or terminal holds it.
   One `ps` sweep, then a walk DOWN from the server's own pid, carrying the

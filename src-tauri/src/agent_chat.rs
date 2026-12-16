@@ -4588,7 +4588,15 @@ fn start_session_with_recovery(
     if let Some(fence) = &recovery_fence {
         fence.check()?;
     }
-    let mut command = shell.command(&format!("exec {line}"));
+    // The `git` in front of every agent's own, and the guard files it and the
+    // Claude hook read (`git_shim`, `write_guard`).
+    let shim = crate::git_shim::ensure().map_or_else(String::new, |dir| {
+        crate::git_shim::launch_prefix(&dir, cfg!(windows))
+    });
+    // The person's `!` command, if this launch's prompt is one: noted before
+    // the process can act on it.
+    crate::write_guard::turn_delivered(&key, user_turn_id.as_deref());
+    let mut command = shell.command(&format!("{shim}exec {line}"));
     command.current_dir(&process_cwd);
     // The project's own environment, so a chat agent picks up the same
     // variables a terminal in this project would (e.g. `starfall`'s
@@ -4616,6 +4624,7 @@ fn start_session_with_recovery(
         // The hook answers only for agents we started, and needs to know
         // which chat is asking so the UI can attach the question to it.
         .env("OCTIQ_CHAT_KEY", &key)
+        .env(crate::write_guard::ENV, crate::write_guard::base(&key))
         // Which agent is reporting, so a task report carries a name rather
         // than an anonymous timestamp.
         .env("OCTIQ_CHAT_AGENT", agent.id())
@@ -6040,6 +6049,7 @@ fn write_user_message_locked(
     // one line is the whole of "somebody is still using this chat".
     session.user_turn_id = turn_id.map(str::to_string);
     session.answering = turn_id.map(str::to_string);
+    crate::write_guard::turn_delivered(session_key, turn_id);
     session.turn_started();
     Ok(())
 }
@@ -6084,6 +6094,8 @@ fn end_turn_locked(
     session.cut_off = CutOff::No;
     session.stop_unanswered = false;
     session.turn_ended();
+    // Before the queue moves: what is handed over next says its own.
+    crate::write_guard::turn_ended(session_key);
     let wrap_up = manager.completion_at_full_stop(session_key, session, clean);
     // A runtime switch the person asked for during this turn applies at this
     // full stop, before the queue moves: the process is marked ended here and

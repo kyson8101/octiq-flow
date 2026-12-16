@@ -160,12 +160,6 @@ pub(crate) fn canonical_roots(folders: &[String]) -> Vec<PathBuf> {
 /// The decision, from the level alone. `roots` are canonical.
 pub fn decide(access: Access, roots: &[PathBuf], cwd: &Path, call: &Call) -> Verdict {
     let tool = call.tool_name.as_str();
-    // At every level, Full included: the worktree is the person's choice.
-    if let Some(reason) =
-        crate::worktree_guard::refusal(&card(tool, &call.tool_input).0, &call.tool_input)
-    {
-        return Verdict::Deny(reason.into());
-    }
     let kind = kind_of(tool, call.host_server);
     if kind == Kind::Bookkeeping || access == Access::Full {
         return Verdict::Allow;
@@ -289,7 +283,19 @@ pub async fn gate(
         .or_else(|| call.cwd.as_deref().map(PathBuf::from))
         .unwrap_or_default();
     let roots = canonical_roots(&folders);
-    let verdict = decide(access, &roots, &cwd, &call);
+    // A worker writing this chat's folder, or a worktree of the agent's own:
+    // refused before the level is asked, as for the other providers.
+    let guard = crate::write_guard::base(chat_key);
+    let (tool_name, tool_input) = card(&call.tool_name, &call.tool_input);
+    let verdict = match crate::write_guard::check(
+        Some(&guard),
+        &cwd.to_string_lossy(),
+        &tool_name,
+        &tool_input,
+    ) {
+        Some(reason) => Verdict::Deny(reason),
+        None => decide(access, &roots, &cwd, &call),
+    };
     answer_for(chats, verdict, chat_key, access, &call).await
 }
 

@@ -1,0 +1,165 @@
+use std::collections::BTreeMap;
+
+use serde_json::json;
+
+use super::*;
+use crate::test_dir::TestDir;
+
+/// A folder a worker holds, one beside it, and the guard files of the chat
+/// that coordinates the worker.
+struct Held {
+    _dir: TestDir,
+    root: String,
+    beside: String,
+    base: PathBuf,
+}
+
+fn held_folder() -> Held {
+    let dir = TestDir::new("guard");
+    let root = dir.0.join("held");
+    let beside = dir.0.join("beside");
+    std::fs::create_dir_all(root.join("sub")).unwrap();
+    std::fs::create_dir_all(&beside).unwrap();
+    let root = root.to_string_lossy().into_owned();
+    let guard = dir.0.join("guard");
+    let holds = vec![Hold {
+        root: root.clone(),
+        task: "Fix the parser".into(),
+    }];
+    sync(&guard, &BTreeMap::from([("chat:lead".to_string(), holds)])).unwrap();
+    Held {
+        base: base_in(&guard, "chat:lead"),
+        beside: beside.to_string_lossy().into_owned(),
+        root,
+        _dir: dir,
+    }
+}
+
+fn shell(held: &Held, cwd: &str, command: &str) -> Option<String> {
+    check(
+        Some(&held.base),
+        cwd,
+        "Bash",
+        &json!({ "command": command }),
+    )
+}
+
+#[test]
+fn file_tools_are_refused_inside_the_held_folder_only() {
+    let held = held_folder();
+    for (tool, field) in [
+        ("Edit", "file_path"),
+        ("Write", "file_path"),
+        ("NotebookEdit", "notebook_path"),
+    ] {
+        let at = |path: String| check(Some(&held.base), &held.root, tool, &json!({ field: path }));
+        let why = at(format!("{}/sub/a.rs", held.root)).unwrap();
+        assert!(
+            why.contains("Fix the parser") && why.contains(&held.root),
+            "{why}"
+        );
+        // A relative path is read from the agent's folder.
+        assert!(at("sub/a.rs".into()).is_some(), "{tool}");
+        assert_eq!(at(format!("{}/a.rs", held.beside)), None, "{tool}");
+        assert!(at("../held/a.rs".into()).is_some(), "{tool}");
+    }
+}
+
+#[test]
+fn a_shell_command_is_refused_when_it_may_write_in_the_held_folder() {
+    let held = held_folder();
+    let (root, beside) = (&held.root, &held.beside);
+    for command in [
+        "echo x > a.txt".to_string(),
+        "cat a >> sub/b".into(),
+        "touch a".into(),
+        "cd sub && rm -rf .".into(),
+        "sed -i s/a/b/ sub/f".into(),
+        "git commit -am done".into(),
+        "git checkout -- .".into(),
+        "npm run build".into(),
+        "bash -lc 'mv a b'".into(),
+        "FOO=1 env timeout 5 cp a b".into(),
+        "git status; git add -A".into(),
+    ] {
+        assert!(shell(&held, root, &command).is_some(), "{command}");
+    }
+    for command in [
+        format!("cp a {root}/a"),
+        format!("git -C {root} reset --hard"),
+        format!("printf x > {root}/a"),
+        format!("cd {root} && touch a"),
+        format!("make --directory={root}"),
+    ] {
+        assert!(shell(&held, beside, &command).is_some(), "{command}");
+    }
+    for command in [
+        "git status && git diff --stat".to_string(),
+        "git log -3 | head".into(),
+        "rg parser . 2>/dev/null".into(),
+        "ls -la; cat sub/a.rs | wc -l".into(),
+        "command -v rm".into(),
+        "find . -name '*.rs'".into(),
+        format!("cd {beside} && touch a"),
+        format!("git -C {beside} commit -m x"),
+    ] {
+        assert_eq!(shell(&held, root, &command), None, "{command}");
+    }
+    assert_eq!(shell(&held, beside, "npm run build"), None);
+}
+
+#[test]
+fn a_released_hold_leaves_no_refusal_behind() {
+    let held = held_folder();
+    assert!(shell(&held, &held.root, "touch a").is_some());
+    sync(held.base.parent().unwrap(), &BTreeMap::new()).unwrap();
+    assert_eq!(shell(&held, &held.root, "touch a"), None);
+}
+
+#[test]
+fn only_the_person_s_own_command_makes_a_worktree() {
+    let chat = "chat:guard-bang";
+    let guard = base(chat);
+    let ask = |command: &str| {
+        check(
+            Some(&guard),
+            "/repo",
+            "Bash",
+            &json!({ "command": command }),
+        )
+    };
+    let add = "git worktree add ../mine";
+    assert!(ask(add).is_some());
+
+    person_typed("bang-1", &format!("! {add}\n"));
+    // Typed, and not yet given to the agent.
+    assert!(ask(add).is_some());
+    turn_delivered(chat, Some("bang-1"));
+    assert_eq!(ask(add), None);
+    // As Codex asks for it.
+    assert_eq!(ask(&format!("/bin/zsh -lc '{add}'")), None);
+    // Theirs, and nothing added to it.
+    assert!(ask("git worktree add ../another").is_some());
+    assert!(ask(&format!("{add} && git worktree add ../another")).is_some());
+
+    turn_ended(chat);
+    assert!(ask(add).is_some());
+    // Nor does it carry into a later turn the person did not type it in.
+    turn_delivered(chat, Some("bang-1"));
+    turn_delivered(chat, Some("a-host-wake"));
+    assert!(ask(add).is_some());
+}
+
+#[test]
+fn a_message_that_is_not_a_command_lets_nothing_through() {
+    for text in [
+        "git worktree add ../x",
+        "!! important",
+        "![a](b)",
+        "!",
+        "!  ",
+    ] {
+        assert_eq!(bang_command(text), None, "{text}");
+    }
+    assert_eq!(bang_command("  !ls -a\r\npwd  "), Some("ls -a\npwd".into()));
+}

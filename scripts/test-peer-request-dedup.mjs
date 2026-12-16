@@ -60,7 +60,7 @@ try {
  const workerAgent=await invoke('team_save',{agent:draft('Fixture Worker',lead.id)});
  const qa=await invoke('team_save',{agent:draft('Fixture QA',lead.id)});
  await invoke('team_brief',{chatKey:coordinator,projectId:project.id,leadId:lead.id,task:'Fixture'});
- const run=await invoke('orchestration_run_create',{actorChatKey:coordinator,objective:'Review peer guard',workspaceId:project.id,rootPath:repo,maxConcurrent:1,workspaceMode:'worktree'});
+ const run=await invoke('orchestration_run_create',{actorChatKey:coordinator,objective:'Review peer guard',workspaceId:project.id,rootPath:repo,maxConcurrent:1,workspaceMode:'chat'});
  const task=await invoke('orchestration_task_create',{actorChatKey:coordinator,runId:run.id,title:'Worker',spec:'Read fixture',assignee:workerAgent.id});
  const qaTask=await invoke('orchestration_task_create',{actorChatKey:coordinator,runId:run.id,title:'Check fixture',spec:'Review fixture\n\nExpected output\nReport',assignee:qa.id,kind:'check'});
  const worker=await invoke('orchestration_worker_start',{actorChatKey:coordinator,taskId:task.id,agent:'codex',model:'gpt-6.1-sol',access:'auto'});workerKey=worker.workerChatKey;

@@ -19,8 +19,8 @@ beforeEach(() => {
   invoke.mockReset().mockResolvedValue({});
 });
 
-const offered = (offer: WorktreeOffer, moving = false) =>
-  draw(MoveToWorktree, { chatId: "one" }, { 0: { chatId: "one", offer }, 1: moving });
+const offered = (offer: WorktreeOffer, moving = false, busy = false) =>
+  draw(MoveToWorktree, { chatId: "one", busy }, { 0: { chatId: "one", offer }, 1: moving });
 
 describe("Move to a new worktree", () => {
   it("is in the task panel of the chat it is for", () => {
@@ -33,8 +33,10 @@ describe("Move to a new worktree", () => {
     expect(invoke.mock.calls).toEqual([["chat_move_to_worktree", { chatId: "one" }]]);
   });
 
-  it("cannot be pressed again while it runs", () => {
-    expect(byTag(offered({ state: "ready", branch: "main" }, true), "button").props.disabled).toBe(true);
+  it("sends nothing while a move or a turn runs", () => {
+    press(byTag(offered({ state: "ready", branch: "main" }, true), "button"));
+    press(byTag(offered({ state: "ready", branch: "main" }, false, true), "button"));
+    expect(invoke).not.toHaveBeenCalled();
   });
 
   it("is not drawn for a chat that has its worktree", () => {

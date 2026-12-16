@@ -1018,6 +1018,9 @@ pub fn dispatch(svc: &Services, cmd: &str, args: Value) -> Result<Value, String>
             let key: String = arg(&args, "key")?;
             let turn_id = crate::agent_chat::fresh_turn_id(arg(&args, "turnId")?);
             let prompt: Option<String> = arg(&args, "prompt")?;
+            if let Some(words) = &prompt {
+                crate::write_guard::person_typed(&turn_id, words);
+            }
             unit(start_chat(
                 svc,
                 &key,
@@ -1070,6 +1073,9 @@ pub fn dispatch(svc: &Services, cmd: &str, args: Value) -> Result<Value, String>
             let given: Option<String> = arg(&args, "turnId")?;
             let turn_id =
                 (record_user != Some(false)).then(|| crate::agent_chat::fresh_turn_id(given));
+            if let Some(turn_id) = &turn_id {
+                crate::write_guard::person_typed(turn_id, &words);
+            }
             let text = refresh_lead_turn(svc, &key, words)?;
             unit(crate::agent_chat::chat_send_answering_impl(
                 svc.chats.clone(),

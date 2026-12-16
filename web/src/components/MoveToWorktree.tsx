@@ -30,6 +30,9 @@ export function MoveToWorktree({ chatId, busy = false, onMoved }: { chatId: stri
   if (!offer || offer.state === "none") return null;
 
   const move = () => {
+    // The move happens once: a press while one runs, or during a turn, sends
+    // nothing.
+    if (moving || busy) return;
     setMoving(true);
     setFailed("");
     bridge

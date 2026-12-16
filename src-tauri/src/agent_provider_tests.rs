@@ -353,7 +353,7 @@ fn codex_keeps_octiqflow_host_context_when_its_mcp_cannot_be_written() {
     let command = command(AgentKind::Codex, None);
     assert_eq!(
         command,
-        "codex app-server --enable default_mode_request_user_input"
+        "codex app-server --enable default_mode_request_user_input -c allow_login_shell=false"
     );
     let instructions = codex_developer_instructions(
         Some("model-x"),

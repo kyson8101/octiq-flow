@@ -35,7 +35,7 @@ Detail lives in `docs/agents/`, moved verbatim from this file. **An agent MUST r
 | Pi harness | `docs/agents/pi-harness.md` | `pi_gate.rs`, `scripts/mcp/octiq-pi.ts`, Pi in `agent_chat.rs` or `agents.rs` |
 | Codex approvals and linked worktrees | `docs/agents/codex-approvals-and-worktrees.md` | `codex_git.rs`, Codex elicitation or MCP approvals, `permission::HOST_BOOKKEEPING` |
 | Profile folder rules | `docs/agents/profile-folder-rules.md` | `profile.rs`, `profile_lock.rs`, any store that reads or writes under the profile dir |
-| Chat status bar, removed-folder recovery, one worktree per chat | `docs/agents/chat-status-and-folder-recovery.md` | `chat_task.rs`, `chat_recover.rs`, `chat_move.rs`, `worktree_guard.rs`, `ChatTaskBar`, `RemovedFolderBanner`, `MoveToWorktree`, the MCP server's instructions |
+| Chat status bar, removed-folder recovery, one worktree per chat | `docs/agents/chat-status-and-folder-recovery.md` | `chat_task.rs`, `chat_recover.rs`, `chat_move.rs`, `worktree_guard.rs`, `write_guard.rs`, `git_shim.rs`, `ChatTaskBar`, `RemovedFolderBanner`, `MoveToWorktree`, the MCP server's instructions |
 | Access request, auto-mode refusal | `docs/agents/access-and-safety-cards.md` | `access_request.rs`, `request_access`, `SafetyBlock`, `SafetyToast`, `chat_set_access` |
 | Questions UI | `docs/agents/questions-ui.md` | `ask_user`, `question_store`, `question_media.rs`, `InlineQuestions`, `lib/questionBlock` |
 | Reply media, diagrams, now-playing | `docs/agents/reply-media-and-diagrams.md` | `octiq-media` / `octiq-diagram` blocks, `lib/nowPlaying`, `ReviewVideo` |
@@ -260,6 +260,8 @@ browser ──HTTP/WS──► web.rs ──► dispatch.rs ──► the backen
 | long-running jobs (`octiq-job`, `job_register`) | `<chats dir>/jobs.json` | `chat_jobs.rs` — see `docs/jobs.md` |
 | the `octiq-job` launcher agents run | `~/.octiqflow/bin/octiq-job` (`.cmd` beside it on Windows) | `chat_jobs.rs` |
 | chat record compaction (size when last compacted) | `<chats dir>/.compacted-sizes-v2.json` | `record_trim.rs` |
+| `git` shim put first on every agent's `PATH` | `~/.octiqflow/shim/` | `git_shim.rs` |
+| folders a chat's workers hold, the person's `!` command in hand | `<profile dir>/guard/` | `write_guard.rs` |
 | Antigravity plugin, settings backup | `~/.octiqflow/mcp/antigravity/` | `agent_provider.rs` |
 | job spool folders (a sandboxed chat's `octiq-job`; never in the profile) | `$TMPDIR/octiqflow-job-spool-<uid>/` | `job_spool.rs` — see `docs/jobs.md` |
 

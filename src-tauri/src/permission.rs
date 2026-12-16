@@ -367,14 +367,19 @@ pub async fn ask(request: Request) -> Answer {
 
     // A worktree of the agent's own is never the person's to allow from a
     // card: it is refused before a kept grant or a question (`worktree_guard`).
-    if let Some(reason) = request
-        .tool_name
-        .as_deref()
-        .and_then(|tool| crate::worktree_guard::refusal(tool, request.tool_input.as_ref()?))
-    {
+    // What a worker holds is refused the same way (`write_guard`).
+    let guard = request.chat_key.as_deref().map(crate::write_guard::base);
+    if let Some(reason) = request.tool_name.as_deref().and_then(|tool| {
+        crate::write_guard::check(
+            guard.as_deref(),
+            request.cwd.as_deref().unwrap_or_default(),
+            tool,
+            request.tool_input.as_ref()?,
+        )
+    }) {
         return Answer {
             decision: Decision::Deny.as_str(),
-            reason: reason.into(),
+            reason,
         };
     }
 

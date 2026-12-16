@@ -3854,6 +3854,82 @@ fn a_chat_run_writes_in_the_chats_own_folder_one_writer_at_a_time() {
 }
 
 #[test]
+fn the_coordinator_is_refused_writes_while_a_worker_holds_the_folder() {
+    let repo = Repo::new();
+    setup(&repo, WorkspaceMode::Direct);
+    let profile = crate::test_dir::TestDir::new("holds");
+    let ledger = profile.0.join("orchestrations.json");
+    let store = OrchestrationStore::load(ledger.clone());
+    let folder = chat_worktree(&repo);
+    let run = chat_run(&store, &repo, &folder);
+    let first_task = task_for(&store, &run, None);
+    let second_task = task_for(&store, &run, None);
+    let guard_of = |chat: &str| crate::write_guard::base_in(&profile.0.join("guard"), chat);
+    let edit = json!({ "file_path": format!("{folder}/file") });
+    let edits =
+        |chat: &str| crate::write_guard::check(Some(&guard_of(chat)), &folder, "Edit", &edit);
+    assert_eq!(edits("chat:master"), None);
+
+    // A reader holds nothing.
+    let reader = prepare(&store, &first_task, Access::Read).unwrap();
+    assert_eq!(edits("chat:master"), None);
+    report(&store, &reader, WorkerOutcome::Completed);
+
+    let writer = prepare(&store, &second_task, Access::Auto).unwrap();
+    let why = edits("chat:master").unwrap();
+    assert!(why.contains("Chat task") && why.contains(&folder), "{why}");
+    // The worker whose turn it is may write.
+    assert_eq!(edits(&writer.worker_chat_key), None);
+    report(&store, &writer, WorkerOutcome::Completed);
+    assert_eq!(edits("chat:master"), None);
+
+    // A server that stopped under a worker holds nothing when it is back.
+    let third = task_for(&store, &run, None);
+    prepare(&store, &third, Access::Auto).unwrap();
+    assert!(edits("chat:master").is_some());
+    drop(store);
+    let _restarted = OrchestrationStore::load(ledger);
+    assert_eq!(edits("chat:master"), None);
+}
+
+#[test]
+fn a_chats_worktree_stays_the_chats_after_its_workers_and_is_held_while_one_works() {
+    let repo = Repo::new();
+    let (store, _, _) = setup(&repo, WorkspaceMode::Direct);
+    let folder = repo
+        .dir
+        .join(".worktrees/repo/octiq/chat-tree")
+        .to_string_lossy()
+        .into_owned();
+    repo.git(&["worktree", "add", "-b", "octiq/chat-tree", &folder]);
+    let in_folder = |id: &str, title: &str, at: i64| {
+        crate::chat_index::upsert(
+            serde_json::from_value(json!({
+                "id": id, "projectId": "project", "title": title, "updatedAt": at,
+                "cwd": folder,
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+    };
+    // The chat index is shared by the whole test binary: an id of its own.
+    in_folder(&format!("owner-{}", std::process::id()), "Lead chat", 101);
+    let run = chat_run(&store, &repo, &folder);
+    let task = task_for(&store, &run, None);
+    let writer = prepare(&store, &task, Access::Auto).unwrap();
+    // The worker's chat is newer and in the same folder.
+    let worker = writer
+        .worker_chat_key
+        .trim_start_matches("chat:")
+        .to_string();
+    in_folder(&worker, "Worker chat", 102);
+    let owner = || crate::worktree_lifespan::owner_at(&store, &repo.root, &folder);
+    assert_eq!(owner(), ("chat".into(), "Lead chat".into(), true));
+    report(&store, &writer, WorkerOutcome::Completed);
+    assert_eq!(owner(), ("chat".into(), "Lead chat".into(), false));
+}
+
+#[test]
 fn a_chat_keeps_one_worktree_in_another_repository_across_its_runs() {
     let (repo, api) = (Repo::new(), Repo::new());
     let (store, _, _) = setup(&repo, WorkspaceMode::Direct);

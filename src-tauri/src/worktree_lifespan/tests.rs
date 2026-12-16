@@ -76,6 +76,7 @@ impl Repo {
             },
             swept_at: None,
             reconcilable: true,
+            guest: false,
         }
     }
     fn observe(&self, at: i64, usage: &Usage) -> Observation {

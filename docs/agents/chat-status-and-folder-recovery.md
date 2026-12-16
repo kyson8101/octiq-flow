@@ -142,15 +142,38 @@ missing. The order:
   with words rather than risk the transcript. The agent is told on its next
   prompt, and `octiq_chat_moved` draws the notice and moves the page's `cwd`. A
   stale tab's save or start cannot take the chat back (`moved_from`).
-- **The guard** (`worktree_guard.rs`) refuses an agent's own attempt:
+- **Two guards**, decided in one place each: no agent makes a worktree
+  (`worktree_guard.rs`), and the coordinator does not write in the chat's
+  folder while one of its workers holds it (`write_guard.rs`). A tool call is
+  judged by `write_guard::check` (the Claude hook, Codex approvals and the Pi
+  gate all ask it); a `git` run from a shell is judged again by the **shim**
+  (`git_shim.rs`).
+- **The shim**: every agent launch puts `~/.octiqflow/shim` (`git`, and
+  `git.cmd` for Windows) first on `PATH`, inside the launch line because a
+  login shell reorders `PATH`; Codex also runs with `allow_login_shell=false`.
+  It refuses `git worktree add` and `move`, and refuses a writing `git` command
+  in a held folder, then runs the real `git`, whose path was resolved at launch
+  (`OCTIQ_REAL_GIT`). A repository under the system's temporary folder may
+  still make worktrees: agents' test suites do. The host's own worktrees are
+  made with the real `git` and never pass the shim.
+- **The write lock** follows the ledger: `publish_holds` writes
+  `<profile dir>/guard/<hash of the chat key>.lock` while an unsettled attempt
+  with more than Read access holds the chat's folder, and removes it when the
+  attempt settles. A launch finds its chat's files through `OCTIQ_GUARD`. The
+  coordinator still talks, reads and coordinates.
+- **The person's own `!` command** is theirs: it is noted where their message
+  arrives (`dispatch.rs`) and, for that turn, the hooks let through exactly that
+  command and the shim the same `git` subcommand with the same arguments.
 
-| Provider | Refused | Not covered |
+| Provider | `git worktree add` / `move` | Coordinator write while a worker holds the folder |
 | --- | --- | --- |
-| Claude, every level | `git worktree add` from Bash or PowerShell, `EnterWorktree`, `ExitWorktree`, an `Agent` with `isolation: worktree`, `WorktreeCreate` | |
-| Codex | a command that reaches an approval request (Plan, Default, Edits, Auto) | Skip permissions |
-| Pi, every level | the command at its gate | |
-| Antigravity | nothing | everything |
+| Claude, every level | tools removed (`EnterWorktree`, `ExitWorktree`), the hook (Bash, PowerShell, an `Agent` with `isolation: worktree`, `WorktreeCreate`) and the shim | the hook (`Edit`, `Write`, `MultiEdit`, `NotebookEdit`, shell commands) and the shim |
+| Codex | commands that reach an approval request, and the shim (the only guard under Skip permissions or an unasked command) | commands and file changes that reach an approval request, and the shim for `git`. A patch or command the sandbox runs without asking is **not** refused, apart from `git` |
+| Pi, every level | the gate and the shim | the gate (`write`, `edit`, `bash`) and the shim |
+| Antigravity | the shim only | the shim only: file edits and other commands are **not** refused |
 
-  No guard sees an alias, a script file or a program that runs git itself. A
-  person's `!git worktree add` typed into a chat is refused too. The host's own
-  worktrees are made with `git` directly and never pass the guard.
+  What none of this sees: `git` called by its absolute path, a shell that
+  rebuilds `PATH` (`bash -lc`), an alias, a program that starts `git.exe` itself
+  on Windows (only a shell finds `git.cmd`), and, for the write lock, a script
+  or program that writes files on its own. It stops an agent doing the ordinary
+  thing by mistake; it is not a sandbox.

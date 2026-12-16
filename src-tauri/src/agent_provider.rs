@@ -1103,6 +1103,11 @@ fn append_codex_mcp(cmd: &mut String, mcp: Option<&Path>) {
 }
 
 /// The former Codex transport, retained behind `OCTIQ_CODEX_TRANSPORT=exec`.
+/// Codex runs each command without the login profile, which would otherwise
+/// rebuild `PATH` in front of the host's `git`. The launch's own login shell
+/// has already given the process that profile's variables.
+const CODEX_NO_LOGIN_SHELL: &str = " -c allow_login_shell=false";
+
 fn codex_exec_command(request: &AgentCommand<'_>, provider: &CodexProvider) -> String {
     let resuming = request.resume.and_then(safe_session_id);
     let model = request.model.and_then(safe_model);
@@ -1112,6 +1117,7 @@ fn codex_exec_command(request: &AgentCommand<'_>, provider: &CodexProvider) -> S
         None => String::from("codex exec --json"),
     };
     cmd.push_str(" --skip-git-repo-check");
+    cmd.push_str(CODEX_NO_LOGIN_SHELL);
     if let Some(model) = model.as_deref() {
         cmd.push_str(&format!(" -m {}", sh_quote(model)));
     }
@@ -1241,6 +1247,9 @@ impl AgentProvider for CodexProvider {
             // OctiqFlow answers app-server's native question request. Enable
             // it in Default mode so Codex never needs the legacy MCP ask tool.
             let mut cmd = String::from("codex app-server --enable default_mode_request_user_input");
+            // A login shell per command would rebuild `PATH` and put the real
+            // `git` back in front of the host's (`git_shim`).
+            cmd.push_str(CODEX_NO_LOGIN_SHELL);
             append_codex_mcp(&mut cmd, request.mcp_config);
             if request.orchestration_worker {
                 append_codex_worker_mcp(
