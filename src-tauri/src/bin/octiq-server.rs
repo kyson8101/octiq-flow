@@ -16,8 +16,11 @@ fn main() {
     // binary serves both: the launcher agents are given (`OCTIQ_JOB`) runs
     // this, and the npm package ships nothing else.
     let mut args = std::env::args().skip(1);
-    if args.next().as_deref() == Some("job") {
-        std::process::exit(octiq_flow_lib::job_wrapper::main(args.collect()));
+    match args.next().as_deref() {
+        Some("job") => std::process::exit(octiq_flow_lib::job_wrapper::main(args.collect())),
+        // The hook a Claude launch carries (`worktree_guard`).
+        Some("guard-worktree") => std::process::exit(octiq_flow_lib::worktree_guard::hook_main()),
+        _ => {}
     }
     let runtime = match tokio::runtime::Runtime::new() {
         Ok(rt) => rt,

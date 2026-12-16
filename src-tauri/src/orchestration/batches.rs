@@ -819,6 +819,7 @@ impl OrchestrationStore {
             &run.coordinator_chat_key,
             runtime.launch.access != Access::Read,
             runtime.plan.is_managed_worktree(),
+            false,
         )?;
         crate::git_ops::workflow::provision_agent(&runtime.plan)?;
 

@@ -3389,13 +3389,11 @@ fn a_coordinator_makes_no_validation_checkout_for_a_peer_request() {
     );
     assert!(paths().is_empty());
     // The teammate's own call is not refused for being a peer's: it
-    // gets as far as the workspace this stand-in task does not have.
-    assert_eq!(
-        store
-            .create_validation(&peer.worker_chat_key, &made.task_id, "abc1234", vec![])
-            .unwrap_err(),
-        "Task has no workspace."
-    );
+    // gets the answer every chat-folder run gives.
+    assert!(store
+        .create_validation(&peer.worker_chat_key, &made.task_id, "abc1234", vec![])
+        .unwrap_err()
+        .contains("Review in place"));
     // Settled: the coordinator may remove what is left, and still makes
     // none.
     report(&store, &peer, "volume1, volume2");

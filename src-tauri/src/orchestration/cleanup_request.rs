@@ -547,7 +547,7 @@ impl OrchestrationStore {
                     worktrees: vec![tree],
                 });
             }
-            if run.workspace_mode != WorkspaceMode::Mission {
+            if !self.is_mission_run(run)? {
                 continue;
             }
             if let Some(item) =

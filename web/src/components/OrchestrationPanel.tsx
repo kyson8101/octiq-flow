@@ -130,7 +130,7 @@ export function OrchestrationPanel({
   const [creating, setCreating] = useState((!embedded || ledgerKnown) && initialRuns.length === 0 && !readOnly && allowManualRun && !historyKnown);
   const [objective, setObjective] = useState("");
   const [maxConcurrent, setMaxConcurrent] = useState(4);
-  const [workspaceMode, setWorkspaceMode] = useState<WorkspaceMode>("auto");
+  const [workspaceMode, setWorkspaceMode] = useState<WorkspaceMode>("chat");
   const [automatic, setAutomatic] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -699,7 +699,7 @@ function RunDetail({
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [confirmArchive, setConfirmArchive] = useState(false);
   const [confirmEnd, setConfirmEnd] = useState<"close" | "abandon" | null>(null);
-  const mission = isMission(run);
+  const mission = isMission(run, tasks);
   // What the page holds for the person, per task, and with it the one
   // reading of who this run waits on (`lib/runWaits`). The rows, the
   // decision boxes and "N to decide" below are all drawn from `waits`.

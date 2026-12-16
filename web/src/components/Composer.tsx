@@ -1659,8 +1659,9 @@ export function Composer({
           </>
         )}
       </div>
-      {showWorkLocation && (!advanced || advanced.open) && (
+      {showWorkLocation && (
         <WorkLocation
+          worktreeOnly={!!advanced && !advanced.open}
           projects={projects ?? []}
           projectId={projectId ?? null}
           onProject={onProject ?? (() => undefined)}

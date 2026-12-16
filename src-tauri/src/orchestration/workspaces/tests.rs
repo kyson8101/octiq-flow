@@ -1289,20 +1289,20 @@ fn live_session_admission_is_symmetric_and_releases_settled_idle_workers() {
     chats.test_remember_start(&worker.worker_chat_key, &worker.cwd);
     let parent = repo.dir.to_string_lossy();
     assert!(chats
-        .require_workspace_available(&parent, "chat:new", "chat:master", true, false)
+        .require_workspace_available(&parent, "chat:new", "chat:master", true, false, false)
         .is_ok());
     assert!(chats
-        .require_workspace_available(&worker.cwd, "chat:new", "chat:master", true, true)
+        .require_workspace_available(&worker.cwd, "chat:new", "chat:master", true, true, false)
         .unwrap_err()
         .contains("working inside"));
     report(&chats.orchestrations, &worker, WorkerOutcome::Completed);
     assert!(chats
-        .require_workspace_available(&worker.cwd, "chat:new", "chat:master", true, true)
+        .require_workspace_available(&worker.cwd, "chat:new", "chat:master", true, true, false)
         .is_ok());
     // A settled ledger is no licence to overlap tools still running.
     chats.test_busy(&worker.worker_chat_key, true);
     assert!(chats
-        .require_workspace_available(&worker.cwd, "chat:new", "chat:master", true, true)
+        .require_workspace_available(&worker.cwd, "chat:new", "chat:master", true, true, false)
         .is_err());
     chats.test_end(&worker.worker_chat_key);
 }
@@ -3776,4 +3776,167 @@ fn a_coordinators_runs_say_when_their_mission_can_be_closed() {
     store.refresh_mission("chat:master", &run.id).unwrap();
     close(&store, &run, false).unwrap();
     assert!(store.coordinated_runs("chat:master").unwrap().is_empty());
+}
+
+/// The chat's own folder is the worktree it works in.
+fn chat_worktree(repo: &Repo) -> String {
+    let path = repo.dir.join("chat-tree").to_string_lossy().into_owned();
+    repo.git(&["worktree", "add", "-b", "octiq/chat-tree", &path]);
+    path
+}
+
+fn chat_run(store: &OrchestrationStore, repo: &Repo, folder: &str) -> Run {
+    store
+        .create_run_in(
+            "chat:master".into(),
+            "Build in the chat's folder".into(),
+            "project".into(),
+            repo.root.clone(),
+            folder.into(),
+            Some(4),
+            WorkspaceMode::Chat,
+        )
+        .unwrap()
+}
+
+fn task_for(store: &OrchestrationStore, run: &Run, repository: Option<&str>) -> Task {
+    store
+        .create_task_for(
+            "chat:master",
+            run.id.clone(),
+            "Chat task".into(),
+            "Do it".into(),
+            vec![],
+            None,
+            None,
+            None,
+            repository.map(|repository| TaskDestination {
+                project_id: "shop".into(),
+                project_name: "Shop".into(),
+                repository: repository.into(),
+            }),
+        )
+        .unwrap()
+}
+
+#[test]
+fn a_chat_run_writes_in_the_chats_own_folder_one_writer_at_a_time() {
+    let repo = Repo::new();
+    let (store, _, _) = setup(&repo, WorkspaceMode::Direct);
+    let folder = chat_worktree(&repo);
+    let run = chat_run(&store, &repo, &folder);
+    let first_task = task_for(&store, &run, None);
+    let second_task = task_for(&store, &run, None);
+    let first = prepare(&store, &first_task, Access::Auto).unwrap();
+    assert_eq!(first.cwd, folder);
+    assert_eq!(first.branch, "octiq/chat-tree");
+    assert!(first.is_worktree);
+    let refused = prepare(&store, &second_task, Access::Auto).unwrap_err();
+    assert!(
+        refused.contains("is writing in this shared checkout"),
+        "{refused}"
+    );
+    report(&store, &first, WorkerOutcome::Completed);
+    let second = prepare(&store, &second_task, Access::Auto).unwrap();
+    assert_eq!((&second.cwd, &second.branch), (&first.cwd, &first.branch));
+    // Nothing but the chat's own worktree was made.
+    assert_eq!(repo.git(&["worktree", "list"]).lines().count(), 2);
+    assert!(store
+        .create_validation(
+            &second.worker_chat_key,
+            &second_task.id,
+            &repo.git(&["rev-parse", "HEAD"]),
+            vec![],
+        )
+        .unwrap_err()
+        .contains("Review in place"));
+    assert_eq!(repo.git(&["worktree", "list"]).lines().count(), 2);
+}
+
+#[test]
+fn a_chat_keeps_one_worktree_in_another_repository_across_its_runs() {
+    let (repo, api) = (Repo::new(), Repo::new());
+    let (store, _, _) = setup(&repo, WorkspaceMode::Direct);
+    let run = chat_run(&store, &repo, &repo.root);
+    let task = task_for(&store, &run, Some(&api.root));
+    let first = prepare(&store, &task, Access::Auto).unwrap();
+    assert!(first.is_worktree);
+    report(&store, &first, WorkerOutcome::Completed);
+    let next = chat_run(&store, &repo, &repo.root);
+    let task = task_for(&store, &next, Some(&api.root));
+    let second = prepare(&store, &task, Access::Auto).unwrap();
+    assert_eq!((&second.cwd, &second.branch), (&first.cwd, &first.branch));
+    assert_eq!(api.git(&["worktree", "list"]).lines().count(), 2);
+    assert_eq!(repo.git(&["worktree", "list"]).lines().count(), 1);
+    report(&store, &second, WorkerOutcome::Completed);
+    // Closing the first run leaves the worktree the second still holds; the
+    // last one to close removes it.
+    let listed = store.coordinated_runs("chat:master").unwrap();
+    for id in [&run.id, &next.id] {
+        assert!(listed.iter().any(|r| &r.run_id == id && r.mission));
+    }
+    store
+        .close_mission(&ChatManager::default(), "chat:master", &run.id, false)
+        .unwrap();
+    assert!(Path::new(&first.cwd).exists());
+    store
+        .close_mission(&ChatManager::default(), "chat:master", &next.id, false)
+        .unwrap();
+    assert!(!Path::new(&first.cwd).exists());
+}
+
+#[test]
+fn a_moved_chat_takes_its_runs_along_and_only_when_no_worker_is_at_work() {
+    let repo = Repo::new();
+    let (store, _, _) = setup(&repo, WorkspaceMode::Direct);
+    crate::chat_index::upsert(
+        serde_json::from_value(json!({
+            "id": "master", "projectId": "shop", "title": "Lead chat", "updatedAt": 101,
+            "cwd": repo.root, "modelId": "codex:gpt",
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let projects: Vec<crate::workspaces::Workspace> = vec![serde_json::from_value(json!({
+        "id": "shop", "name": "Shop", "primary_path": repo.root,
+    }))
+    .unwrap()];
+    let run = chat_run(&store, &repo, &repo.root);
+    let first_task = task_for(&store, &run, None);
+    let second_task = task_for(&store, &run, None);
+    let store = Arc::new(store);
+    let mut chats = ChatManager::default();
+    chats.orchestrations = store.clone();
+    let first = prepare(&store, &first_task, Access::Auto).unwrap();
+    assert_eq!(first.cwd, repo.root);
+    let refused = crate::chat_move::move_to_worktree(&chats, &projects, "master").unwrap_err();
+    assert!(refused.contains("still at work"), "{refused}");
+    assert_eq!(repo.git(&["worktree", "list"]).lines().count(), 1);
+
+    report(&store, &first, WorkerOutcome::Completed);
+    let moved = crate::chat_move::move_to_worktree(&chats, &projects, "master").unwrap();
+
+    let second = prepare(&store, &second_task, Access::Auto).unwrap();
+    assert_eq!(second.cwd, moved.cwd);
+    assert_eq!(repo.git(&["worktree", "list"]).lines().count(), 2);
+}
+
+#[test]
+fn a_new_run_never_takes_a_mode_that_makes_a_worktree_per_task() {
+    use crate::orchestration::new_run_mode;
+    assert_eq!(new_run_mode(None).unwrap(), WorkspaceMode::Chat);
+    assert_eq!(
+        new_run_mode(Some(WorkspaceMode::Direct)).unwrap(),
+        WorkspaceMode::Direct
+    );
+    for refused in [
+        WorkspaceMode::Auto,
+        WorkspaceMode::Worktree,
+        WorkspaceMode::Mission,
+        WorkspaceMode::Agent,
+    ] {
+        assert!(new_run_mode(Some(refused))
+            .unwrap_err()
+            .contains("only the person creates it"));
+    }
 }

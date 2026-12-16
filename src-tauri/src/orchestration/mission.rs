@@ -47,6 +47,25 @@ pub struct MissionDelivery {
     pub branch_deleted: bool,
 }
 
+/// Whether the run is closed like a mission: it keeps worktrees that stay
+/// until the person closes it. A chat-folder run is one only once a task of
+/// its own was planned into a worktree (another repository's).
+pub(super) fn is_mission(data: &Stored, run: &Run) -> bool {
+    match run.workspace_mode {
+        WorkspaceMode::Mission => true,
+        WorkspaceMode::Chat => {
+            !run.mission_delivery.is_empty()
+                || data.tasks.values().any(|t| {
+                    t.run_id == run.id
+                        && t.workspace.as_ref().is_some_and(|ws| {
+                            ws.plan.mode == WorkspaceMode::Mission && ws.plan.managed
+                        })
+                })
+        }
+        _ => false,
+    }
+}
+
 /// The mission's own worktrees still standing, one per checkout.
 pub(super) fn mission_plans(data: &Stored, run_id: &str) -> Vec<WorkspacePlan> {
     let mut seen = BTreeSet::new();
@@ -102,7 +121,25 @@ fn closable_plans(data: &Stored, run: &Run, abandon: bool) -> Result<Vec<Workspa
     }) {
         return Err("Clean up this run's task worktrees first; each has its own branch.".into());
     }
-    let plans = mission_plans(data, run_id);
+    let mut plans = mission_plans(data, run_id);
+    // A chat keeps one worktree per repository and its later runs reuse it,
+    // so closing one of them leaves a worktree another of them still holds.
+    let shared = |plan: &WorkspacePlan| {
+        run.workspace_mode == WorkspaceMode::Chat
+            && data.tasks.values().any(|t| {
+                t.run_id != run_id
+                    && t.workspace.as_ref().is_some_and(|ws| {
+                        ws.plan.checkout_root == plan.checkout_root
+                            && ws.state != WorkspaceState::Cleaned
+                    })
+                    && data.runs.get(&t.run_id).is_some_and(|other| {
+                        other.status != RunStatus::Closed
+                            && other.workspace_mode == WorkspaceMode::Chat
+                            && other.coordinator_chat_key == run.coordinator_chat_key
+                    })
+            })
+    };
+    plans.retain(|plan| !shared(plan));
     for plan in &plans {
         let holders = data.tasks.values().filter(|t| {
             t.workspace
@@ -111,7 +148,12 @@ fn closable_plans(data: &Stored, run: &Run, abandon: bool) -> Result<Vec<Workspa
         });
         for task in holders {
             let ws = task.workspace.as_ref().unwrap();
-            if task.run_id != run_id && ws.state != WorkspaceState::Cleaned {
+            if task.run_id != run_id
+                && ws.state != WorkspaceState::Cleaned
+                && !data.runs.get(&task.run_id).is_some_and(|other| {
+                    other.status == RunStatus::Closed && other.workspace_mode == WorkspaceMode::Chat
+                })
+            {
                 return Err("Another run is using this mission's worktree.".into());
             }
             if !ws.validation_paths.is_empty() {
@@ -540,7 +582,8 @@ impl OrchestrationStore {
     /// that has not ended, or a mission the person has not closed. Read-only,
     /// and never on the network.
     pub fn coordinated_runs(&self, chat_key: &str) -> Result<Vec<CoordinatedRun>, String> {
-        let found: Vec<(Run, usize, Result<Vec<WorkspacePlan>, String>)> = {
+        type Found = (Run, usize, bool, Result<Vec<WorkspacePlan>, String>);
+        let found: Vec<Found> = {
             let inner = self.inner.lock().map_err(|e| e.to_string())?;
             if let Some(error) = &inner.load_error {
                 return Err(error.clone());
@@ -552,8 +595,7 @@ impl OrchestrationStore {
                 .filter(|run| run.coordinator_chat_key == chat_key)
                 .filter(|run| {
                     !run_has_ended(run)
-                        || (run.workspace_mode == WorkspaceMode::Mission
-                            && run.status != RunStatus::Closed)
+                        || (is_mission(data, run) && run.status != RunStatus::Closed)
                 })
                 .collect();
             runs.sort_by_key(|run| run.created_at);
@@ -564,14 +606,18 @@ impl OrchestrationStore {
                         .values()
                         .filter(|a| a.run_id == run.id && attempt_is_unsettled(data, a))
                         .count();
-                    (run.clone(), workers, closable_plans(data, run, false))
+                    (
+                        run.clone(),
+                        workers,
+                        is_mission(data, run),
+                        closable_plans(data, run, false),
+                    )
                 })
                 .collect()
         };
         Ok(found
             .into_iter()
-            .map(|(run, workers_running, plans)| {
-                let mission = run.workspace_mode == WorkspaceMode::Mission;
+            .map(|(run, workers_running, mission, plans)| {
                 let close_blocker = match plans {
                     _ if !mission => Some("This run is not a mission.".to_string()),
                     Ok(plans) => close_blocker(&run, &plans),
@@ -588,6 +634,11 @@ impl OrchestrationStore {
                 }
             })
             .collect())
+    }
+
+    pub(super) fn is_mission_run(&self, run: &Run) -> Result<bool, String> {
+        let inner = self.inner.lock().map_err(|e| e.to_string())?;
+        Ok(is_mission(&inner.data, run))
     }
 
     /// Ask git where each of the mission's worktrees stands, and record it.

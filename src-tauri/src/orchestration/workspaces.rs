@@ -340,7 +340,31 @@ fn advised_first_mode(run: &Run, task: &Task) -> WorkspaceMode {
     first_mode(run.workspace_mode, access)
 }
 
+/// The folder a task's workspace is planned from, and the mode a chat-folder
+/// run fixes for it: the chat's own folder as it is (`Direct`) for work in
+/// that repository, else one worktree there shared by everything this chat
+/// sends to it (`Mission`). Other runs plan from [`task_root`] in their own
+/// mode.
+pub(super) fn place<'a>(
+    run: &'a Run,
+    destination: Option<&'a TaskDestination>,
+) -> (&'a str, Option<WorkspaceMode>) {
+    let root = task_root(run, destination);
+    if run.workspace_mode != WorkspaceMode::Chat {
+        return (root, None);
+    }
+    let home = run.chat_folder();
+    if root == home || workflow::same_repository(root, home) {
+        (home, Some(WorkspaceMode::Direct))
+    } else {
+        (root, Some(WorkspaceMode::Mission))
+    }
+}
+
 pub(super) fn advised_mode(run: &Run, task: &Task) -> WorkspaceMode {
+    if let Some(mode) = place(run, task.destination.as_ref()).1 {
+        return mode;
+    }
     auto_mode_for(
         advised_first_mode(run, task),
         run.workspace_mode,
@@ -356,6 +380,9 @@ pub(super) fn launch_mode(run: &Run, task: &Task, launch: &WorkerLaunch) -> Work
     }
     if let Some(saved) = &task.workspace {
         return saved.plan.mode;
+    }
+    if let Some(mode) = place(run, task.destination.as_ref()).1 {
+        return mode;
     }
     auto_mode_for(
         first_mode(run.workspace_mode, launch.access),
@@ -375,7 +402,7 @@ pub(super) fn writer_key(run: &Run, task: &Task) -> Option<String> {
     if !matches!(mode, WorkspaceMode::Direct | WorkspaceMode::Mission) {
         return None;
     }
-    let root = task_root(run, task.destination.as_ref());
+    let root = place(run, task.destination.as_ref()).0;
     let checkout = task
         .workspace
         .as_ref()
@@ -417,13 +444,22 @@ fn auto_mode_for(mode: WorkspaceMode, run_mode: WorkspaceMode, root: &str) -> Wo
 }
 
 /// What a workspace is keyed by: the run for a mission, whose tasks all share
-/// one worktree per repository, else the task.
-pub(super) fn workspace_key<'a>(run: &'a Run, task_id: &'a str, mode: WorkspaceMode) -> &'a str {
-    if mode == WorkspaceMode::Mission {
-        &run.id
-    } else {
-        task_id
+/// one worktree per repository; the coordinating chat for a chat-folder run,
+/// so that chat has one per repository however many runs it makes; else the
+/// task.
+pub(super) fn workspace_key(run: &Run, task_id: &str, mode: WorkspaceMode) -> String {
+    if mode != WorkspaceMode::Mission {
+        return task_id.to_owned();
     }
+    if run.workspace_mode != WorkspaceMode::Chat {
+        return run.id.clone();
+    }
+    let chat = run.coordinator_chat_key.trim_start_matches("chat:");
+    let chat: String = chat
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    format!("chat-{chat}")
 }
 
 /// Where a task's first attempt starts: its destination, or the run's root.
@@ -453,19 +489,17 @@ pub(super) fn propose(
     let chosen = worker
         .map(|w| w.access)
         .or_else(|| run.worker_defaults.as_ref().map(|d| d.access));
-    let mode = auto_mode_for(
-        first_mode(run.workspace_mode, chosen.unwrap_or(Access::Auto)),
-        run.workspace_mode,
-        task_root(run, destination),
-    );
+    let (root, fixed) = place(run, destination);
+    let mode = fixed.unwrap_or_else(|| {
+        auto_mode_for(
+            first_mode(run.workspace_mode, chosen.unwrap_or(Access::Auto)),
+            run.workspace_mode,
+            root,
+        )
+    });
     let provisional = chosen.is_none() && run.workspace_mode == WorkspaceMode::Auto;
     let proposed_at = now_ms();
-    match workflow::plan(
-        task_root(run, destination),
-        "",
-        workspace_key(run, task_id, mode),
-        mode,
-    ) {
+    match workflow::plan(root, "", &workspace_key(run, task_id, mode), mode) {
         Ok(plan) => {
             let conflict = workflow::occupied(&plan);
             WorkspaceProposal {
@@ -487,6 +521,8 @@ pub(super) fn propose(
         },
     }
 }
+
+const REVIEW_IN_PLACE: &str = "This run makes no validation checkout. Review in place: create the review or check task in this run, depending on the work, and it starts in the same folder after the work reports.";
 
 fn mode_words(mode: WorkspaceMode) -> &'static str {
     match mode {
@@ -724,7 +760,22 @@ impl OrchestrationStore {
         launch: &WorkerLaunch,
     ) -> Result<crate::git_ops::PreparedWorkspace, String> {
         let writable = launch.access != Access::Read;
-        let saved = task.workspace.clone();
+        // A task in its chat's own folder follows the chat when it moves
+        // (`chat_move`): a checkout recorded or proposed before is not used.
+        let home = (run.workspace_mode == WorkspaceMode::Chat)
+            .then(|| workflow::plan(run.chat_folder(), "", &task.id, WorkspaceMode::Direct).ok())
+            .flatten()
+            .map(|plan| plan.checkout_root);
+        let left_behind = |plan: &WorkspacePlan| {
+            plan.mode == WorkspaceMode::Direct
+                && home.as_ref().is_some_and(|home| {
+                    *home != plan.checkout_root
+                        && workflow::same_repository(&plan.checkout_root, home)
+                })
+        };
+        let saved = task.workspace.clone().filter(|saved| {
+            saved.state == WorkspaceState::Cleaned || saved.abandoned || !left_behind(&saved.plan)
+        });
         let plan = if let Some(saved) = &saved {
             if saved.state == WorkspaceState::Cleaned || saved.abandoned {
                 return Err("This workspace is closed. Create a new task for new work.".into());
@@ -738,7 +789,10 @@ impl OrchestrationStore {
             }
             saved.plan.clone()
         } else if let Some(previous) = previous.filter(|a| {
-            !a.cwd.is_empty()
+            // A chat-folder run goes where the chat is now, never back to
+            // where an earlier attempt was.
+            run.workspace_mode != WorkspaceMode::Chat
+                && !a.cwd.is_empty()
                 && task
                     .approved
                     .as_ref()
@@ -771,26 +825,27 @@ impl OrchestrationStore {
             {
                 return Err("A first writing attempt in Auto mode uses an isolated worktree. Set the run's workspace mode to Direct to edit the checkout directly.".into());
             }
-            let root = task_root(run, task.destination.as_ref());
+            let root = place(run, task.destination.as_ref()).0;
             // What the person approved is what gets allocated. A task from
             // before proposals, or one whose proposal failed, plans now.
             match task
                 .workspace_proposal
                 .as_ref()
                 .and_then(|p| Some((p, p.plan.as_ref()?)))
+                .filter(|(_, plan)| !left_behind(plan))
             {
                 Some((proposal, approved)) => approved_plan(
                     proposal,
                     approved,
                     root,
                     launch,
-                    workspace_key(run, &task.id, mode),
+                    &workspace_key(run, &task.id, mode),
                     mode,
                 )?,
                 None => workflow::plan(
                     root,
                     &launch.base_branch,
-                    workspace_key(run, &task.id, mode),
+                    &workspace_key(run, &task.id, mode),
                     mode,
                 )?,
             }
@@ -803,38 +858,107 @@ impl OrchestrationStore {
         {
             return Err("This Auto workspace was assigned for read-only work. Create a new writing task to isolate its changes, or use an explicitly chosen Current checkout run.".into());
         }
+        // The chat's own folder, shared with the chat itself and whatever else
+        // the person opened there.
+        let chat_folder =
+            run.workspace_mode == WorkspaceMode::Chat && plan.mode == WorkspaceMode::Direct;
+        let wait = if run.workspace_mode == WorkspaceMode::Chat {
+            "Its tasks write one at a time: wait for that writer."
+        } else {
+            "Use Worktree mode or wait for its writer."
+        };
         // Serialize lifecycle operations, then claim the canonical checkout in
         // the store BEFORE any filesystem side effect. Another run sees it too.
+        // A chat that has its own worktree hands its workers that worktree.
+        let in_worktree = plan.mode.is_worktree()
+            || (chat_folder && crate::git_ops::in_linked_worktree(&plan.checkout_root));
         let old_chats = self.mutate(|data| {
-            let current = data.attempts.get(&attempt.id).ok_or("Attempt disappeared.")?;
-            if current.status != AttemptStatus::Preparing { return Err("Attempt is no longer preparing.".into()); }
+            let current = data
+                .attempts
+                .get(&attempt.id)
+                .ok_or("Attempt disappeared.")?;
+            if current.status != AttemptStatus::Preparing {
+                return Err("Attempt is no longer preparing.".into());
+            }
             let mut old_chats = Vec::new();
             let managed = plan.is_managed_worktree();
             for other in data.tasks.values() {
-                let Some(other_ws) = &other.workspace else { continue; };
-                if other_ws.swept_at.is_some() { continue; }
-                if !workflow::leases_clash(&other_ws.plan.checkout_root, other_ws.plan.is_managed_worktree(), &plan.checkout_root, managed) { continue; }
-                if other_ws.state == WorkspaceState::Cleaning { return Err("Workspace cleanup is in progress.".into()); }
-                if let Some(owner) = other_ws.lease_attempt_id.as_ref().and_then(|id| data.attempts.get(id)) {
-                    if owner.id == attempt.id { continue; }
-                    if writable && owner.access != Access::Read && attempt_is_unsettled(data, owner) {
-                        return Err(format!("This checkout is already leased to task {}. Use Worktree mode or wait for its writer.", other.id));
+                let Some(other_ws) = &other.workspace else {
+                    continue;
+                };
+                if other_ws.swept_at.is_some() {
+                    continue;
+                }
+                if !workflow::leases_clash(
+                    &other_ws.plan.checkout_root,
+                    other_ws.plan.is_managed_worktree(),
+                    &plan.checkout_root,
+                    managed,
+                ) {
+                    continue;
+                }
+                if other_ws.state == WorkspaceState::Cleaning {
+                    return Err("Workspace cleanup is in progress.".into());
+                }
+                if let Some(owner) = other_ws
+                    .lease_attempt_id
+                    .as_ref()
+                    .and_then(|id| data.attempts.get(id))
+                {
+                    if owner.id == attempt.id {
+                        continue;
                     }
-                    if !attempt_is_unsettled(data, owner) { old_chats.push(owner.worker_chat_key.clone()); }
+                    if writable && owner.access != Access::Read && attempt_is_unsettled(data, owner)
+                    {
+                        return Err(format!(
+                            "This checkout is already leased to task {}. {wait}",
+                            other.id
+                        ));
+                    }
+                    if !attempt_is_unsettled(data, owner) {
+                        old_chats.push(owner.worker_chat_key.clone());
+                    }
                 }
             }
-            for other in data.attempts.values().filter(|a| a.id != attempt.id && !a.cwd.is_empty() && attempt_is_unsettled(data, a)) {
-                if writable && other.access != Access::Read && workflow::leases_clash(&workflow::held_checkout(&other.cwd), attempt_in_managed_worktree(data, other), &plan.checkout_root, managed) {
-                    return Err(format!("This checkout is already leased to task {}.", other.task_id));
+            for other in data.attempts.values().filter(|a| {
+                a.id != attempt.id && !a.cwd.is_empty() && attempt_is_unsettled(data, a)
+            }) {
+                if writable
+                    && other.access != Access::Read
+                    && workflow::leases_clash(
+                        &workflow::held_checkout(&other.cwd),
+                        attempt_in_managed_worktree(data, other),
+                        &plan.checkout_root,
+                        managed,
+                    )
+                {
+                    return Err(format!(
+                        "This checkout is already leased to task {}.",
+                        other.task_id
+                    ));
                 }
             }
-            let resource = TaskWorkspace { plan: plan.clone(), swept_at: saved.as_ref().and_then(|w| w.swept_at), state: saved.as_ref().map_or(WorkspaceState::Preparing, |w| w.state),
-                lease_attempt_id: Some(attempt.id.clone()), delivery: None, abandoned: false, cleanup_intent: None,
-                validation_paths: saved.as_ref().map(|w| w.validation_paths.clone()).unwrap_or_default() };
+            let resource = TaskWorkspace {
+                plan: plan.clone(),
+                swept_at: saved.as_ref().and_then(|w| w.swept_at),
+                state: saved
+                    .as_ref()
+                    .map_or(WorkspaceState::Preparing, |w| w.state),
+                lease_attempt_id: Some(attempt.id.clone()),
+                delivery: None,
+                abandoned: false,
+                cleanup_intent: None,
+                validation_paths: saved
+                    .as_ref()
+                    .map(|w| w.validation_paths.clone())
+                    .unwrap_or_default(),
+            };
             let task = data.tasks.get_mut(&task.id).ok_or("Task disappeared.")?;
             task.workspace = Some(resource);
             let current = data.attempts.get_mut(&attempt.id).unwrap();
-            current.cwd = plan.cwd.clone(); current.branch = plan.branch.clone(); current.is_worktree = plan.mode.is_worktree();
+            current.cwd = plan.cwd.clone();
+            current.branch = plan.branch.clone();
+            current.is_worktree = in_worktree;
             Ok(old_chats)
         })?;
         // Settled processes must actually stop before a new writer starts.
@@ -850,6 +974,7 @@ impl OrchestrationStore {
             &run.coordinator_chat_key,
             writable,
             plan.is_managed_worktree(),
+            chat_folder,
         )?;
         if saved.as_ref().is_some_and(|w| w.swept_at.is_some()) {
             crate::git_ops::restore_worktree(
@@ -902,7 +1027,7 @@ impl OrchestrationStore {
             cwd: plan.cwd,
             branch: plan.branch,
             is_repo: plan.is_repo,
-            is_worktree: plan.mode.is_worktree(),
+            is_worktree: in_worktree,
         })
     }
 
@@ -912,6 +1037,47 @@ impl OrchestrationStore {
         let guard = self.workspace_ops.lock().map_err(|e| e.to_string())?;
         self.require_workspace_access("git-panel", path, true)?;
         Ok(guard)
+    }
+
+    /// Whether a worker of a run this chat coordinates is still at work, or
+    /// waiting on an open decision.
+    pub(crate) fn has_active_workers_of(&self, chat_key: &str) -> Result<bool, String> {
+        let inner = self.inner.lock().map_err(|e| e.to_string())?;
+        if let Some(error) = &inner.load_error {
+            return Err(error.clone());
+        }
+        Ok(inner.data.attempts.values().any(|attempt| {
+            attempt_is_unsettled(&inner.data, attempt)
+                && inner
+                    .data
+                    .runs
+                    .get(&attempt.run_id)
+                    .is_some_and(|run| run.coordinator_chat_key == chat_key)
+        }))
+    }
+
+    /// The chat moved to `folder`: what its runs share moves with it.
+    pub(crate) fn follow_chat_move(&self, chat_key: &str, folder: &str) -> Result<(), String> {
+        let follows = |run: &Run| {
+            run.coordinator_chat_key == chat_key && run.workspace_mode == WorkspaceMode::Chat
+        };
+        {
+            let inner = self.inner.lock().map_err(|e| e.to_string())?;
+            if !inner.data.runs.values().any(follows) {
+                return Ok(());
+            }
+        }
+        self.mutate(|data| {
+            for run in data.runs.values_mut().filter(|run| follows(run)) {
+                run.chat_folder = if folder == run.root_path {
+                    String::new()
+                } else {
+                    folder.to_string()
+                };
+                run.updated_at = now_ms();
+            }
+            Ok(())
+        })
     }
 
     /// Hold workspace lifecycle still: until the guard is dropped no worker is
@@ -1156,6 +1322,13 @@ impl OrchestrationStore {
     ) -> Result<String, String> {
         let _operation = self.workspace_ops.lock().map_err(|e| e.to_string())?;
         let task = self.validation_task(actor, task_id, false)?;
+        {
+            let inner = self.inner.lock().map_err(|e| e.to_string())?;
+            let run = inner.data.runs.get(&task.run_id);
+            if run.is_some_and(|run| run.workspace_mode == WorkspaceMode::Chat) {
+                return Err(REVIEW_IN_PLACE.into());
+            }
+        }
         let ws = task.workspace.as_ref().ok_or("Task has no workspace.")?;
         if ws.state == WorkspaceState::Cleaned || ws.state == WorkspaceState::Cleaning {
             return Err("Workspace is closed.".into());
@@ -1866,7 +2039,8 @@ pub(super) fn propose_assigned(
     worker: Option<&automation::WorkerSettings>,
     assignee: Option<&TaskAssignee>,
 ) -> WorkspaceProposal {
-    let Some(agent) = assignee else {
+    // A chat-folder run never gives an agent a worktree of its own.
+    let Some(agent) = assignee.filter(|_| run.workspace_mode != WorkspaceMode::Chat) else {
         return propose(run, task_id, destination, worker);
     };
     let settings = match crate::scheduling::load() {

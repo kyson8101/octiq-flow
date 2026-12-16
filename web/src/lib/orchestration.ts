@@ -1,7 +1,7 @@
 import type { TaskReport } from "./chatTask";
 import type { TaskAcceptance, TaskSize } from "./agentLevels";
 
-export type WorkspaceMode = "mission" | "auto" | "worktree" | "direct" | "agent";
+export type WorkspaceMode = "chat" | "mission" | "auto" | "worktree" | "direct" | "agent";
 export type RecoveryPolicy = { maxRetries?: number; baseDelayMs?: number; maxDelayMs?: number; fallbackModel?: string | null; stallAfterMs?: number; toolStallAfterMs?: number };
 export type WorkerSettings = { agent: "codex" | "claude" | "pi" | "antigravity"; access: string; model?: string; effort?: string; recovery?: RecoveryPolicy | null };
 /** Omitting agent lets the main agent select workers individually. */
@@ -43,12 +43,16 @@ export type WorkspaceProposal = {
 };
 
 export const WORKSPACE_MODES: { value: WorkspaceMode; label: string; description: string }[] = [
+  { value: "chat", label: "This chat's folder", description: "Every task works where this chat works, one writer at a time." },
   { value: "auto", label: "Auto", description: "Isolate writing tasks; let read-only workers use this checkout." },
   { value: "mission", label: "Mission worktree", description: "One branch for the whole mission; tasks take turns writing and follow-ups stay on it." },
   { value: "worktree", label: "New worktree", description: "Give each task an isolated branch and keep it through review." },
   { value: "agent", label: "Agent worktree", description: "One reused worktree per agent and repository, with a new branch per batch." },
   { value: "direct", label: "Current checkout", description: "Modify this folder directly, one worker at a time." },
 ];
+
+/** What a new run may use: the others are kept to name older runs. */
+export const NEW_RUN_MODES = WORKSPACE_MODES.filter((mode) => mode.value === "chat" || mode.value === "direct");
 
 /** Said in the words a person would use. These strings are read on a phone,
  *  in a row one line tall, by someone who wants to know whether the work

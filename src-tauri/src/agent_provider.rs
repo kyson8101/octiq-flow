@@ -869,7 +869,14 @@ impl AgentProvider for ClaudeProvider {
         // It also exposes AskUserQuestion, which print mode cannot answer, so
         // that built-in tool is removed in favour of OctiqFlow's MCP tool.
         cmd.push_str(" --permission-prompt-tool stdio");
-        cmd.push_str(" --disallowedTools AskUserQuestion");
+        // A chat's worktree is the person's choice (`worktree_guard`).
+        cmd.push_str(&format!(
+            " --disallowedTools AskUserQuestion,{}",
+            crate::worktree_guard::CLAUDE_TOOLS
+        ));
+        if let Some(settings) = crate::worktree_guard::claude_settings() {
+            cmd.push_str(&format!(" --settings {}", sh_quote(&settings)));
+        }
         if request.orchestration_worker && !request.lite {
             // Keep settings/hooks/skills and leave the system prompt last:
             // the Windows launch-line guard checks its final outage guidance.

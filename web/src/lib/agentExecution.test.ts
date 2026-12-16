@@ -8,18 +8,20 @@ const repo = { isRepo: true, current: "develop" };
 describe("autoExecution", () => {
   it("keeps the head in the home workspace with no git", () => {
     const plan = autoExecution({ toHead: true, project: flow, homeId: "p-general", repo,
-      overrides: { projectId: "p-flow", newWorktree: true } });
+      overrides: { projectId: "p-flow" }, newWorktree: true });
     expect(plan).toMatchObject({ target: "home", projectId: "p-general", prepare: false, newWorktree: false, chosenBy: "auto" });
   });
 
-  it("gives a project lead a new worktree from the project's branch", () => {
-    const plan = autoExecution({ toHead: false, project: flow, homeId: "p-general", repo });
+  it("gives a project lead a new worktree only when the person chose one", () => {
+    const unchosen = autoExecution({ toHead: false, project: flow, homeId: "p-general", repo });
+    expect(unchosen).toMatchObject({ prepare: true, newWorktree: false });
+    const plan = autoExecution({ toHead: false, project: flow, homeId: "p-general", repo, newWorktree: true });
     expect(plan).toMatchObject({ target: "project", projectId: "p-flow", prepare: true, branch: "develop", newWorktree: true, chosenBy: "auto" });
     expect(plan.reason).toContain("develop");
   });
 
   it("lets the host resolve the base while the repository is still being read", () => {
-    const plan = autoExecution({ toHead: false, project: flow, repo: { ...repo, loading: true } });
+    const plan = autoExecution({ toHead: false, project: flow, repo: { ...repo, loading: true }, newWorktree: true });
     expect(plan).toMatchObject({ prepare: true, branch: "", newWorktree: true });
   });
 
@@ -52,8 +54,8 @@ describe("autoExecution", () => {
 
   it("lets Advanced overrides win and says so", () => {
     const plan = autoExecution({ toHead: false, project: flow, repo,
-      overrides: { branch: "main", newWorktree: false } });
-    expect(plan).toMatchObject({ branch: "main", newWorktree: false, chosenBy: "advanced" });
+      overrides: { branch: "main" } });
+    expect(plan).toMatchObject({ branch: "main", chosenBy: "advanced" });
     const moved = autoExecution({ toHead: false, project: flow, homeId: "p-general", repo,
       overrides: { projectId: null } });
     expect(moved).toMatchObject({ target: "home", chosenBy: "advanced" });

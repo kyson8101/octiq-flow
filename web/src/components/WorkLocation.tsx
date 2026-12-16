@@ -31,6 +31,7 @@ export function WorkLocation({
   onBranch,
   newWorktree,
   onNewWorktree,
+  worktreeOnly,
 }: {
   projects: readonly WorkLocationProject[];
   projectId: string | null;
@@ -40,6 +41,9 @@ export function WorkLocation({
   onBranch: (branch: string) => void;
   newWorktree: boolean;
   onNewWorktree: (enabled: boolean) => void;
+  /** Agents mode with Advanced closed: where the task runs is automatic, the
+   *  worktree stays the person's to choose. */
+  worktreeOnly?: boolean;
 }) {
   const offeredProjects = projects.filter((project) => projectSlug(project.name) !== "general");
   const branchOptions = branch && !branches.branches.includes(branch)
@@ -52,6 +56,30 @@ export function WorkLocation({
       : !branches.isRepo
         ? "No Git repository"
         : branch || branches.current || "No branch";
+
+  const worktree = (
+    <label
+      className={`worktree-choice ${branches.isWorktree ? "is-active" : ""}`}
+      title={branches.isWorktree ? "This chat runs in a linked worktree" : "Create a task branch in a new linked worktree"}
+    >
+      <input
+        type="checkbox"
+        checked={newWorktree}
+        disabled={!branches.isRepo}
+        onChange={(event) => onNewWorktree(event.target.checked)}
+      />
+      <WorktreeIcon />
+      <span>New worktree</span>
+    </label>
+  );
+  if (worktreeOnly) {
+    return (
+      <div className="work-location enter-gated" aria-label="New worktree">
+        <span className="work-location-spacer" />
+        {worktree}
+      </div>
+    );
+  }
 
   return (
     <div className="work-location enter-gated" aria-label="Work location">
@@ -91,19 +119,7 @@ export function WorkLocation({
 
       <span className="work-location-spacer" />
 
-      <label
-        className={`worktree-choice ${branches.isWorktree ? "is-active" : ""}`}
-        title={branches.isWorktree ? "This chat runs in a linked worktree" : "Create a task branch in a new linked worktree"}
-      >
-        <input
-          type="checkbox"
-          checked={newWorktree}
-          disabled={!branches.isRepo}
-          onChange={(event) => onNewWorktree(event.target.checked)}
-        />
-        <WorktreeIcon />
-        <span>New worktree</span>
-      </label>
+      {worktree}
 
       {branches.error && <span className="work-location-error" role="status">{branches.error}</span>}
     </div>

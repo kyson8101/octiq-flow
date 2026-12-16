@@ -210,6 +210,10 @@ struct Index {
     /// Host-only revocations: stale tabs must never restore a cleared native id.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     forgotten_sessions: BTreeMap<String, Vec<String>>,
+    /// The folder each moved chat left (`chat_move`): a stale tab's save
+    /// must never send the chat back there.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    moved_from: BTreeMap<String, String>,
 }
 
 /// Serialises writes. Two devices can save at the same moment, and a
@@ -522,6 +526,7 @@ pub fn upsert(mut meta: ChatMeta) -> Result<(), String> {
         );
     }
     meta.lead_of = existing_lead;
+    let left = index.moved_from.get(&meta.id).cloned();
     match index.chats.iter_mut().find(|c| c.id == meta.id) {
         // `created_at` is historical identity, not activity. A later save may
         // move `updated_at`, but can never rewrite when the chat began.
@@ -529,6 +534,9 @@ pub fn upsert(mut meta: ChatMeta) -> Result<(), String> {
             if existing.lead_of.is_some() {
                 meta.cwd = existing.cwd.clone();
                 meta.project_id = existing.project_id.clone();
+            }
+            if left.is_some() && meta.cwd == left {
+                meta.cwd = existing.cwd.clone();
             }
             // A browser may still hold the first-message title when an agent
             // renames the chat. Only an explicit user rename can replace a
@@ -809,6 +817,33 @@ pub fn set_cwd(id: &str, cwd: &str) -> Result<bool, String> {
         return Ok(true);
     }
     chat.cwd = Some(cwd.to_string());
+    write(&index).map(|()| true)
+}
+
+/// The folder `id` runs in now, when `asked` is the one it was moved out of.
+pub(crate) fn moved_from(id: &str, asked: &str) -> Option<String> {
+    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let index = read_checked().ok()?;
+    if index.moved_from.get(id).map(String::as_str) != Some(asked) {
+        return None;
+    }
+    index
+        .chats
+        .iter()
+        .find(|chat| chat.id == id)
+        .and_then(|chat| chat.cwd.clone())
+}
+
+/// `set_cwd` for a move the person asked for (`chat_move`), which also
+/// remembers the folder left, against saves made before the move.
+pub fn move_cwd(id: &str, from: &str, to: &str) -> Result<bool, String> {
+    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut index = read_checked().map_err(|_| "the chat index could not be read".to_string())?;
+    let Some(chat) = index.chats.iter_mut().find(|chat| chat.id == id) else {
+        return Ok(false);
+    };
+    chat.cwd = Some(to.to_string());
+    index.moved_from.insert(id.to_string(), from.to_string());
     write(&index).map(|()| true)
 }
 

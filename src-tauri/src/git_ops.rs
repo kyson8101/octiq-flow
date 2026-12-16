@@ -496,6 +496,11 @@ pub(crate) fn primary_checkout_root(root: &str) -> Result<PathBuf, String> {
         .ok_or_else(|| "Could not find this repository's primary checkout.".into())
 }
 
+/// Whether the checkout at `root` is a linked worktree, not the primary one.
+pub(crate) fn in_linked_worktree(root: &str) -> bool {
+    is_linked_worktree(root)
+}
+
 fn is_linked_worktree(root: &str) -> bool {
     let git_dir = run_git(root, &["rev-parse", "--path-format=absolute", "--git-dir"]);
     let common = run_git(

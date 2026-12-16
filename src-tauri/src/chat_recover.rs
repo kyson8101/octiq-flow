@@ -696,6 +696,14 @@ impl Recovery {
     }
 }
 
+/// Owe `key`'s agent a line on its next prompt, as a recovery does.
+pub(crate) fn owe_note(key: &str, note: String) {
+    notes()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(key.to_string(), note);
+}
+
 fn notes() -> &'static Mutex<HashMap<String, String>> {
     static NOTES: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
     NOTES.get_or_init(Default::default)
@@ -737,7 +745,7 @@ pub(crate) fn with_note(
 /// directory. The config dir is the project's own `CLAUDE_CONFIG_DIR` when it
 /// sets one, else the server's, else `~/.claude`: what `start_session` hands
 /// the agent.
-fn claude_projects_root(env: Option<&BTreeMap<String, String>>) -> Option<PathBuf> {
+pub(crate) fn claude_projects_root(env: Option<&BTreeMap<String, String>>) -> Option<PathBuf> {
     let configured = env
         .and_then(|env| {
             crate::workspaces::resolved_env(env)

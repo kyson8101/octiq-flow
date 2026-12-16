@@ -62,7 +62,9 @@ describe("the composer in agents mode", () => {
     const identity = agentIdentity(ryan, "Ryan", opus);
     const location = { showWorkLocation: true, projects: [{ id: "p", name: "octiq-flow" }], projectId: "p" };
     const closed = composer(identity, { ...location, advanced: { open: false, onToggle: () => {}, summary: "New worktree from develop", overridden: false } });
-    expect(closed).not.toContain("work-location");
+    // Only the worktree choice stays in view: it is the person's, not automatic.
+    expect(closed).toContain("New worktree");
+    expect(closed).not.toContain('aria-label="Project"');
     expect(closed).toContain('aria-label="Where this task runs (Advanced)"');
     expect(closed).toContain("Automatic: New worktree from develop");
     const open = composer(identity, { ...location, advanced: { open: true, onToggle: () => {}, summary: "x", overridden: true } });

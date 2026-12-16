@@ -22,6 +22,26 @@ pub enum WorkspaceMode {
     Mission,
     /// One reused worktree per registered agent and repository.
     Agent,
+    /// A run setting only, and what a new run gets: its tasks work in the
+    /// coordinating chat's own folder, one writer at a time, and a task in
+    /// another repository in one shared worktree per chat and repository. A
+    /// plan is never `Chat`: it is `Direct` or `Mission`
+    /// (`orchestration::workspaces::place`).
+    Chat,
+}
+
+/// Whether two folders are checkouts of one repository. Two folders with no
+/// Git history are one place when the first is inside the second.
+pub fn same_repository(folder: &str, home: &str) -> bool {
+    let repository = |path: &str| {
+        let checkout = checkout_identity(path).ok()?;
+        primary_checkout_root(&checkout).ok()?.canonical().ok()
+    };
+    match (repository(folder), repository(home)) {
+        (Some(a), Some(b)) => a == b,
+        (None, None) => Path::new(&held_checkout(folder)).starts_with(held_checkout(home)),
+        _ => false,
+    }
 }
 
 impl WorkspaceMode {
@@ -161,6 +181,9 @@ pub fn plan(
     task_id: &str,
     mode: WorkspaceMode,
 ) -> Result<WorkspacePlan, String> {
+    if mode == WorkspaceMode::Chat {
+        return Err("A chat-folder run plans each task as Direct or Mission.".into());
+    }
     let cwd = Path::new(root)
         .canonical()
         .map_err(|e| e.to_string())?

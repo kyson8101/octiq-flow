@@ -182,6 +182,7 @@ import {
   type TeamAgent,
 } from "./lib/agentsMode";
 import { autoExecution, headCoordination, type ExecutionOverrides } from "./lib/agentExecution";
+import { useNewWorktreeChoice, wantsNewWorktree } from "./lib/newWorktree";
 import { keepAssignees, personaFor, senderName, type Assignees } from "./lib/agentPersona";
 import type { LaunchPlan } from "./lib/taskEnvironment";
 import { AgentRosterContext, ChatPersonaContext } from "./lib/agentRoster";
@@ -486,7 +487,6 @@ export default function App() {
    *  branch or worktree should be prepared. */
   const [branch, setBranch] = useState("");
   const [branches, setBranches] = useState<WorkLocationBranches>(NO_BRANCHES);
-  const [newWorktree, setNewWorktree] = useState(false);
   const [indexReady, setIndexReady] = useState(false);
   const [unavailableChat, setUnavailableChat] = useState<string | null>(null);
   // The chat the address asked for, until it is on screen: a composer drawn
@@ -2172,6 +2172,10 @@ export default function App() {
   // started from; a project lead gets a new worktree. Only what the person
   // changes under Advanced overrides it.
   const headAtHome = newTask && headCoordination({ recipientId: lead?.id, headId: head?.id });
+  const [worktreeChosen, chooseNewWorktree] = useNewWorktreeChoice(
+    project && projectSlug(project.name) !== "general" ? project.id : null,
+  );
+  const newWorktree = wantsNewWorktree(worktreeChosen, branches);
   const executionPlan = useMemo(
     () => newTask
       ? autoExecution({
@@ -2180,9 +2184,10 @@ export default function App() {
         homeId,
         repo: branches,
         overrides,
+        newWorktree,
       })
       : null,
-    [newTask, headAtHome, project, homeId, branches, overrides],
+    [newTask, headAtHome, project, homeId, branches, overrides, newWorktree],
   );
   // The registered agent a chat belongs to — its lead, or the assignee of the
   // task a worker chat runs. It is the voice of every reply in that chat.
@@ -2462,7 +2467,6 @@ export default function App() {
     if (!project || !effectiveCwd) {
       setBranches(NO_BRANCHES);
       setBranch("");
-      setNewWorktree(false);
       return;
     }
 
@@ -2480,7 +2484,6 @@ export default function App() {
         };
         setBranches(next);
         setBranch(next.current || next.branches[0] || "");
-        if (!next.isRepo) setNewWorktree(false);
       })
       .catch((error) => {
         if (!current) return;
@@ -2489,7 +2492,6 @@ export default function App() {
           error: String((error as Error).message ?? error),
         });
         setBranch("");
-        setNewWorktree(false);
       });
     return () => { current = false; };
   }, [project, effectiveCwd]);
@@ -2499,7 +2501,6 @@ export default function App() {
     setProjectId(id);
     setBranch("");
     setBranches(id ? { ...NO_BRANCHES, loading: true } : NO_BRANCHES);
-    setNewWorktree(false);
     setOverrides({});
     setNewChatError(null);
   }, [conversationId]);
@@ -2705,7 +2706,6 @@ export default function App() {
     setConversationId(null);
     setBranch("");
     setBranches(NO_BRANCHES);
-    setNewWorktree(false);
     setOverrides({});
     setAdvancedOpen(false);
     setRunOpened((before) => ({ ...before, new: false }));
@@ -5968,7 +5968,7 @@ export default function App() {
             branches={branches}
             onBranch={executionPlan ? (value) => setOverrides((o) => ({ ...o, branch: value })) : setBranch}
             newWorktree={executionPlan ? executionPlan.newWorktree : newWorktree}
-            onNewWorktree={executionPlan ? (value) => setOverrides((o) => ({ ...o, newWorktree: value })) : setNewWorktree}
+            onNewWorktree={chooseNewWorktree}
             showWorkLocation={composesNewChat(conversationId, arrivingChat) && !executionPlan?.crossProject}
             advanced={executionPlan && composerIdentity && !executionPlan.crossProject ? {
               open: advancedOpen,

@@ -1183,8 +1183,9 @@ function reduceEvent(state: ChatState, raw: unknown, now: number, source: "live"
 
   // The folder this chat ran in was removed, and the host put it back or
   // moved the chat before starting the agent (`chat_recover.rs`). It says what
-  // it did on a line of its own, and where the chat runs from now.
-  if (type === "octiq_chat_recovered") {
+  // it did on a line of its own, and where the chat runs from now. So does the
+  // person's one move into a new worktree (`chat_move.rs`).
+  if (type === "octiq_chat_recovered" || type === "octiq_chat_moved") {
     const text = asStr(e.text);
     const cwd = asStr(e.cwd) || state.cwd;
     if (!text) return cwd === state.cwd ? state : { ...state, cwd };
@@ -1194,7 +1195,7 @@ function reduceEvent(state: ChatState, raw: unknown, now: number, source: "live"
       messages: [
         ...state.messages,
         {
-          id: `recovered-${state.messages.length}`,
+          id: `${type === "octiq_chat_moved" ? "moved" : "recovered"}-${state.messages.length}`,
           role: "assistant",
           blocks: [{ kind: "notice", text }],
           streaming: false,

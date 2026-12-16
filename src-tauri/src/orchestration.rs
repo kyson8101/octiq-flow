@@ -153,6 +153,10 @@ pub struct Run {
     pub coordinator_chat_key: String,
     pub workspace_id: String,
     pub root_path: String,
+    /// The coordinating chat's own folder, when it is not `root_path`
+    /// ([`Run::chat_folder`]).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub chat_folder: String,
     pub status: RunStatus,
     pub max_concurrent: u16,
     #[serde(default)]
@@ -188,6 +192,18 @@ pub struct Run {
     /// released. Read on request (`refresh_mission`), never inferred.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mission_delivery: Vec<mission::MissionDelivery>,
+}
+
+impl Run {
+    /// Where the coordinating chat works: what a [`WorkspaceMode::Chat`]
+    /// run's tasks share.
+    pub fn chat_folder(&self) -> &str {
+        if self.chat_folder.is_empty() {
+            &self.root_path
+        } else {
+            &self.chat_folder
+        }
+    }
 }
 
 /// What an old ledger's `planApproval` is kept as: the two facts the
@@ -1784,12 +1800,37 @@ impl OrchestrationStore {
         )
     }
 
+    #[cfg(test)]
     pub fn create_run_with_mode(
         &self,
         actor_chat_key: String,
         objective: String,
         workspace_id: String,
         root_path: String,
+        max_concurrent: Option<u16>,
+        workspace_mode: WorkspaceMode,
+    ) -> Result<Run, String> {
+        self.create_run_in(
+            actor_chat_key,
+            objective,
+            workspace_id,
+            root_path,
+            String::new(),
+            max_concurrent,
+            workspace_mode,
+        )
+    }
+
+    /// [`Self::create_run_with_mode`] with the coordinating chat's own folder,
+    /// for a chat whose run is rooted somewhere else.
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_run_in(
+        &self,
+        actor_chat_key: String,
+        objective: String,
+        workspace_id: String,
+        root_path: String,
+        chat_folder: String,
         max_concurrent: Option<u16>,
         workspace_mode: WorkspaceMode,
     ) -> Result<Run, String> {
@@ -1806,12 +1847,18 @@ impl OrchestrationStore {
             max_concurrent
         };
         let now = now_ms();
+        let chat_folder = if chat_folder == root_path {
+            String::new()
+        } else {
+            chat_folder
+        };
         let run = Run {
             id: format!("run_{}", compact_id()),
             objective,
             coordinator_chat_key: actor_chat_key,
             workspace_id,
             root_path,
+            chat_folder,
             status: RunStatus::Planning,
             max_concurrent,
             workspace_mode,
@@ -5032,6 +5079,16 @@ pub fn infer_context(
         return Err("The coordinator's project folder does not exist.".into());
     }
     Ok((workspace_id, root_path))
+}
+
+/// What a new run may be. A chat has at most one worktree and the person
+/// decides when it exists, so no run makes one per task or per mission.
+/// Runs made before keep the mode they were stored with.
+pub fn new_run_mode(asked: Option<WorkspaceMode>) -> Result<WorkspaceMode, String> {
+    match asked.unwrap_or(WorkspaceMode::Chat) {
+        mode @ (WorkspaceMode::Chat | WorkspaceMode::Direct) => Ok(mode),
+        _ => Err("A chat has at most one worktree, and only the person creates it. Leave workspaceMode out (or \"chat\") so every task works in this chat's folder one writer at a time, or use \"direct\" for the current checkout.".into()),
+    }
 }
 
 /// A run root is the chat's own folder, or inside a repository registered on

@@ -1665,6 +1665,23 @@ impl ChatManager {
         }
     }
 
+    /// The chat moved to `cwd` (`chat_move`): what starts it again without
+    /// the page (a late answer, a host notification) starts it there.
+    pub(crate) fn follow_move(&self, key: &str, cwd: &str) {
+        let remembered = self
+            .start_context(key)
+            .or_else(|| self.orchestrations.saved_resume_context(key));
+        if let Some(mut start) = remembered {
+            start.cwd = cwd.to_string();
+            self.remember_start(key, start);
+        }
+    }
+
+    /// End `key`'s process only when nothing is under way in it.
+    pub(crate) fn end_if_idle(&self, key: &str) -> Result<(), String> {
+        ending::end_process_when(self, key, Some(Duration::ZERO)).map(|_| ())
+    }
+
     fn start_context(&self, session_key: &str) -> Option<StartContext> {
         self.starts.lock().ok()?.get(session_key).cloned()
     }
@@ -2304,6 +2321,7 @@ impl ChatManager {
         coordinator: &str,
         writable: bool,
         managed_worktree: bool,
+        chat_folder: bool,
     ) -> Result<(), String> {
         if !writable {
             return Ok(());
@@ -2316,6 +2334,14 @@ impl ChatManager {
                 continue;
             }
             let owner = owners.get(key);
+            // A worker of a chat-folder run works where the person's chats
+            // may already sit open: one that is between turns does not write.
+            if chat_folder
+                && owner.is_none()
+                && session.try_lock().is_ok_and(|session| !session.busy)
+            {
+                continue;
+            }
             if owner.is_some_and(|(_, _, settled)| *settled)
                 // Do not wait on a session while holding starts: a writer
                 // may hold that session and be reading its start context.

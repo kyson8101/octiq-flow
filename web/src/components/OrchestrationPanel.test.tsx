@@ -517,8 +517,10 @@ describe("OrchestrationPanel", () => {
     expect(html).toContain("Start mission");
     expect(html).toContain("This chat becomes the master.");
     expect(html).toContain("Workspace mode");
+    expect(html).toContain("This chat&#x27;s folder");
     expect(html).toContain("Current checkout");
-    expect(html).toContain("New worktree");
+    // A new run never offers a mode that makes a worktree for each task.
+    expect(html).not.toContain("New worktree");
     expect(html).toContain("Automatically start ready tasks");
     expect(html).toContain("main agent chooses a suitable worker");
     expect(html).toContain("Astra is reserved for orchestration");

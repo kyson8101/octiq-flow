@@ -1,7 +1,7 @@
 // The new-run form (moved verbatim from OrchestrationPanel.tsx).
 import type { ProjectRef } from "./OrchestrationPanel";
 import { type ReactNode } from "react";
-import { WORKSPACE_MODES, type WorkspaceMode } from "../lib/orchestration";
+import { NEW_RUN_MODES, type WorkspaceMode } from "../lib/orchestration";
 
 function OrchestratorGlyph() {
   return <div className="orch-glyph" aria-hidden="true"><span /><span /><span /><i /><i /></div>;
@@ -57,7 +57,7 @@ export function NewRun({
       </label>
       <fieldset className="orch-workspace-modes">
         <legend>Workspace mode</legend>
-        {WORKSPACE_MODES.map((mode) => <label key={mode.value} className={workspaceMode === mode.value ? "is-selected" : ""}>
+        {NEW_RUN_MODES.map((mode) => <label key={mode.value} className={workspaceMode === mode.value ? "is-selected" : ""}>
           <input type="radio" name="workspace-mode" value={mode.value} checked={workspaceMode === mode.value}
             onChange={() => onWorkspaceMode(mode.value)} disabled={busy} />
           <span><strong>{mode.label}</strong><small>{mode.description}</small></span>

@@ -22,6 +22,7 @@ mod bus;
 mod canvas;
 mod chat_index;
 mod chat_jobs;
+mod chat_move;
 mod chat_recover;
 mod chat_search;
 mod chat_task;
@@ -87,6 +88,7 @@ mod usage_limits;
 mod web;
 mod worker_browser;
 mod workspaces;
+pub mod worktree_guard;
 mod worktree_lifespan;
 
 /// Run the backend as a service: no window, no Dock icon.

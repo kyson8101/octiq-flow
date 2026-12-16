@@ -10,7 +10,7 @@
 // `git status`. Refreshes are tied to things that actually change the answer:
 // the chat opening, a turn ending, git moving under it, and the panel opening.
 import { ActionIcon } from "./ActionIcon";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { bridge } from "../lib/bridge";
 import { singleFlight, withTrailingRun } from "../lib/singleFlight";
 import {
@@ -37,6 +37,7 @@ import type { ChatHold } from "../lib/chatWait";
 import { copyText } from "../lib/clipboard";
 import { entryClass, useEntry } from "../lib/useArrival";
 import { AgentAvatar } from "./AgentAvatar";
+import { MoveToWorktree } from "./MoveToWorktree";
 import "./ChatTaskBar.css";
 import { notePress } from "../lib/pressGuard";
 
@@ -188,6 +189,7 @@ export function ChatTaskBar({
       onReleaseCheck={setReleaseCheck}
       context={context}
       action={action}
+      move={<MoveToWorktree chatId={chatId} busy={busy} onMoved={() => load(true)} />}
     />
   );
 }
@@ -220,6 +222,7 @@ export function ChatTaskBarView({
   action = false,
   scope = "",
   ready = true,
+  move,
 }: {
   status?: TaskStatus;
   /** The chat this line is for, and whether its status has been answered.
@@ -235,6 +238,8 @@ export function ChatTaskBarView({
   onReleaseCheck?: (check: ReleaseCheck) => void;
   /** Draw a stable overflow action instead of the old navbar status chip. */
   action?: boolean;
+  /** The one move into a new worktree, drawn in the panel. */
+  move?: ReactNode;
 } & Live) {
   const phase = phaseOf(status, { busy, waiting });
   const progress = stepProgress(status?.report);
@@ -304,6 +309,7 @@ export function ChatTaskBarView({
           onReleaseCheck={onReleaseCheck}
           context={context}
           phase={phase.label}
+          move={move}
         />
       )}
     </div>
@@ -318,10 +324,12 @@ function ChatTaskPanel({
   onReleaseCheck,
   context,
   phase,
+  move,
 }: {
   status?: TaskStatus;
   context?: PanelContext;
   phase?: string;
+  move?: ReactNode;
   now: number;
   onClose: () => void;
   onTarget?: (branch: string) => void;
@@ -436,6 +444,7 @@ function ChatTaskPanel({
         <dt>Git state</dt>
         <dd>{gitStateOf(status?.workspace)}</dd>
       </dl>
+      {move}
       {context?.launch && (
         <p className="chat-task-source">
           {context.launch.chosenBy === "auto" ? "Chosen automatically" : context.launch.chosenBy === "advanced" ? "Chosen under Advanced" : "Chosen when the chat started"}

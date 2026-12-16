@@ -687,9 +687,15 @@ fn asking(
             parent: task.destination.clone(),
             made,
             limit: MAX_REQUESTS_PER_ATTEMPT,
-            writes_in: (run.workspace_mode == WorkspaceMode::Mission
-                && attempt.access != Access::Read)
-                .then(|| workspaces::task_root(run, task.destination.as_ref()).to_owned()),
+            writes_in: (matches!(
+                run.workspace_mode,
+                WorkspaceMode::Mission | WorkspaceMode::Chat
+            ) && attempt.access != Access::Read)
+                .then(|| {
+                    workspaces::place(run, task.destination.as_ref())
+                        .0
+                        .to_owned()
+                }),
             run: Some(run.clone()),
         });
     };
@@ -818,10 +824,11 @@ impl OrchestrationStore {
                 coordinator_chat_key: actor.to_owned(),
                 workspace_id: lead.project_id.clone(),
                 root_path: lead.cwd.clone(),
+                chat_folder: String::new(),
                 status: RunStatus::Planning,
                 max_concurrent: DEFAULT_MAX_CONCURRENT,
                 // What a lead's own run is in agents mode (`dispatch`).
-                workspace_mode: WorkspaceMode::Mission,
+                workspace_mode: WorkspaceMode::Chat,
                 // The task names its own worker, so no provider is defaulted.
                 worker_defaults: Some(automation::WorkerDefaults {
                     agent: None,
@@ -917,7 +924,7 @@ impl OrchestrationStore {
             let live_defaults = live.worker_defaults.clone();
             let waits_for_requester = current.writes_in.as_deref().is_some_and(|root| {
                 worker.access != Access::Read
-                    && workspaces::task_root(live, destination.as_ref()) == root
+                    && workspaces::place(live, destination.as_ref()).0 == root
             });
             let now = now_ms();
             let task = Task {
@@ -1015,7 +1022,7 @@ impl OrchestrationStore {
             "End your turn: the host starts the teammate on its own and tells you when it reports; you accept the result as usual."
         };
         let waits = if waits_for_requester {
-            " This run is a mission with one writer per repository at a time, and you are writing in that repository: the teammate starts there only after your attempt settles, so its report will go to your coordinator."
+            " This run has one writer per folder at a time, and you are writing in that folder: the teammate starts there only after your attempt settles, so its report will go to your coordinator."
         } else {
             ""
         };

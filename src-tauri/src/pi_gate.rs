@@ -160,6 +160,12 @@ pub(crate) fn canonical_roots(folders: &[String]) -> Vec<PathBuf> {
 /// The decision, from the level alone. `roots` are canonical.
 pub fn decide(access: Access, roots: &[PathBuf], cwd: &Path, call: &Call) -> Verdict {
     let tool = call.tool_name.as_str();
+    // At every level, Full included: the worktree is the person's choice.
+    if let Some(reason) =
+        crate::worktree_guard::refusal(&card(tool, &call.tool_input).0, &call.tool_input)
+    {
+        return Verdict::Deny(reason.into());
+    }
     let kind = kind_of(tool, call.host_server);
     if kind == Kind::Bookkeeping || access == Access::Full {
         return Verdict::Allow;

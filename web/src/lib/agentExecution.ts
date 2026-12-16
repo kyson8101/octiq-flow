@@ -37,7 +37,6 @@ export type ExecutionRepo = {
 export type ExecutionOverrides = {
   projectId?: string | null;
   branch?: string;
-  newWorktree?: boolean;
 };
 
 export type ExecutionPlan = {
@@ -80,6 +79,8 @@ export function autoExecution(input: {
   homeId?: string | null;
   repo?: ExecutionRepo | null;
   overrides?: ExecutionOverrides | null;
+  /** The person's New worktree choice for the project (lib/newWorktree). */
+  newWorktree?: boolean;
 }): ExecutionPlan {
   const { toHead, project, homeId, repo } = input;
   const overrides = input.overrides ?? {};
@@ -118,13 +119,15 @@ export function autoExecution(input: {
 
   const repoKnown = !!repo && !repo.loading && !repo.error;
   const branch = overrides.branch ?? (repoKnown && repo.isRepo ? repo.current : "");
-  const newWorktree = overrides.newWorktree ?? true;
+  const newWorktree = input.newWorktree ?? false;
   const base = branch || "the project's current branch";
   const reason = overridden
     ? "Chosen under Advanced."
     : repoKnown && !repo.isRepo
       ? "Not a Git repository: works in the project folder."
-      : `New worktree from ${base}, so the primary checkout stays untouched.`;
+      : newWorktree
+        ? `New worktree from ${base}, so the primary checkout stays untouched.`
+        : `Works in the project folder on ${base}.`;
   return {
     target: "project",
     projectId,

@@ -96,6 +96,13 @@
 
 .chat-task-setup { display: block; margin-top: 4px; padding: 0; border: 0; background: transparent; color: var(--link); font: inherit; font-size: 11px; text-align: left; cursor: pointer; }
 .chat-task-setup:hover { text-decoration: underline; }
+.chat-task-move { display: grid; justify-items: start; gap: var(--space-2); margin-top: var(--space-3); }
+.chat-task-move p { margin: 0; }
+.chat-task-move-button { display: inline-flex; align-items: center; gap: 6px; min-height: var(--control-sm); padding: 4px 10px; border: 1px solid var(--border-strong); border-radius: var(--r-sm); background: var(--bg-0); color: var(--fg-0); font: inherit; font-size: var(--text-xs); cursor: pointer; transition: background 140ms ease-out; }
+.chat-task-move-button:hover:not(:disabled) { background: var(--bg-2); }
+.chat-task-move-button:disabled { opacity: 0.55; cursor: default; }
+.chat-task-move-button svg { width: 14px; height: 14px; }
+.chat-task-move-error { color: var(--danger); font-size: 11px; }
 .chat-task-release-form { display: flex; flex-wrap: wrap; gap: var(--space-2); margin-top: var(--space-2); }
 .chat-task-release-form select, .chat-task-release-form input, .chat-task-release-form button { padding: 3px 6px; border: 1px solid var(--border-strong); border-radius: var(--r-sm); background: var(--bg-0); color: var(--fg-0); font: inherit; font-size: 11px; }
 .chat-task-release-form input { flex: 1 1 120px; min-width: 0; }

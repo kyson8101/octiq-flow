@@ -234,6 +234,13 @@ fn start_chat(
     turn_id: String,
 ) -> Result<(), String> {
     let mut cwd: String = arg(args, "cwd")?;
+    // A tab that has not heard of a move still names the folder left behind.
+    if let Some(moved) = key
+        .strip_prefix("chat:")
+        .and_then(|id| crate::chat_index::moved_from(id, &cwd))
+    {
+        cwd = moved;
+    }
     crate::lead_threads::validate_start(key, &cwd)?;
     let resume: Option<String> = arg(args, "resume")?;
     // A chat outlives the worktree it ran in. Put the folder back, or
@@ -1241,6 +1248,17 @@ pub fn dispatch(svc: &Services, cmd: &str, args: Value) -> Result<Value, String>
             let key: Option<String> = arg(&args, "chatKey")?;
             Ok(json!({ "jobs": svc.chats.jobs.list(key.as_deref().filter(|k| !k.is_empty()))? }))
         }
+        // The person's one move of a chat into its own worktree (`chat_move.rs`).
+        "chat_worktree_offer" => Ok(json!(crate::chat_move::offer(
+            &svc.chats,
+            &crate::workspaces::list_workspaces_impl(&svc.workspaces)?,
+            &arg::<String>(&args, "chatId")?,
+        ))),
+        "chat_move_to_worktree" => to_value(crate::chat_move::move_to_worktree(
+            &svc.chats,
+            &crate::workspaces::list_workspaces_impl(&svc.workspaces)?,
+            &arg::<String>(&args, "chatId")?,
+        )),
         // Where this chat is and what became of its work. The report half is
         // whatever the agent last said; everything else is checked with git on
         // the way out (`chat_task.rs`).
@@ -1680,24 +1698,22 @@ pub fn dispatch(svc: &Services, cmd: &str, args: Value) -> Result<Value, String>
             let defaults: Option<crate::orchestration::automation::WorkerDefaults> =
                 arg(&args, "workerDefaults")?;
             let defaults = defaults.map(|d| d.normalized()).transpose()?;
-            // Agents mode: this chat is a registered lead's.
-            let agents_lead =
-                crate::team::lead_for_chat(&crate::team::default_path(), &actor)?.is_some();
-            let run = svc.orchestrations.create_run_with_mode(
+            let mode = crate::orchestration::new_run_mode(arg(&args, "workspaceMode")?)?;
+            // The chat's own folder, which `rootPath` may name another than.
+            let (_, chat_folder) = crate::orchestration::infer_context(
+                &svc.workspaces,
+                &actor,
+                Some(workspace_id.clone()),
+                None,
+            )?;
+            let run = svc.orchestrations.create_run_in(
                 actor.clone(),
                 arg(&args, "objective")?,
                 workspace_id,
                 root_path,
+                chat_folder,
                 arg(&args, "maxConcurrent")?,
-                // In agents mode a run is a mission unless the caller says
-                // otherwise: one worktree per repository, open until closed.
-                // Elsewhere the default stays Auto.
-                arg::<Option<crate::git_ops::workflow::WorkspaceMode>>(&args, "workspaceMode")?
-                    .unwrap_or(if agents_lead {
-                        crate::git_ops::workflow::WorkspaceMode::Mission
-                    } else {
-                        crate::git_ops::workflow::WorkspaceMode::Auto
-                    }),
+                mode,
             )?;
             let run = if let Some(defaults) = defaults {
                 svc.orchestrations

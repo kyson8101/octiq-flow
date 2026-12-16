@@ -35,8 +35,15 @@ export type MissionState = {
 const CHECKS = new Set(["check", "review", "acceptance"]);
 const OPEN = new Set(["pending", "ready", "running", "blocked"]);
 
-export function isMission(run: Pick<OrchestrationRun, "workspaceMode">): boolean {
-  return run.workspaceMode === "mission";
+/** Whether the run is closed like a mission (the host's `mission::is_mission`):
+ *  a chat-folder run is one only once it holds a worktree of its own. */
+export function isMission(
+  run: Pick<OrchestrationRun, "workspaceMode" | "missionDelivery">,
+  tasks: readonly Pick<OrchestrationTask, "workspace">[] = [],
+): boolean {
+  if (run.workspaceMode !== "chat") return run.workspaceMode === "mission";
+  return !!run.missionDelivery?.length
+    || tasks.some(({ workspace }) => workspace?.plan.mode === "mission" && workspace.plan.managed);
 }
 
 export function missionState(run: OrchestrationRun, tasks: readonly OrchestrationTask[]): MissionState {

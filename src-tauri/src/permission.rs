@@ -365,6 +365,19 @@ pub async fn ask(request: Request) -> Answer {
     // 143 lines of judgement could go — every question that gets here is one
     // worth asking.
 
+    // A worktree of the agent's own is never the person's to allow from a
+    // card: it is refused before a kept grant or a question (`worktree_guard`).
+    if let Some(reason) = request
+        .tool_name
+        .as_deref()
+        .and_then(|tool| crate::worktree_guard::refusal(tool, request.tool_input.as_ref()?))
+    {
+        return Answer {
+            decision: Decision::Deny.as_str(),
+            reason: reason.into(),
+        };
+    }
+
     // Already answered, with "Always", in this chat. This one IS an allow: it
     // is not an absence of opinion, it is a person's decision being kept.
     let grant = grant_key(&request);

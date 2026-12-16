@@ -1052,6 +1052,10 @@ fn the_agent_is_told_to_ask_us_rather_than_deny_and_the_question_tool_it_gains_i
     let line = hello_line(ChatAgent::Claude, Some(Access::Auto), false);
     assert!(line.contains("--permission-prompt-tool stdio"));
     assert!(line.contains("--disallowedTools AskUserQuestion"));
+    // Nor may it make a worktree of its own: the tools go, and the hook that
+    // refuses the shell command comes with every launch.
+    assert!(line.contains("AskUserQuestion,EnterWorktree,ExitWorktree"));
+    assert!(line.contains("--settings ") && line.contains("guard-worktree"));
 }
 
 #[test]
