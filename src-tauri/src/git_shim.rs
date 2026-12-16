@@ -9,12 +9,14 @@
 //! Windows (only a shell finds `git.cmd`), a `PATH` rebuilt after the launch
 //! (`bash -lc`), or an alias. The host's own `git` never passes here.
 //!
-//! A repository under the system's temporary folder is let through: test
-//! suites make throwaway worktrees there, and agents run them.
+//! No repository is exempt, a throwaway one in the temporary folder included:
+//! which repository an invocation acts on is the caller's to spell (`--git-dir`,
+//! `GIT_DIR`, ...), so an exemption by place is one every project can borrow. A
+//! test that needs a worktree makes it as the host does, with `host_git`.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 
 use crate::write_guard;
 
@@ -121,6 +123,34 @@ fn is_shim(file: &Path) -> bool {
         .any(|window| window == MARK.as_bytes())
 }
 
+/// The `git` the host itself runs: plain `git`, unless this server or test run
+/// was started by an agent and so has its shim first on `PATH`; then the one
+/// behind the shim. The host's own worktrees never pass it.
+pub(crate) fn host_git() -> &'static OsString {
+    static GIT: OnceLock<OsString> = OnceLock::new();
+    GIT.get_or_init(|| {
+        behind_shim(
+            std::env::var_os(REAL_ENV),
+            std::env::var_os("PATH"),
+            cfg!(windows),
+        )
+        .map_or_else(|| "git".into(), PathBuf::into_os_string)
+    })
+}
+
+/// The real `git`, when the first one on `PATH` is a shim.
+pub(crate) fn behind_shim(
+    named: Option<OsString>,
+    path: Option<OsString>,
+    windows: bool,
+) -> Option<PathBuf> {
+    let program = if windows { "git.exe" } else { "git" };
+    let first = std::env::split_paths(path.as_ref()?)
+        .map(|dir| dir.join(program))
+        .find(|file| file.is_file())?;
+    is_shim(&first).then(|| real_git(named, path, None, windows))?
+}
+
 /// The `git` to run: the one the launch named, else the first on `PATH`; never
 /// one in the shim's own folder or a shim script, so it cannot run itself.
 pub(crate) fn real_git(
@@ -147,23 +177,6 @@ pub(crate) fn real_git(
     std::env::split_paths(&path?).find_map(|dir| usable(dir.join(program)))
 }
 
-/// The repository this invocation acts on, when `git` can say.
-fn common_dir(real: &Path, args: &[String], cwd: &Path) -> Option<PathBuf> {
-    let git = write_guard::git(args, cwd);
-    let out = std::process::Command::new(real)
-        .arg("-C")
-        .arg(git.dirs.get(1).or_else(|| git.dirs.first())?)
-        .args(["rev-parse", "--git-common-dir"])
-        .output()
-        .ok()
-        .filter(|out| out.status.success())?;
-    let dir = git.dirs.get(1).or_else(|| git.dirs.first())?;
-    Some(write_guard::resolve(
-        dir,
-        String::from_utf8_lossy(&out.stdout).trim(),
-    ))
-}
-
 /// Whether these arguments are the ones typed. The shim sees them after the
 /// shell expanded them, so a typed word the shell rewrites matches any.
 fn as_typed(typed: &[String], asked: &[String]) -> bool {
@@ -174,15 +187,8 @@ fn as_typed(typed: &[String], asked: &[String]) -> bool {
             .all(|(typed, asked)| typed == asked || typed.contains(['$', '`', '~', '*', '?', '{']))
 }
 
-/// Why this invocation may not run. `guard` is the chat's guard files and
-/// `temporary` the folders whose repositories are throwaway ones.
-pub(crate) fn refusal(
-    args: &[String],
-    cwd: &Path,
-    guard: Option<&Path>,
-    temporary: &[PathBuf],
-    real: &Path,
-) -> Option<String> {
+/// Why this invocation may not run. `guard` is the chat's guard files.
+pub(crate) fn refusal(args: &[String], cwd: &Path, guard: Option<&Path>) -> Option<String> {
     let git = write_guard::git(args, cwd);
     if !git.writes {
         return None;
@@ -203,31 +209,17 @@ pub(crate) fn refusal(
         return None;
     }
     if git.adds_worktree {
-        let throwaway = common_dir(real, args, cwd).is_some_and(|repo| {
-            temporary.iter().any(|root| {
-                repo.starts_with(write_guard::resolve(
-                    Path::new("/"),
-                    &root.to_string_lossy(),
-                ))
-            })
-        });
-        if !throwaway {
-            return Some(crate::worktree_guard::REFUSAL.into());
-        }
+        return Some(crate::worktree_guard::REFUSAL.into());
     }
-    let holds = guard.map(write_guard::holds).unwrap_or_default();
+    let holds = match guard.map(write_guard::holds) {
+        None => return None,
+        Some(Err(why)) => return Some(write_guard::unread(&why)),
+        Some(Ok(holds)) => holds,
+    };
     git.dirs
         .iter()
         .find_map(|dir| write_guard::held(dir, &holds))
         .map(write_guard::locked)
-}
-
-fn temporary() -> Vec<PathBuf> {
-    let mut roots = vec![std::env::temp_dir()];
-    if !cfg!(windows) {
-        roots.push("/tmp".into());
-    }
-    roots
 }
 
 /// `octiq-server git-shim <args…>`: refuse, or become the real `git`.
@@ -247,7 +239,7 @@ pub fn main(args: Vec<OsString>) -> i32 {
         .collect::<Vec<_>>();
     let cwd = std::env::current_dir().unwrap_or_default();
     let guard = write_guard::from_env();
-    if let Some(why) = refusal(&words, &cwd, guard.as_deref(), &temporary(), &real) {
+    if let Some(why) = refusal(&words, &cwd, guard.as_deref()) {
         eprintln!("{why}");
         return 128;
     }

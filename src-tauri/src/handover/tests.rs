@@ -12,7 +12,7 @@ pub(crate) fn scratch(tag: &str) -> TestDir {
 }
 
 pub(crate) fn git(dir: &Path, args: &[&str]) {
-    let out = Command::new("git")
+    let out = Command::new(crate::git_shim::host_git())
         .arg("-C")
         .arg(dir)
         .args([
@@ -1048,7 +1048,7 @@ fn a_continued_checkout_that_changed_before_confirm_is_refused_and_stays_declina
     let (src, replaced) = source_in_worktree(&w, "chat:s3", "replaced");
     let record = request(&w.store, &host, src, ask("Mango", "r1")).unwrap();
     fs::remove_dir_all(&replaced).unwrap();
-    let cloned = Command::new("git")
+    let cloned = Command::new(crate::git_shim::host_git())
         .args(["clone", "-q"])
         .arg(&w.other)
         .arg(&replaced)

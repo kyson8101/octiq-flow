@@ -3892,6 +3892,62 @@ fn the_coordinator_is_refused_writes_while_a_worker_holds_the_folder() {
     assert_eq!(edits("chat:master"), None);
 }
 
+/// The guard folder is a file, so no lock can be saved in it.
+#[test]
+fn a_writer_is_not_admitted_while_the_coordinators_lock_cannot_be_saved() {
+    let repo = Repo::new();
+    setup(&repo, WorkspaceMode::Direct);
+    let profile = crate::test_dir::TestDir::new("holds-unsaved");
+    let store = OrchestrationStore::load(profile.0.join("orchestrations.json"));
+    let folder = chat_worktree(&repo);
+    let run = chat_run(&store, &repo, &folder);
+    let reading = task_for(&store, &run, None);
+    let writing = task_for(&store, &run, None);
+    let guard = profile.0.join("guard");
+    std::fs::write(&guard, "in the way").unwrap();
+
+    // A reader takes no lock, so none has to be saved.
+    let reader = prepare(&store, &reading, Access::Read).unwrap();
+    report(&store, &reader, WorkerOutcome::Completed);
+
+    // The start the coordinator makes, which also settles the refused attempt.
+    let projects = serde_json::from_value(json!([
+        { "id": "project", "name": "Coordinator", "primary_path": repo.root },
+    ]))
+    .unwrap();
+    let why = store
+        .start_worker(
+            Arc::new(ChatManager::default()),
+            &crate::workspaces::WorkspaceState::with_projects(projects),
+            "chat:master",
+            WorkerLaunch {
+                task_id: writing.id.clone(),
+                agent: ChatAgent::Codex,
+                access: Access::Auto,
+                model: None,
+                effort: None,
+                new_worktree: None,
+                base_branch: String::new(),
+            },
+        )
+        .unwrap_err();
+    assert!(why.contains("write lock could not be saved"), "{why}");
+    let data = store.inner.lock().unwrap().data.clone();
+    assert!(coordinator_holds(&data).is_empty());
+    assert!(data
+        .attempts
+        .values()
+        .filter(|attempt| attempt.task_id == writing.id)
+        .all(|attempt| attempt.status == AttemptStatus::Failed));
+
+    std::fs::remove_file(&guard).unwrap();
+    let next = task_for(&store, &run, None);
+    prepare(&store, &next, Access::Auto).unwrap();
+    let edit = json!({ "file_path": format!("{folder}/file") });
+    let base = crate::write_guard::base_in(&guard, "chat:master");
+    assert!(crate::write_guard::check(Some(&base), &folder, "Edit", &edit).is_some());
+}
+
 #[test]
 fn a_chats_worktree_stays_the_chats_after_its_workers_and_is_held_while_one_works() {
     let repo = Repo::new();

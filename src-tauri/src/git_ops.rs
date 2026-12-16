@@ -424,7 +424,7 @@ pub fn git_switch_branch(root: String, branch: String) -> Result<GitOpResult, St
 /// `network` marks the commands that talk to a remote (push / pull) and turns
 /// off every way git could stop to ask for a credential.
 fn run_git_mut(root: &str, args: &[&str], network: bool) -> Result<String, String> {
-    let mut cmd = Command::new("git");
+    let mut cmd = Command::new(crate::git_shim::host_git());
     cmd.arg("-C").arg(root).args(args);
     if network {
         // No terminal prompt (there is no terminal), and no ssh prompt either.

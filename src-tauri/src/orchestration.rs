@@ -1312,7 +1312,7 @@ impl OrchestrationStore {
         // Also clears what a stopped server left: its workers are no longer
         // writing anything.
         if let Ok(inner) = store.inner.lock() {
-            store.publish_holds(&inner.data);
+            store.refresh_holds(&inner.data);
         }
         if recovered {
             let result = store
@@ -1520,27 +1520,63 @@ impl OrchestrationStore {
         // Destruction can be proportional to the ledger's size, too.
         drop(previous_workers);
         drop(previous);
-        self.publish_holds(&inner.data);
+        self.refresh_holds(&inner.data);
     }
 
     /// Tell the guards which folders a worker is writing, so the chat that
     /// coordinates it is refused its own writes there until it settles.
     /// Called under the ledger mutex, which keeps the files in ledger order.
-    fn publish_holds(&self, data: &Stored) {
+    fn publish_holds(&self, data: &Stored) -> Result<(), String> {
         let Some(dir) = self.path.as_deref().and_then(Path::parent) else {
-            return;
+            return Ok(());
         };
         let wanted = coordinator_holds(data);
         let mut held = self.held.lock().unwrap_or_else(|e| e.into_inner());
         if held.as_ref() == Some(&wanted) {
-            return;
+            return Ok(());
         }
-        match crate::write_guard::sync(&dir.join("guard"), &wanted) {
-            Ok(()) => *held = Some(wanted),
-            Err(error) => {
-                eprintln!("[orchestration] the write locks could not be saved: {error}")
+        let synced = crate::write_guard::sync(&dir.join("guard"), &wanted);
+        // One that failed part-way left files that match neither list.
+        *held = synced.is_ok().then_some(wanted);
+        synced
+    }
+
+    /// `publish_holds` after a change that is already made, which never waits
+    /// on it: a lock not removed refuses too much, and the next write retries.
+    fn refresh_holds(&self, data: &Stored) {
+        if let Err(error) = self.publish_holds(data) {
+            eprintln!("[orchestration] the write locks could not be saved: {error}");
+        }
+    }
+
+    /// `mutate` for a change that may put a writer in a folder: the
+    /// coordinator's lock is written BEFORE the change is made, and one that
+    /// cannot be written refuses it, so no worker writes beside a coordinator
+    /// that is not locked out.
+    fn mutate_admitting<T>(
+        &self,
+        change: impl FnOnce(&mut Stored) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let mut inner = self.inner.lock().map_err(|error| error.to_string())?;
+        let before = coordinator_holds(&inner.data);
+        let result = self.mutate_locked(&mut inner, None, |data| {
+            let out = change(data)?;
+            if coordinator_holds(data) != before {
+                self.publish_holds(data).map_err(|error| {
+                    format!("The worker was not admitted: the coordinator's write lock could not be saved ({error}).")
+                })?;
             }
+            Ok(out)
+        });
+        if result.is_err() {
+            // Takes back a lock written for a change that was not made.
+            self.refresh_holds(&inner.data);
         }
+        drop(inner);
+        if result.is_ok() {
+            self.scheduling_changed();
+        }
+        result
     }
 
     /// Read only the host's recorded allocations; disk inventory never reads ledger files.

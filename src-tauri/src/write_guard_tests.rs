@@ -163,3 +163,35 @@ fn a_message_that_is_not_a_command_lets_nothing_through() {
     }
     assert_eq!(bang_command("  !ls -a\r\npwd  "), Some("ls -a\npwd".into()));
 }
+
+/// Garbage in the lock, or a lock that cannot be opened at all: neither says
+/// nobody is writing.
+#[test]
+fn a_lock_that_cannot_be_read_refuses_writes_and_not_reads() {
+    for unreadable in [false, true] {
+        let held = held_folder();
+        let lock = held.base.with_extension("lock");
+        std::fs::remove_file(&lock).unwrap();
+        if unreadable {
+            std::fs::create_dir(&lock).unwrap();
+        } else {
+            std::fs::write(&lock, "{not json").unwrap();
+        }
+        let edit = json!({ "file_path": format!("{}/a.rs", held.beside) });
+        let why = check(Some(&held.base), &held.beside, "Write", &edit).unwrap();
+        assert!(why.contains("could not be read"), "{why}");
+        for command in ["echo x > a.rs", "rm a.rs", "git commit -m x"] {
+            assert!(shell(&held, &held.root, command).is_some(), "{command}");
+        }
+        for command in ["cat a.rs", "git status", "rg parser"] {
+            assert_eq!(shell(&held, &held.root, command), None, "{command}");
+        }
+    }
+}
+
+#[test]
+fn a_lock_that_is_not_there_holds_nothing() {
+    let dir = TestDir::new("guard-none");
+    let base = base_in(&dir.0, "chat:lead");
+    assert_eq!(holds(&base), Ok(Vec::new()));
+}

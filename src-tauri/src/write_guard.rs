@@ -39,6 +39,20 @@ pub struct Hold {
     pub task: String,
 }
 
+impl Hold {
+    /// Stands for a list that could not be read: any folder may be held.
+    fn anywhere() -> Self {
+        Self {
+            root: String::new(),
+            task: String::new(),
+        }
+    }
+
+    fn covers(&self, path: &Path) -> bool {
+        self.root.is_empty() || path.starts_with(resolve(Path::new("/"), &self.root))
+    }
+}
+
 fn dir() -> PathBuf {
     crate::profile::profile_dir().join("guard")
 }
@@ -66,11 +80,16 @@ pub fn from_env() -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
-pub(crate) fn holds(base: &Path) -> Vec<Hold> {
-    std::fs::read(base.with_extension("lock"))
-        .ok()
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .unwrap_or_default()
+/// What the chat's lock holds. Only a lock that is not there holds nothing:
+/// one that cannot be read or parsed is an error, never an empty list.
+pub(crate) fn holds(base: &Path) -> Result<Vec<Hold>, String> {
+    let path = base.with_extension("lock");
+    let why = |e: String| format!("{}: {e}", path.display());
+    match std::fs::read(&path) {
+        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| why(e.to_string())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(why(e.to_string())),
+    }
 }
 
 /// Make `dir`'s lock files say exactly `wanted`, by chat key.
@@ -199,8 +218,17 @@ pub fn check(base: Option<&Path>, cwd: &str, tool: &str, input: &Value) -> Optio
     if let Some(reason) = worktree_guard::refusal(tool, input) {
         return Some(reason.into());
     }
-    let holds = holds(base?);
-    written(cwd, tool, input, &holds).map(locked)
+    match holds(base?) {
+        Ok(holds) => written(cwd, tool, input, &holds).map(locked),
+        // What only reads still runs.
+        Err(why) => written(cwd, tool, input, &[Hold::anywhere()]).map(|_| unread(&why)),
+    }
+}
+
+pub(crate) fn unread(why: &str) -> String {
+    format!(
+        "Refused: the write lock of this chat could not be read ({why}), so whether a worker is writing here is not known. Keep reading and coordinating, do not write by another way, and tell the person."
+    )
 }
 
 pub(crate) fn locked(hold: &Hold) -> String {
@@ -223,8 +251,7 @@ fn written<'a>(cwd: &str, tool: &str, input: &Value, holds: &'a [Hold]) -> Optio
         let target = target.map_or_else(|| cwd.clone(), |path| resolve(&cwd, path));
         // A grant on a folder above the held one reaches into it.
         return holds.iter().find(|hold| {
-            let root = resolve(Path::new("/"), &hold.root);
-            target.starts_with(&root) || root.starts_with(&target)
+            hold.covers(&target) || resolve(Path::new("/"), &hold.root).starts_with(&target)
         });
     }
     match input.get("command")? {
@@ -257,9 +284,7 @@ fn script_writes<'a>(
 
 /// `path` under one of the held folders.
 pub(crate) fn held<'a>(path: &Path, holds: &'a [Hold]) -> Option<&'a Hold> {
-    holds
-        .iter()
-        .find(|hold| path.starts_with(resolve(Path::new("/"), &hold.root)))
+    holds.iter().find(|hold| hold.covers(path))
 }
 
 fn command_writes<'a>(
@@ -347,7 +372,8 @@ pub(crate) fn git(words: &[String], cwd: &Path) -> Git {
                 }
                 at += 2;
             }
-            "-c" | "--namespace" => at += 2,
+            "-c" | "--namespace" | "--attr-source" | "--config-env" | "--super-prefix"
+            | "--shallow-file" => at += 2,
             "--git-dir" | "--work-tree" => {
                 others.extend(next.cloned());
                 at += 2;

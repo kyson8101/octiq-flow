@@ -153,14 +153,20 @@ missing. The order:
   login shell reorders `PATH`; Codex also runs with `allow_login_shell=false`.
   It refuses `git worktree add` and `move`, and refuses a writing `git` command
   in a held folder, then runs the real `git`, whose path was resolved at launch
-  (`OCTIQ_REAL_GIT`). A repository under the system's temporary folder may
-  still make worktrees: agents' test suites do. The host's own worktrees are
-  made with the real `git` and never pass the shim.
+  (`OCTIQ_REAL_GIT`). No repository is exempt, one in the temporary folder
+  included: `--git-dir` can name any project from anywhere. The host's own
+  worktrees never pass the shim: where the first `git` on `PATH` is a shim (a
+  test run by an agent), the host uses the one behind it
+  (`git_shim::host_git`). A test that makes a worktree does the same.
 - **The write lock** follows the ledger: `publish_holds` writes
   `<profile dir>/guard/<hash of the chat key>.lock` while an unsettled attempt
   with more than Read access holds the chat's folder, and removes it when the
   attempt settles. A launch finds its chat's files through `OCTIQ_GUARD`. The
-  coordinator still talks, reads and coordinates.
+  coordinator still talks, reads and coordinates. It fails closed on both
+  sides: a lock that is there but cannot be read or parsed refuses the
+  coordinator's writes (reads still run), and a writer is admitted
+  (`mutate_admitting`: the lease and a batch claim) only after the lock is
+  saved.
 - **The person's own `!` command** is theirs: it is noted where their message
   arrives (`dispatch.rs`) and, for that turn, the hooks let through exactly that
   command and the shim the same `git` subcommand with the same arguments.

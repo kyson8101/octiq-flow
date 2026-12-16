@@ -77,6 +77,42 @@ pub(super) fn settings() -> Settings {
     }
 }
 
+/// A claim is the other way a writer is admitted: the same lock, saved first.
+#[test]
+fn a_claim_is_refused_while_the_coordinators_lock_cannot_be_saved() {
+    let home = TestDir::new("claim-lock");
+    let _profile = crate::profile::started_in(&home);
+    crate::scheduling::save(settings()).unwrap();
+    let ledger = TestDir::new("claim-lock-ledger");
+    let store = OrchestrationStore::load(ledger.join("orchestrations.json"));
+    let run = super::super::tests::run(&store);
+    let task = assigned(&store, &run, 1);
+    store.sync_agent_queue().unwrap();
+    let (_, runtime) = store
+        .begin_batch("agent_test", &settings())
+        .unwrap()
+        .unwrap();
+    let guard = ledger.join("guard");
+    std::fs::write(&guard, "in the way").unwrap();
+    let claim = || {
+        store.batch_claim(
+            &WorkspaceState::load(),
+            &runtime.worker_chat_key,
+            vec![task.id.clone()],
+        )
+    };
+
+    let why = claim().unwrap_err();
+    assert!(why.contains("write lock could not be saved"), "{why}");
+    let data = store.inner.lock().unwrap().data.clone();
+    assert!(data.attempts.is_empty() && coordinator_holds(&data).is_empty());
+
+    std::fs::remove_file(&guard).unwrap();
+    claim().unwrap();
+    let base = crate::write_guard::base_in(&guard, "chat:master");
+    assert!(!crate::write_guard::holds(&base).unwrap().is_empty());
+}
+
 #[test]
 fn one_batch_per_agent_across_runs_then_fifo_and_fresh_identity() {
     let home = TestDir::new("agent-fifo");

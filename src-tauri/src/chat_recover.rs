@@ -1100,7 +1100,7 @@ mod tests {
     use std::process::Command;
 
     fn git(dir: &Path, args: &[&str]) -> String {
-        let out = Command::new("git")
+        let out = Command::new(crate::git_shim::host_git())
             .arg("-C")
             .arg(dir)
             .args(args)

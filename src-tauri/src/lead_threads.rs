@@ -486,7 +486,7 @@ mod tests {
         let repo = home.join("repo");
         crate::profile::make_dir(&repo).unwrap();
         let git = |args: &[&str]| {
-            let out = std::process::Command::new("git")
+            let out = std::process::Command::new(crate::git_shim::host_git())
                 .arg("-C")
                 .arg(&repo)
                 .args(args)

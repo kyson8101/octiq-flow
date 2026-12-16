@@ -484,7 +484,7 @@ impl OrchestrationStore {
         let settings = crate::scheduling::load()?;
         // Take the project-store lock before the ledger, never inside it.
         let projects = crate::workspaces::list_workspaces_impl(projects)?;
-        self.mutate(|data| {
+        self.mutate_admitting(|data| {
             let batch = data.batches.iter().find(|b| b.status == BatchStatus::Claiming
                 && data.batch_launches.get(&b.id).is_some_and(|l| l.worker_chat_key == actor))
                 .cloned().ok_or("This worker has no batch awaiting a claim.")?;

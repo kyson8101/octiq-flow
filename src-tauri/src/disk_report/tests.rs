@@ -34,7 +34,7 @@ fn walk(s: &mut Scanner) {
     .unwrap();
 }
 fn git(path: &Path, args: &[&str]) {
-    let out = Command::new("git")
+    let out = Command::new(crate::git_shim::host_git())
         .arg("-C")
         .arg(path)
         .args(args)

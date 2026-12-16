@@ -1743,7 +1743,7 @@ mod tests {
     }
 
     fn git(root: &Path, args: &[&str]) {
-        let output = Command::new("git")
+        let output = Command::new(crate::git_shim::host_git())
             .arg("-C")
             .arg(root)
             .args(args)

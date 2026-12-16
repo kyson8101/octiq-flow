@@ -162,9 +162,9 @@ pub(crate) fn git_command(root: &str, args: &[&str]) -> Command {
     #[cfg(test)]
     let executable = TEST_GIT
         .with(|p| p.borrow().clone())
-        .unwrap_or_else(|| "git".into());
+        .unwrap_or_else(|| crate::git_shim::host_git().into());
     #[cfg(not(test))]
-    let executable = "git";
+    let executable = crate::git_shim::host_git();
     let mut cmd = Command::new(executable);
     cmd.args([
         "-c",

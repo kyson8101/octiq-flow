@@ -13,10 +13,9 @@ fn real() -> PathBuf {
     real_git(None, std::env::var_os("PATH"), None, cfg!(windows)).expect("git on this machine")
 }
 
-/// What the shim answers for `git <command>` in `repo`, with no repository
-/// counted as a throwaway one.
+/// What the shim answers for `git <command>` in `repo`.
 fn ask(repo: &Path, guard: Option<&Path>, command: &str) -> Option<String> {
-    refusal(&words(command), repo, guard, &[], &real())
+    refusal(&words(command), repo, guard)
 }
 
 #[test]
@@ -43,15 +42,50 @@ fn a_worktree_is_refused_and_every_other_git_command_runs() {
     }
 }
 
+/// From a temporary folder, `--work-tree` there and `--git-dir` naming a
+/// project: git adds the worktree to the project.
 #[test]
-fn a_throwaway_repository_under_the_temporary_folder_may_have_worktrees() {
-    let repo = Repo::new();
-    let root = Path::new(&repo.root);
-    let temporary = [repo.dir.0.clone()];
-    let add = words("worktree add ../x");
-    assert_eq!(refusal(&add, root, None, &temporary, &real()), None);
-    let elsewhere = [repo.dir.0.join("elsewhere")];
-    assert!(refusal(&add, root, None, &elsewhere, &real()).is_some());
+fn a_worktree_is_refused_wherever_the_call_seems_to_be() {
+    let project = Repo::new();
+    let fixture = TestDir::new("shim-fixture");
+    let target = fixture.join("target");
+    let git_dir = format!("{}/.git", project.root);
+    let work = fixture.0.to_string_lossy().into_owned();
+    let target = target.to_string_lossy().into_owned();
+    let tail = ["worktree", "add", "--detach", &target].map(String::from);
+    let tree_first = [
+        format!("--work-tree={work}"),
+        format!("--git-dir={git_dir}"),
+    ];
+    let dir_first = [tree_first[1].clone(), tree_first[0].clone()];
+    let spaced = ["--work-tree", &work, "--git-dir", &git_dir].map(String::from);
+    let attr = ["--attr-source", "HEAD", "-C", &project.root].map(String::from);
+    for head in [&tree_first[..], &dir_first, &spaced, &attr, &[]] {
+        let args = [head, &tail].concat();
+        assert_eq!(
+            refusal(&args, &fixture.0, None).as_deref(),
+            Some(crate::worktree_guard::REFUSAL),
+            "{args:?}"
+        );
+    }
+}
+
+/// An agent's test run, or a server an agent started, has the shim first on
+/// `PATH`; the host's own `git` is then the one behind it.
+#[test]
+fn the_host_s_own_git_goes_round_a_shim() {
+    let dir = TestDir::new("shim-host");
+    let (shim, system) = (dir.0.join("shim"), dir.0.join("system"));
+    let program = if cfg!(windows) { "git.exe" } else { "git" };
+    for folder in [&shim, &system] {
+        std::fs::create_dir_all(folder).unwrap();
+        std::fs::write(folder.join(program), "").unwrap();
+    }
+    std::fs::write(shim.join(program), sh_shim("/gone/octiq-server", false)).unwrap();
+    let path = |order: [&PathBuf; 2]| std::env::join_paths(order).ok();
+    let behind = |path| behind_shim(None, path, cfg!(windows));
+    assert_eq!(behind(path([&shim, &system])), Some(system.join(program)));
+    assert_eq!(behind(path([&system, &shim])), None);
 }
 
 #[test]
@@ -171,4 +205,16 @@ fn a_shim_left_behind_by_a_moved_server_still_runs_git() {
         String::from_utf8_lossy(&out.stdout).starts_with("git version"),
         "{out:?}"
     );
+}
+
+#[test]
+fn a_lock_that_cannot_be_read_refuses_a_git_write_and_not_a_read() {
+    let repo = Repo::new();
+    let root = Path::new(&repo.root);
+    let dir = TestDir::new("shim-corrupt");
+    let guard = write_guard::base_in(&dir.0, "chat:lead");
+    std::fs::write(guard.with_extension("lock"), "{not json").unwrap();
+    let why = ask(root, Some(&guard), "commit -am x").unwrap();
+    assert!(why.contains("could not be read"), "{why}");
+    assert_eq!(ask(root, Some(&guard), "status"), None);
 }

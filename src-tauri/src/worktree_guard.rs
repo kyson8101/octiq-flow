@@ -125,11 +125,16 @@ fn runs_worktree_add(words: &[String], depth: usize) -> bool {
             let mut rest = rest.iter();
             while let Some(word) = rest.next() {
                 match word.as_str() {
-                    "-C" | "-c" | "--git-dir" | "--work-tree" | "--namespace" => {
+                    "-C" | "-c" | "--git-dir" | "--work-tree" | "--namespace" | "--attr-source"
+                    | "--config-env" | "--super-prefix" | "--shallow-file" => {
                         rest.next();
                     }
                     option if option.starts_with('-') => {}
-                    "worktree" => return rest.next().is_some_and(|next| next == "add"),
+                    "worktree" => {
+                        return rest
+                            .next()
+                            .is_some_and(|next| next == "add" || next == "move")
+                    }
                     _ => return false,
                 }
             }
@@ -359,6 +364,10 @@ mod tests {
             "git worktree add ../x",
             "cd /repo && git worktree add -b topic ../x main",
             "git -C /repo -c a=b worktree add ../x",
+            "git --work-tree=/tmp/x --git-dir=/repo/.git worktree add --detach y",
+            "GIT_DIR=/repo/.git GIT_WORK_TREE=/tmp/x git worktree add y",
+            "git --attr-source HEAD worktree add ../x",
+            "git worktree move a b",
             "/usr/bin/git worktree add ../x",
             r#"C:\Git\bin\git.exe worktree add x"#,
             "GIT_DIR=.git sudo git worktree add x",

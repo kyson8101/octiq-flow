@@ -872,7 +872,7 @@ impl OrchestrationStore {
         // A chat that has its own worktree hands its workers that worktree.
         let in_worktree = plan.mode.is_worktree()
             || (chat_folder && crate::git_ops::in_linked_worktree(&plan.checkout_root));
-        let old_chats = self.mutate(|data| {
+        let old_chats = self.mutate_admitting(|data| {
             let current = data
                 .attempts
                 .get(&attempt.id)

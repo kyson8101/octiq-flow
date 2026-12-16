@@ -278,7 +278,7 @@ mod tests {
     use super::*;
 
     fn git(cwd: &Path, args: &[&str]) {
-        let out = Command::new("git")
+        let out = Command::new(crate::git_shim::host_git())
             .current_dir(cwd)
             .args(args)
             .output()

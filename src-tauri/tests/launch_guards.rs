@@ -5,8 +5,7 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
-/// Outside the system's temporary folder, whose repositories the shim lets
-/// make worktrees. Removed on drop.
+/// Removed on drop.
 struct Scratch(PathBuf);
 
 impl Scratch {
