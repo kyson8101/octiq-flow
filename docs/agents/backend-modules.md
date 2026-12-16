@@ -72,6 +72,10 @@ Moved verbatim from AGENTS.md on 2026-11-24.
 - `chat_recover.rs` — puts back, or replaces, the folder of a chat whose
   worktree was removed, before its agent starts. See **A chat whose folder was
   removed is recovered before it starts** below.
+- `chat_move.rs` — moves a chat with no worktree into a new one, once.
+  `worktree_guard.rs` — refuses an agent's own attempt to make a worktree. See
+  **A chat has at most one worktree, and only the person makes it** in
+  `chat-status-and-folder-recovery.md`.
 - `fsbrowse.rs` — file browser listing and reads.
 - `memory.rs` — what this app holds in RAM, and which chat or terminal holds it.
   One `ps` sweep, then a walk DOWN from the server's own pid, carrying the

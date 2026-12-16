@@ -398,7 +398,7 @@ A chat the person drives is not refused for writing beside an orchestration
 worker (`chat_workspace_access`): the person often runs several chats in one
 direction, so the chat is let through and a line in it names the task writing
 there, once per task (`octiq_writer_beside`). Only an orchestration worker's
-own chat is still refused, so a Mission keeps one writer at a time, and the
+own chat is still refused, so a run keeps one writer at a time, and the
 Git panel keeps the strict check (`require_workspace_access`). A worker's
 managed worktree is shared only by a chat working inside it, the same rule
 dispatch keeps (`shares_checkout`).
@@ -557,11 +557,12 @@ and the send path applies exactly that plan:
   conversation was started from. No git is prepared
   for the conversation. Every task it hands out gets its own destination and
   workspace from the host.
-- **A lead in a project** starts in a **new worktree** of that project, based
-  on the branch the project is on. The host resolves the base and creates the
-  worktree (`git_prepare_chat_workspace`). A folder that is not a repository
-  runs in place. The primary checkout is where the person and other chats work,
-  so a lead doing the work itself does not write there.
+- **A lead in a project** starts in a **new worktree** of that project only
+  when the person turns **New worktree** on. The toggle is on every new chat and
+  remembers the last choice per project (off the first time). The host resolves
+  the base and creates the worktree (`git_prepare_chat_workspace`). A folder
+  that is not a repository runs in place. Its workers share whatever folder the
+  chat works in, one writer at a time.
 - **No code project** → the home workspace, no git.
 
 The sliders button next to the agent opens **Advanced**, which is the
@@ -1148,8 +1149,8 @@ extended. The host (`orchestration/peer_request.rs`):
 - **puts the task where the requester's work is.** A worker's request joins
   the worker's own run, and that run's coordinator is told. A lead chat's
   joins the live run the chat coordinates; when it coordinates none, the host
-  opens one for it ("Peer requests from <lead>", a mission like any run a lead
-  opens, with automatic dispatch on) in the same write as the task.
+  opens one for it ("Peer requests from <lead>", a run like any a lead opens,
+  with automatic dispatch on) in the same write as the task.
 - **asks only a teammate.** Anyone off the requester's team, the requester
   itself, or an unknown agent is refused with a reason naming its teammates.
 - **sends work only where it may go** (`destination::route_lateral`): a
@@ -1349,7 +1350,7 @@ notice.
   decision: that attempt has the whole N
   minutes. No hook reaches it (`StartedBy::Page`).
 
-A mission has one writer per repository at a time, so a writing worker's
+A run has one writer per repository at a time, so a writing worker's
 request into its own repository starts only after that worker settles; the
 tool's result says so, and the report then goes to the coordinator.
 

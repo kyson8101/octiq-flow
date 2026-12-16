@@ -5,8 +5,10 @@ Moved verbatim from AGENTS.md on 2026-11-24.
 ## Orchestrated task workspaces
 
 See [the task workspace lifecycle](../subagent-worktree-lifecycle.md) for the
-host-owned policy. In agents mode, new runs are **missions** by default: one worktree per
-repository shared by the run's tasks one writer at a time, a status board whose
+host-owned policy. New runs work in the coordinating chat's own folder, one
+writer at a time (`WorkspaceMode::Chat`, keyed `chat-<coordinator key>`), so no
+run makes a worktree of its own in the chat's repository. Existing
+**missions** keep one worktree per repository, a status board whose
 Merged/Released steps come from git only, and a Close/Abandon approved by the
 person (`orchestration/mission.rs`). A worker settling, code being pushed, a PR being merged, and
 a workspace being eligible for cleanup are separate states. Retry and review

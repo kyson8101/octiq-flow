@@ -35,7 +35,7 @@ Detail lives in `docs/agents/`, moved verbatim from this file. **An agent MUST r
 | Pi harness | `docs/agents/pi-harness.md` | `pi_gate.rs`, `scripts/mcp/octiq-pi.ts`, Pi in `agent_chat.rs` or `agents.rs` |
 | Codex approvals and linked worktrees | `docs/agents/codex-approvals-and-worktrees.md` | `codex_git.rs`, Codex elicitation or MCP approvals, `permission::HOST_BOOKKEEPING` |
 | Profile folder rules | `docs/agents/profile-folder-rules.md` | `profile.rs`, `profile_lock.rs`, any store that reads or writes under the profile dir |
-| Chat status bar, removed-folder recovery | `docs/agents/chat-status-and-folder-recovery.md` | `chat_task.rs`, `chat_recover.rs`, `ChatTaskBar`, `RemovedFolderBanner`, the MCP server's instructions |
+| Chat status bar, removed-folder recovery, one worktree per chat | `docs/agents/chat-status-and-folder-recovery.md` | `chat_task.rs`, `chat_recover.rs`, `chat_move.rs`, `worktree_guard.rs`, `ChatTaskBar`, `RemovedFolderBanner`, `MoveToWorktree`, the MCP server's instructions |
 | Access request, auto-mode refusal | `docs/agents/access-and-safety-cards.md` | `access_request.rs`, `request_access`, `SafetyBlock`, `SafetyToast`, `chat_set_access` |
 | Questions UI | `docs/agents/questions-ui.md` | `ask_user`, `question_store`, `question_media.rs`, `InlineQuestions`, `lib/questionBlock` |
 | Reply media, diagrams, now-playing | `docs/agents/reply-media-and-diagrams.md` | `octiq-media` / `octiq-diagram` blocks, `lib/nowPlaying`, `ReviewVideo` |
@@ -63,6 +63,7 @@ One line each; the full rule, its reasons and the reviews that found it are in t
 - The profile dir is pinned at startup; folders are made only through `profile::create_dir_all` / `make_dir`, and a store's file is read with `profile::read`, never `std`'s `create_dir_all` or `NotFound => default`. `docs/agents/profile-folder-rules.md`
 - An action that ends work or answers a waiting agent never waits on a save (rules A–D: no `?` on a save ahead of the act, say it `unsaved`, owe it; raising a level needs its record, lowering never waits). `docs/agents/conventions.md`
 - Every start of a task goes through `reserve_attempt_for`; the host's approval at creation or change fixes what a task runs as (`Task::approved`, `approval::keeps_to`) and never clears a stop or a spent retry budget. `docs/agents/plan-approval-retries-and-removal.md`
+- A chat has at most one worktree, and only the person makes it; its workers share the chat's folder, one writer at a time. `docs/agents/chat-status-and-folder-recovery.md`
 - Every physical worktree removal goes through `quarantine::remove` / `remove_proven`; no door enumerates writers. `docs/agents/worktree-lifespan-and-removal.md`
 - A hook that can write refuses workers by durable identity (`is_worker_chat` / `require_user_chat`), never by `active_task`, and refuses room seats. `docs/agents/conventions.md`
 - A check of what an agent CLI supports asks the exact program the launch runs, has a time limit (on timeout: launch without the option), and cleans up only its own processes. `docs/agents/conventions.md`

@@ -125,3 +125,32 @@ missing. The order:
   blocks a send.
 - Only `chat_start` recovers. Auto-resume, restart and a queued Codex turn
   reuse the remembered start context and are not covered.
+
+### A chat has at most one worktree, and only the person makes it
+
+- **The move** (`chat_move.rs`): the Task details panel offers **Move to a new
+  worktree** to a chat that has none (`chat_worktree_offer`, derived from where
+  the chat is, never a stored flag). The new branch starts from the current one;
+  uncommitted changes stay in the old folder. It is taken only while the chat is
+  idle (no turn, queued turn, auto-resume, background work or job, and no worker
+  of its runs at work), and checked again last, under the workspace lifecycle
+  lock and the claim on the chat. Workers, lead threads, the General project and
+  a detached HEAD are refused.
+- **The session** continues by id at the new folder: Claude
+  (`carry_claude_session` covers older CLIs) and Codex. Pi takes its folder from
+  the session file's header and Antigravity is unverified, so both are refused
+  with words rather than risk the transcript. The agent is told on its next
+  prompt, and `octiq_chat_moved` draws the notice and moves the page's `cwd`. A
+  stale tab's save or start cannot take the chat back (`moved_from`).
+- **The guard** (`worktree_guard.rs`) refuses an agent's own attempt:
+
+| Provider | Refused | Not covered |
+| --- | --- | --- |
+| Claude, every level | `git worktree add` from Bash or PowerShell, `EnterWorktree`, `ExitWorktree`, an `Agent` with `isolation: worktree`, `WorktreeCreate` | |
+| Codex | a command that reaches an approval request (Plan, Default, Edits, Auto) | Skip permissions |
+| Pi, every level | the command at its gate | |
+| Antigravity | nothing | everything |
+
+  No guard sees an alias, a script file or a program that runs git itself. A
+  person's `!git worktree add` typed into a chat is refused too. The host's own
+  worktrees are made with `git` directly and never pass the guard.

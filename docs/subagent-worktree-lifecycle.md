@@ -7,14 +7,23 @@ The task workspace survives individual worker attempts.
 
 ## Choosing a mode
 
-The Orchestrator's **Workspace mode** applies to a run:
+A chat has at most one worktree, and only the person makes it: with **New
+worktree** on a new chat, or **Move to a new worktree** once on a chat that has
+none. A new run takes one of two modes (`new_run_mode`):
 
 | Mode | First attempt | Subsequent attempts |
 | --- | --- | --- |
-| Mission (default in agents mode) | The mission's one worktree per repository, `feature/mission-<run>`, shared by its tasks | The same worktree, for every later task too |
-| Auto (default otherwise) | Isolated worktree for a writer; current checkout for read-only access | Reuse the persisted workspace |
-| New worktree | Isolate every task on its own branch | Reuse the persisted workspace |
+| Chat (default) | The coordinating chat's own folder (`Run::chat_folder`), one worker at a time; in another registered repository, one worktree per chat and repository, reused by every later task of that chat there | The same folder |
 | Current checkout | Use the selected folder and its actual branch; one worker at a time | Reuse that folder and branch |
+
+A review or check task of a Chat run works in the same folder after the work
+reports, so `orchestration_validation_create` is refused for it. A run whose
+chat moves to a new worktree takes it along (`follow_chat_move`), and the move
+waits while a worker is at work.
+
+Mission, Auto, New worktree and Agent are refused for a new run. Runs that
+already have one keep it, and the rest of this section and **Missions** below
+describe them.
 
 Auto deliberately uses a conservative, reproducible rule instead of asking an
 LLM whether a change feels small. A non-Git folder requires Current checkout.
@@ -22,7 +31,8 @@ Direct mode warns about primary checkouts and existing changes. It does not
 switch branches, reset the index, stash changes, or remove the folder. Existing
 Git status is included in the worker brief so the worker can preserve that work.
 The host's approval at a task's creation fixes this advice as its mode
-(`task.approved.workspaceMode`: `direct`, `worktree`, `mission` or `agent`),
+(`task.approved.workspaceMode`: `chat`, `direct`, `worktree`, `mission` or
+`agent`),
 retries reuse it, and writers sharing a checkout take turns. In missions,
 worktree means the shared mission worktree and checkout means the task's
 root/destination. A non-Git folder is advised the current checkout (Direct),
@@ -41,9 +51,8 @@ workflow and branch confirmation rules.
 
 ## Missions
 
-In agents mode, a run created without a workspace mode is a **mission**
-(`orchestration/mission.rs`); elsewhere the default stays Auto, and Mission
-can still be chosen explicitly.
+A **mission** (`orchestration/mission.rs`) was the agents-mode default before
+the one-worktree-per-chat rule; no new run is one.
 It differs from the per-task modes in three ways:
 
 - **One worktree per repository.** Every task plans `feature/mission-<run-id>`
