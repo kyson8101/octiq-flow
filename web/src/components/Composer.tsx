@@ -533,6 +533,17 @@ export function Composer({
     requestAnimationFrame(() => area?.setSelectionRange(area.value.length, area.value.length));
   }
 
+  /** The touch bubble's press: sent as typed, through the same guards as send().
+   *  The bubble is offered only for an empty box with nothing attached, so
+   *  nothing is lost. It is marked used first, so a quick second tap finds no
+   *  bubble to send again. */
+  function sendSuggestion(value: string, id: string) {
+    if (disabled || pasteSaveFor(drafts.current, shownFor.current).pending) return;
+    setDeclined(id);
+    onSend(value, []);
+    rememberSent(value);
+  }
+
   // Grow with the text, up to a few lines, then scroll inside.
   useEffect(() => {
     const el = areaRef.current;
@@ -971,9 +982,9 @@ export function Composer({
               <button
                 className="composer-suggest-take"
                 type="button"
-                aria-label={`Use suggestion: ${bubble.text}`}
+                aria-label={`Send suggestion: ${bubble.text}`}
                 onPointerDown={(e) => e.preventDefault()}
-                onClick={() => takeSuggestion(bubble.text)}
+                onClick={() => sendSuggestion(bubble.text, bubble.uuid || bubble.text)}
               >
                 <span className="composer-suggest-text">{bubble.text}</span>
               </button>

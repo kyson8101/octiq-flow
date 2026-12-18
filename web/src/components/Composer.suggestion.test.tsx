@@ -61,7 +61,7 @@ describe("a suggestion in the empty box", () => {
     expect(onSend).not.toHaveBeenCalled();
   });
 
-  it("is put in the box by a tap, and not sent", () => {
+  it("is put in the box by the desktop ghost button, and not sent", () => {
     const { tree, onSend } = box();
     press(byLabel(tree, `Use suggestion: ${suggestion.text}`));
     expect(filled()).toEqual([suggestion.text]);
@@ -127,16 +127,27 @@ describe("a suggestion on a touch screen", () => {
     expect(buttonLabels(tree)).toContain("Dismiss suggestion");
   });
 
-  it("is put in the box by the bubble, and not sent", () => {
+  it("is sent by a press on the bubble, once, and the box stays empty", () => {
     onGlass();
     const { tree, onSend } = box();
-    const bubble = byLabel(tree, `Use suggestion: ${suggestion.text}`);
+    const bubble = byLabel(tree, `Send suggestion: ${suggestion.text}`);
     // The press must not take the focus from the field, or the keyboard drops.
     const down = { preventDefault: vi.fn() };
     (bubble.props.onPointerDown as (e: unknown) => void)(down);
     expect(down.preventDefault).toHaveBeenCalled();
     press(bubble);
-    expect(filled()).toEqual([suggestion.text]);
+    expect(onSend).toHaveBeenCalledTimes(1);
+    expect(onSend).toHaveBeenCalledWith(suggestion.text, []);
+    expect(filled()).toEqual([]);
+    // Marked used, so the bubble is gone once drawn again.
+    const [{ index, value }] = sets.filter((set) => set.value === suggestion.uuid);
+    expect(buttonLabels(draw(Composer, baseProps(), { [index]: value }))).not.toContain("Dismiss suggestion");
+  });
+
+  it("sends nothing when the chat takes nothing", () => {
+    onGlass();
+    const { tree, onSend } = box({ disabled: true });
+    expect(buttonLabels(tree)).not.toContain("Dismiss suggestion");
     expect(onSend).not.toHaveBeenCalled();
   });
 
@@ -152,7 +163,7 @@ describe("a suggestion on a touch screen", () => {
     const [{ index, value }] = turnedDown;
     const labels = buttonLabels(draw(Composer, baseProps(), { [index]: value }));
     expect(labels).not.toContain("Dismiss suggestion");
-    expect(labels).not.toContain(`Use suggestion: ${suggestion.text}`);
+    expect(labels).not.toContain(`Send suggestion: ${suggestion.text}`);
   });
 
   it("is still taken by a hardware Tab", () => {
