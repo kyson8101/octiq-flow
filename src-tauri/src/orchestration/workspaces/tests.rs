@@ -3892,6 +3892,30 @@ fn the_coordinator_is_refused_writes_while_a_worker_holds_the_folder() {
     assert_eq!(edits("chat:master"), None);
 }
 
+/// The coordinator's own start of `task`, as the page and the tools make it.
+fn coordinator_start(repo: &Repo, store: &OrchestrationStore, task: &Task) -> Result<(), String> {
+    let projects = serde_json::from_value(json!([
+        { "id": "project", "name": "Coordinator", "primary_path": repo.root },
+    ]))
+    .unwrap();
+    store
+        .start_worker(
+            Arc::new(ChatManager::default()),
+            &crate::workspaces::WorkspaceState::with_projects(projects),
+            "chat:master",
+            WorkerLaunch {
+                task_id: task.id.clone(),
+                agent: ChatAgent::Codex,
+                access: Access::Auto,
+                model: None,
+                effort: None,
+                new_worktree: None,
+                base_branch: String::new(),
+            },
+        )
+        .map(|_| ())
+}
+
 /// The guard folder is a file, so no lock can be saved in it.
 #[test]
 fn a_writer_is_not_admitted_while_the_coordinators_lock_cannot_be_saved() {
@@ -3910,42 +3934,88 @@ fn a_writer_is_not_admitted_while_the_coordinators_lock_cannot_be_saved() {
     let reader = prepare(&store, &reading, Access::Read).unwrap();
     report(&store, &reader, WorkerOutcome::Completed);
 
-    // The start the coordinator makes, which also settles the refused attempt.
-    let projects = serde_json::from_value(json!([
-        { "id": "project", "name": "Coordinator", "primary_path": repo.root },
-    ]))
-    .unwrap();
-    let why = store
-        .start_worker(
-            Arc::new(ChatManager::default()),
-            &crate::workspaces::WorkspaceState::with_projects(projects),
-            "chat:master",
-            WorkerLaunch {
-                task_id: writing.id.clone(),
-                agent: ChatAgent::Codex,
-                access: Access::Auto,
-                model: None,
-                effort: None,
-                new_worktree: None,
-                base_branch: String::new(),
-            },
-        )
-        .unwrap_err();
+    let why = coordinator_start(&repo, &store, &writing).unwrap_err();
     assert!(why.contains("write lock could not be saved"), "{why}");
     let data = store.inner.lock().unwrap().data.clone();
     assert!(coordinator_holds(&data).is_empty());
-    assert!(data
+    // The host's storage failed, not the task: the attempt and the task wait
+    // for the coordinator, nothing is scheduled, and no retry was used.
+    let attempts: Vec<_> = data
         .attempts
         .values()
         .filter(|attempt| attempt.task_id == writing.id)
-        .all(|attempt| attempt.status == AttemptStatus::Failed));
+        .collect();
+    assert_eq!(attempts.len(), 1);
+    assert_eq!(attempts[0].status, AttemptStatus::Blocked);
+    assert!(attempts[0].execution.next_retry_at.is_none());
+    assert!(attempts[0]
+        .execution
+        .latest_error
+        .as_ref()
+        .is_some_and(|error| error.message.contains("write lock could not be saved")));
+    let task = stored(&store, &writing);
+    assert_eq!(task.status, TaskStatus::Blocked);
+    assert_eq!(task.retries_used, 0);
+    assert_eq!(retry::counted(&data, &task), None);
 
+    // The next start, once the folder can be written, is a first start.
     std::fs::remove_file(&guard).unwrap();
+    let again = prepare(&store, &writing, Access::Auto).unwrap();
+    assert!(again.retry.is_none(), "{:?}", again.retry);
+    assert_eq!(stored(&store, &writing).retries_used, 0);
+    report(&store, &again, WorkerOutcome::Completed);
     let next = task_for(&store, &run, None);
     prepare(&store, &next, Access::Auto).unwrap();
     let edit = json!({ "file_path": format!("{folder}/file") });
     let base = crate::write_guard::base_in(&guard, "chat:master");
     assert!(crate::write_guard::check(Some(&base), &folder, "Edit", &edit).is_some());
+}
+
+/// A start that is a retry and is refused for the host's storage gives the
+/// retry back, so the task keeps the budget its real failure left it; a real
+/// failure still counts.
+#[test]
+fn a_refused_admission_is_not_charged_as_a_retry_but_a_real_failure_is() {
+    let repo = Repo::new();
+    setup(&repo, WorkspaceMode::Direct);
+    let profile = crate::test_dir::TestDir::new("holds-unsaved-retry");
+    let store = OrchestrationStore::load(profile.0.join("orchestrations.json"));
+    let folder = chat_worktree(&repo);
+    let run = chat_run(&store, &repo, &folder);
+    let task = task_for(&store, &run, None);
+
+    let first = prepare(&store, &task, Access::Auto).unwrap();
+    report(&store, &first, WorkerOutcome::Failed);
+    assert_eq!(stored(&store, &task).retries_used, 0);
+    let owed = || {
+        let data = store.inner.lock().unwrap().data.clone();
+        let task = data.tasks.get(&task.id).unwrap().clone();
+        retry::counted(&data, &task)
+    };
+    assert!(owed().is_some(), "the real failure is owed");
+
+    // Refused twice in a row: still one failure, never a spent budget.
+    let guard = profile.0.join("guard");
+    std::fs::remove_dir_all(&guard).unwrap();
+    std::fs::write(&guard, "in the way").unwrap();
+    for _ in 0..3 {
+        let why = coordinator_start(&repo, &store, &task).unwrap_err();
+        assert!(why.contains("write lock could not be saved"), "{why}");
+        assert_eq!(stored(&store, &task).retries_used, 0);
+        assert!(owed().is_some(), "the earlier failure is still owed");
+    }
+
+    // The next start that is admitted pays for the real failure, once.
+    std::fs::remove_file(&guard).unwrap();
+    let second = prepare(&store, &task, Access::Auto).unwrap();
+    assert_eq!(second.retry.as_ref().and_then(|r| r.number), Some(1));
+    assert_eq!(stored(&store, &task).retries_used, 1);
+
+    // And a real failure after it counts as it always did.
+    report(&store, &second, WorkerOutcome::Failed);
+    let third = prepare(&store, &task, Access::Auto).unwrap();
+    assert_eq!(third.retry.as_ref().and_then(|r| r.number), Some(2));
+    assert_eq!(stored(&store, &task).retries_used, 2);
 }
 
 #[test]

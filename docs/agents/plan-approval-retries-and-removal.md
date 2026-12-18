@@ -169,6 +169,12 @@ person stopped did not fail. So:
   (`retry::counted`, `retry::started`): the coordinator's, the host's
   dispatch of a check that was reopened, the host's own recovery. At
   `retry::RETRY_LIMIT` (2) the door refuses in `retry::RETRIES_USED`'s words.
+  A start the host refuses because it could not save the coordinator's write
+  lock (`execution::block_unadmitted`, error kind `host-unsaved`) is not a
+  failure of the task: the attempt and the task are `Blocked` for the
+  coordinator, no auto-restart is scheduled, the retry it reserved is given
+  back, and `retry::counted` looks past it. Other admission refusals are still
+  charged.
   A new way to start a task goes through that door, so it is counted; a new
   way to get a failed task going again that is not a start (as
   `reopen_task` and `supersede` are) asks `retry::allows` first, and a

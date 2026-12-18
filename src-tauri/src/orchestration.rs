@@ -1562,9 +1562,8 @@ impl OrchestrationStore {
         let result = self.mutate_locked(&mut inner, None, |data| {
             let out = change(data)?;
             if coordinator_holds(data) != before {
-                self.publish_holds(data).map_err(|error| {
-                    format!("The worker was not admitted: the coordinator's write lock could not be saved ({error}).")
-                })?;
+                self.publish_holds(data)
+                    .map_err(|error| format!("{ADMISSION_UNSAVED} ({error})."))?;
             }
             Ok(out)
         });
@@ -3596,7 +3595,11 @@ impl OrchestrationStore {
                 attempt.is_worktree = is_worktree;
             }
             let run_id = attempt.run_id.clone();
-            execution::fail_dispatch(data, attempt_id, &reason);
+            if execution::is_unsaved_admission(&reason) {
+                execution::block_unadmitted(data, attempt_id, &reason);
+            } else {
+                execution::fail_dispatch(data, attempt_id, &reason);
+            }
             Ok(run_id)
         })?;
         announce(&run_id, "worker_failed");
@@ -5576,6 +5579,12 @@ fn keeps_to_handoff(
     Ok(())
 }
 
+/// How the refusal begins when the coordinator's write lock could not be
+/// saved (`mutate_admitting`). The host's storage failed, not the task, so
+/// the attempt it refuses uses no retry (`execution::block_unadmitted`).
+const ADMISSION_UNSAVED: &str =
+    "The worker was not admitted: the coordinator's write lock could not be saved";
+
 /// By coordinator chat, the folders one of its run's workers is writing now.
 fn coordinator_holds(data: &Stored) -> BTreeMap<String, Vec<crate::write_guard::Hold>> {
     let mut holds: BTreeMap<String, Vec<crate::write_guard::Hold>> = BTreeMap::new();
@@ -5598,6 +5607,29 @@ fn coordinator_holds(data: &Stored) -> BTreeMap<String, Vec<crate::write_guard::
                 .push(crate::write_guard::Hold {
                     root: workspace.plan.checkout_root.clone(),
                     task: task.title.clone(),
+                });
+        }
+    }
+    // A batch's process is started before it claims anything, and it claims
+    // in its own first act. Until the claim is saved it holds no task, so the
+    // lock above does not exist yet: its own guard keeps it from writing in
+    // the folder it was given, from before it can run (`start_batch_chat`
+    // saves this before it starts it) until its claim is made or it ends.
+    for batch in &data.batches {
+        let Some(launch) = data.batch_launches.get(&batch.id) else {
+            continue;
+        };
+        let key = &launch.worker_chat_key;
+        let unclaimed = !data.attempts.values().any(|a| a.worker_chat_key == *key);
+        let alive = batch.status == batches::BatchStatus::Claiming
+            || data.worker_processes.contains_key(key);
+        if launch.started && launch.launch.access != Access::Read && unclaimed && alive {
+            holds
+                .entry(key.clone())
+                .or_default()
+                .push(crate::write_guard::Hold {
+                    root: launch.plan.checkout_root.clone(),
+                    task: crate::write_guard::UNCLAIMED.into(),
                 });
         }
     }

@@ -195,3 +195,52 @@ fn a_lock_that_is_not_there_holds_nothing() {
     let base = base_in(&dir.0, "chat:lead");
     assert_eq!(holds(&base), Ok(Vec::new()));
 }
+
+/// A write aimed at the held folder from a folder that is not held, by any
+/// way Git is told which repository to use: option or variable, in either
+/// order, with `-C` before or after. The same words aimed at an unheld
+/// folder run.
+#[test]
+fn a_git_write_aimed_at_the_held_folder_from_outside_is_refused() {
+    let held = held_folder();
+    let (root, beside) = (&held.root, &held.beside);
+    let aimed = |target: &str| -> Vec<String> {
+        vec![
+            format!("git --git-dir={target}/.git --work-tree={target} commit -m x"),
+            format!("git --work-tree={target} --git-dir={target}/.git commit -m x"),
+            format!("git --git-dir {target}/.git commit -m x"),
+            format!("git --work-tree {target} reset --hard"),
+            format!("git -C {target} commit -m x"),
+            format!("git -c core.worktree={target} commit -m x"),
+            format!("GIT_DIR={target}/.git git commit -m x"),
+            format!("GIT_WORK_TREE={target} git reset --hard"),
+            format!("GIT_DIR={target}/.git GIT_WORK_TREE={target} git add -A"),
+            format!("env GIT_DIR={target}/.git git commit -m x"),
+            format!("export GIT_DIR={target}/.git; git commit -m x"),
+            format!("GIT_DIR={target}/.git; git commit -m x"),
+            format!("export GIT_WORK_TREE={target} && git checkout -- ."),
+            format!("sh -c 'GIT_DIR={target}/.git git commit -m x'"),
+            format!("GIT_COMMON_DIR={target}/.git git worktree prune"),
+        ]
+    };
+    for command in aimed(root) {
+        let why = shell(&held, beside, &command).unwrap_or_else(|| panic!("{command} ran"));
+        assert!(why.contains("Fix the parser"), "{command}: {why}");
+    }
+    // The control: the same commands at a folder nobody holds.
+    for command in aimed(beside) {
+        assert_eq!(shell(&held, beside, &command), None, "{command}");
+    }
+    // A variable that was unset, or an option that overrides it, aims elsewhere.
+    for command in [
+        format!("export GIT_DIR={root}/.git; unset GIT_DIR; git -C {beside} commit -m x"),
+        format!("GIT_DIR={root}/.git git --git-dir={beside}/.git --work-tree={beside} commit -m x"),
+    ] {
+        assert_eq!(shell(&held, beside, &command), None, "{command}");
+    }
+    // A read of it is still a read.
+    assert_eq!(
+        shell(&held, beside, &format!("GIT_DIR={root}/.git git log")),
+        None
+    );
+}

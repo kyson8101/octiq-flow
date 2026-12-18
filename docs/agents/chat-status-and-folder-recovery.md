@@ -154,7 +154,19 @@ missing. The order:
   It refuses `git worktree add` and `move`, and refuses a writing `git` command
   in a held folder, then runs the real `git`, whose path was resolved at launch
   (`OCTIQ_REAL_GIT`). No repository is exempt, one in the temporary folder
-  included: `--git-dir` can name any project from anywhere. The host's own
+  included: `--git-dir` can name any project from anywhere. The repository a
+  `git` run reads is chosen the way git chooses it: `-C` (all of them, in
+  order), `--git-dir` / `--work-tree`, the `GIT_DIR`, `GIT_WORK_TREE` and
+  `GIT_COMMON_DIR` variables (from the shim's own environment, from `NAME=value
+  git …` and from earlier `export` / `unset` in the same script), and
+  `-c core.worktree=`. A relative path is read against the folder after every
+  `-C`. Any one of them aimed at a held folder makes the command a write there
+  (`write_guard::git_in`); other routes (`GIT_CONFIG_*`, say) are not read.
+  When the shim cannot be written (`git_shim::for_launch`) the chat still
+  starts: the diagnostics log gets `git-shim-missing` with the reason on every
+  launch, the chat gets one `octiq_git_guard_off` notice (drawn as a notice
+  line), and the agent is owed `MISSING_NOTE` on its next prompt (a start with
+  no prompt keeps it for the first one that has). The host's own
   worktrees never pass the shim: where the first `git` on `PATH` is a shim (a
   test run by an agent), the host uses the one behind it
   (`git_shim::host_git`). A test that makes a worktree does the same.
@@ -166,7 +178,12 @@ missing. The order:
   sides: a lock that is there but cannot be read or parsed refuses the
   coordinator's writes (reads still run), and a writer is admitted
   (`mutate_admitting`: the lease and a batch claim) only after the lock is
-  saved.
+  saved. A batch's worker process is no exception: before it is spawned the
+  lock is saved under the worker's own chat key, naming `write_guard::UNCLAIMED`
+  (`mark_batch_started`; a refused save refuses the start), and it lasts until
+  the claim creates attempts (the coordinator's lock then takes over) or the
+  process lease is gone. Like every hold it bars what the hooks and the shim
+  see, not what the OS would allow.
 - **The person's own `!` command** is theirs: it is noted where their message
   arrives (`dispatch.rs`) and, for that turn, the hooks let through exactly that
   command and the shim the same `git` subcommand with the same arguments.

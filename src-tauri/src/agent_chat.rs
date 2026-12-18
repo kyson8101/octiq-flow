@@ -4359,6 +4359,11 @@ fn start_session_with_recovery(
         }
         (prompt, _) => (prompt, visible_prompt),
     };
+    // The `git` in front of every agent's own, and the guard files it and the
+    // Claude hook read (`git_shim`, `write_guard`). One that cannot be
+    // written does not stop the chat: the chat says so, and the prompt below
+    // carries the line that tells the agent (`git_shim::for_launch`).
+    let git_shim = crate::git_shim::for_launch(agent, &key);
     // A chat whose folder was put back or changed since its last turn: the
     // agent is told on the prompt that follows, once (`chat_recover`). Taken
     // only when there is a prompt to carry it, and only once nothing above
@@ -4588,9 +4593,7 @@ fn start_session_with_recovery(
     if let Some(fence) = &recovery_fence {
         fence.check()?;
     }
-    // The `git` in front of every agent's own, and the guard files it and the
-    // Claude hook read (`git_shim`, `write_guard`).
-    let shim = crate::git_shim::ensure().map_or_else(String::new, |dir| {
+    let shim = git_shim.map_or_else(String::new, |dir| {
         crate::git_shim::launch_prefix(&dir, cfg!(windows))
     });
     // The person's `!` command, if this launch's prompt is one: noted before

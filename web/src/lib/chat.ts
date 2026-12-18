@@ -1185,7 +1185,7 @@ function reduceEvent(state: ChatState, raw: unknown, now: number, source: "live"
   // moved the chat before starting the agent (`chat_recover.rs`). It says what
   // it did on a line of its own, and where the chat runs from now. So does the
   // person's one move into a new worktree (`chat_move.rs`).
-  if (type === "octiq_chat_recovered" || type === "octiq_chat_moved") {
+  if (type === "octiq_chat_recovered" || type === "octiq_chat_moved" || type === "octiq_git_guard_off") {
     const text = asStr(e.text);
     const cwd = asStr(e.cwd) || state.cwd;
     if (!text) return cwd === state.cwd ? state : { ...state, cwd };
@@ -1195,7 +1195,7 @@ function reduceEvent(state: ChatState, raw: unknown, now: number, source: "live"
       messages: [
         ...state.messages,
         {
-          id: `${type === "octiq_chat_moved" ? "moved" : "recovered"}-${state.messages.length}`,
+          id: `${type === "octiq_chat_moved" ? "moved" : type === "octiq_git_guard_off" ? "guard-off" : "recovered"}-${state.messages.length}`,
           role: "assistant",
           blocks: [{ kind: "notice", text }],
           streaming: false,

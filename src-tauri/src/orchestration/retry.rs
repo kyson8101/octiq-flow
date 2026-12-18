@@ -206,6 +206,12 @@ pub(super) fn counted(data: &Stored, task: &Task) -> Option<FailureKind> {
         return None;
     }
     let last = latest(data, task);
+    // The host could not admit that attempt (`execution::block_unadmitted`):
+    // it is no failure of the task. What is owed is what the start answered,
+    // and nothing when it answered none.
+    if let Some(unadmitted) = last.filter(|attempt| execution::ended_unadmitted(attempt)) {
+        return unadmitted.retry.as_ref().map(|retry| retry.after);
+    }
     match task.status {
         TaskStatus::Failed => Some(FailureKind::Failed),
         TaskStatus::Blocked => match last?.status {

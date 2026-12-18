@@ -109,6 +109,46 @@ fn a_write_in_a_held_folder_is_refused_and_a_read_is_not() {
     assert!(ask(&dir.0, Some(&guard), &from_outside).is_some());
 }
 
+/// The shim runs inside the agent's own process tree, so `GIT_DIR` and
+/// `GIT_WORK_TREE` it was started with aim a write like `--git-dir` does.
+#[test]
+fn a_write_aimed_at_a_held_folder_by_the_environment_is_refused() {
+    let repo = Repo::new();
+    let elsewhere = TestDir::new("shim-elsewhere");
+    let dir = TestDir::new("shim-hold-env");
+    let holds = vec![write_guard::Hold {
+        root: repo.root.clone(),
+        task: "Fix the parser".into(),
+    }];
+    write_guard::sync(&dir.0, &BTreeMap::from([("chat:lead".to_string(), holds)])).unwrap();
+    let guard = write_guard::base_in(&dir.0, "chat:lead");
+    let var = |name: &str, value: String| vec![(name.to_string(), value)];
+    let git_dir = format!("{}/.git", repo.root);
+    let run = |args: &str, env: &[(String, String)]| {
+        refusal_in(&words(args), &elsewhere.0, Some(&guard), env)
+    };
+
+    for env in [
+        var("GIT_DIR", git_dir.clone()),
+        var("GIT_WORK_TREE", repo.root.clone()),
+    ] {
+        let why = run("commit -m x", &env).unwrap_or_else(|| panic!("{env:?} ran"));
+        assert!(why.contains("Fix the parser"), "{why}");
+        // Option order does not matter, and an option names the folder too.
+        assert!(run("-C . commit -m x", &env).is_some());
+        assert_eq!(run("status", &env), None);
+    }
+    // The control: the same write with the variables at a folder nobody holds.
+    let free = elsewhere.0.to_string_lossy().into_owned();
+    assert_eq!(
+        run("commit -m x", &var("GIT_WORK_TREE", free.clone())),
+        None
+    );
+    // The option wins over the variable.
+    let option = format!("--git-dir={free}/.git --work-tree={free} commit -m x");
+    assert_eq!(run(&option, &var("GIT_DIR", git_dir)), None);
+}
+
 #[test]
 fn the_person_s_own_command_runs_through_the_shim() {
     let repo = Repo::new();
@@ -217,4 +257,57 @@ fn a_lock_that_cannot_be_read_refuses_a_git_write_and_not_a_read() {
     let why = ask(root, Some(&guard), "commit -am x").unwrap();
     assert!(why.contains("could not be read"), "{why}");
     assert_eq!(ask(root, Some(&guard), "status"), None);
+}
+
+/// A chat that starts while the shim cannot be written: the launch goes on
+/// without it, the person sees one notice, the agent is owed one line, and the
+/// reason reaches the diagnostics log. A second launch says none of it again.
+#[test]
+fn a_chat_starts_without_the_shim_and_says_so_once() {
+    use crate::agent_provider::AgentKind;
+    let key = "chat:shim-missing-once";
+    let why = "scratch: read-only folder".to_string();
+
+    assert_eq!(launched(AgentKind::Claude, key, Err(why.clone())), None);
+    assert_eq!(launched(AgentKind::Claude, key, Err(why.clone())), None);
+
+    let seen = crate::transcript::lines_holding(key, &[b"octiq_git_guard_off".as_slice()])
+        .expect("record readable");
+    assert_eq!(
+        seen.len(),
+        1,
+        "the notice is said once, not on every launch"
+    );
+
+    let (prompt, visible) =
+        crate::chat_recover::with_note(key, Some("hello".into()), Some("hello".into()));
+    let prompt = prompt.expect("prompt");
+    assert!(prompt.starts_with(MISSING_NOTE), "{prompt}");
+    assert_eq!(
+        prompt.matches(MISSING_NOTE).count(),
+        1,
+        "the agent is told once"
+    );
+    assert_eq!(visible.as_deref(), Some("hello"));
+
+    let log =
+        std::fs::read_to_string(crate::diagnostics::log_path().expect("home")).unwrap_or_default();
+    assert!(
+        log.lines()
+            .any(|l| l.contains(key) && l.contains("git-shim-missing") && l.contains(&why)),
+        "the reason is in the diagnostics log"
+    );
+
+    // The shim comes back: the chat is told again if it goes missing again.
+    assert_eq!(
+        launched(AgentKind::Claude, key, Ok(PathBuf::from("/shim"))),
+        Some(PathBuf::from("/shim"))
+    );
+    assert_eq!(launched(AgentKind::Claude, key, Err(why)), None);
+    assert_eq!(
+        crate::transcript::lines_holding(key, &[b"octiq_git_guard_off".as_slice()])
+            .expect("record readable")
+            .len(),
+        2
+    );
 }

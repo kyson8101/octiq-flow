@@ -1635,6 +1635,18 @@ describe("a chat whose folder was removed and recovered by the host", () => {
   });
 });
 
+describe("a chat started while the host's git guard could not be installed", () => {
+  it("shows the notice on a line of its own and keeps the folder", () => {
+    const text = "The git guard is off for this chat.";
+    const before = { ...emptyChat(), cwd: "/repos/app" };
+    const state = reduceChat(before, { type: "octiq_git_guard_off", text });
+    expect(state.messages).toHaveLength(1);
+    expect(state.messages[0]?.blocks).toEqual([{ kind: "notice", text }]);
+    expect(state.cwd).toBe("/repos/app");
+    expect(state.busy).toBe(false);
+  });
+});
+
 describe("a message taken back before the agent was given it", () => {
   // OctiqFlow's own event: the words never reached an agent, so there is
   // nothing here either provider could report. It exists at all because the

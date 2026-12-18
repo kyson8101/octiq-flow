@@ -31,11 +31,18 @@ fn shim_dir() -> Option<PathBuf> {
 /// out of date. Its folder, or `None` when it could not be written: a chat
 /// starts all the same, with the other guards.
 pub(crate) fn ensure() -> Option<PathBuf> {
+    ensure_why().ok()
+}
+
+/// `ensure`, with the reason when there is no shim.
+pub(crate) fn ensure_why() -> Result<PathBuf, String> {
     static WRITING: Mutex<()> = Mutex::new(());
-    let _one = WRITING.lock().ok()?;
-    let exe = std::env::current_exe().ok()?;
+    let _one = WRITING
+        .lock()
+        .map_err(|_| "the shim lock is poisoned".to_string())?;
+    let exe = std::env::current_exe().map_err(|why| format!("the server's own path: {why}"))?;
     let exe = exe.to_string_lossy();
-    let dir = shim_dir()?;
+    let dir = shim_dir().ok_or("there is no home folder")?;
     let mut files = vec![(dir.join("git"), sh_shim(&exe, cfg!(windows)))];
     if cfg!(windows) {
         files.push((dir.join("git.cmd"), cmd_shim(&exe)));
@@ -48,7 +55,7 @@ pub(crate) fn ensure() -> Option<PathBuf> {
             std::fs::write(&path, &text).map_err(|e| format!("{}: {e}", path.display()))
         }) {
             eprintln!("[guard] the git shim could not be written: {why}");
-            return None;
+            return Err(why);
         }
         #[cfg(unix)]
         {
@@ -56,7 +63,62 @@ pub(crate) fn ensure() -> Option<PathBuf> {
             let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755));
         }
     }
-    Some(dir)
+    Ok(dir)
+}
+
+/// What the agent is told of a chat that starts without the shim.
+pub(crate) const MISSING_NOTE: &str = "[OctiqFlow] The git guard is off for this chat: the host could not install its git shim, so `git worktree add` is not refused here. Do not create or move a git worktree; the person makes it.";
+
+/// What the person is shown of it, in short words.
+fn missing_notice(why: &str) -> String {
+    format!("Git worktree guard is off for this chat: the git shim could not be written ({why}). The agent was told not to create worktrees.")
+}
+
+/// Chats already told the shim is missing, until it is back.
+fn told() -> &'static Mutex<std::collections::HashSet<String>> {
+    static TOLD: OnceLock<Mutex<std::collections::HashSet<String>>> = OnceLock::new();
+    TOLD.get_or_init(Default::default)
+}
+
+/// The shim a launch of `key` puts in front of its agent's `PATH`. When it
+/// cannot be written the chat still starts: the person sees one notice in the
+/// chat and the agent is owed the line saying so on its next prompt, both once
+/// until the shim is written again; every launch asks `ensure` afresh, and the
+/// reason is in the diagnostics log each time.
+pub(crate) fn for_launch(agent: crate::agent_provider::AgentKind, key: &str) -> Option<PathBuf> {
+    launched(agent, key, ensure_why())
+}
+
+/// `for_launch` for a shim that was, or was not, written.
+fn launched(
+    agent: crate::agent_provider::AgentKind,
+    key: &str,
+    shim: Result<PathBuf, String>,
+) -> Option<PathBuf> {
+    match shim {
+        Ok(dir) => {
+            told().lock().unwrap_or_else(|e| e.into_inner()).remove(key);
+            Some(dir)
+        }
+        Err(why) => {
+            crate::diagnostics::record(agent, key, "git-shim-missing", &why);
+            let first = told()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(key.to_string());
+            if first {
+                crate::chat_recover::append_note(key, MISSING_NOTE.to_string());
+                crate::agent_chat::record_chat_event(
+                    key,
+                    serde_json::json!({
+                        "type": "octiq_git_guard_off",
+                        "text": missing_notice(&why),
+                    }),
+                );
+            }
+            None
+        }
+    }
 }
 
 /// A Windows path as Git Bash reads it: `/c/…`.
@@ -189,7 +251,29 @@ fn as_typed(typed: &[String], asked: &[String]) -> bool {
 
 /// Why this invocation may not run. `guard` is the chat's guard files.
 pub(crate) fn refusal(args: &[String], cwd: &Path, guard: Option<&Path>) -> Option<String> {
-    let git = write_guard::git(args, cwd);
+    refusal_in(args, cwd, guard, &[])
+}
+
+/// The repository selection a process carries in its own environment.
+fn selection_env() -> Vec<(String, String)> {
+    ["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR"]
+        .iter()
+        .filter_map(|name| {
+            std::env::var_os(name).map(|value| (name.to_string(), value.to_string_lossy().into()))
+        })
+        .collect()
+}
+
+/// `refusal` for a run whose environment selects `env`: `GIT_DIR` and
+/// `GIT_WORK_TREE` aim a command at a folder as `--git-dir` and `--work-tree`
+/// do.
+pub(crate) fn refusal_in(
+    args: &[String],
+    cwd: &Path,
+    guard: Option<&Path>,
+    env: &[(String, String)],
+) -> Option<String> {
+    let git = write_guard::git_in(args, cwd, env);
     if !git.writes {
         return None;
     }
@@ -239,7 +323,7 @@ pub fn main(args: Vec<OsString>) -> i32 {
         .collect::<Vec<_>>();
     let cwd = std::env::current_dir().unwrap_or_default();
     let guard = write_guard::from_env();
-    if let Some(why) = refusal(&words, &cwd, guard.as_deref()) {
+    if let Some(why) = refusal_in(&words, &cwd, guard.as_deref(), &selection_env()) {
         eprintln!("{why}");
         return 128;
     }

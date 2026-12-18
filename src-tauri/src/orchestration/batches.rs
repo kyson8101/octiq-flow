@@ -778,6 +778,40 @@ impl OrchestrationStore {
         }
     }
 
+    /// The promise that a process will exist for `batch`, made before it
+    /// does. The guard that keeps the process from writing before it claims
+    /// is saved in the same step (`coordinator_holds`): one that cannot be
+    /// saved refuses the start, so no process is made, and none writes.
+    fn mark_batch_started(&self, batch: &Batch, runtime: &BatchLaunch) -> Result<(), String> {
+        self.mutate_admitting(|data| {
+            if !data
+                .batches
+                .iter()
+                .any(|b| b.id == batch.id && b.status == BatchStatus::Claiming)
+                || matches!(
+                    data.runs[&batch.run_id].status,
+                    RunStatus::Stopped | RunStatus::Closed
+                )
+            {
+                return Err("The batch ended before its worker could start.".into());
+            }
+            let launch = data
+                .batch_launches
+                .get_mut(&batch.id)
+                .ok_or("The batch disappeared.")?;
+            launch.started = true;
+            launch.launching = true;
+            data.worker_processes.insert(
+                runtime.worker_chat_key.clone(),
+                scheduling::ProcessLease {
+                    run_id: batch.run_id.clone(),
+                    launching: true,
+                },
+            );
+            Ok(())
+        })
+    }
+
     fn start_batch_chat(
         &self,
         chats: Arc<ChatManager>,
@@ -875,33 +909,7 @@ impl OrchestrationStore {
         }
         let prompt = format!("You are the worker for OctiqFlow agent batch {} in run {}. The host owns this workspace and branch. Before doing task work call orchestration_batch_claim with the head task ID plus any candidates you choose to settle together, at most six tasks. The head is required. The tool returns an attemptId for EACH task: settle each separately with orchestration_worker_report. For a task whose card lists acceptance criteria, that report carries `criteria`: one {{id, passes, evidence}} for each line of card.acceptance, with ids A1, A2 and so on in order; a completed report is refused unless it answers every one. Unclaimed tasks stay queued. Work in {} on branch {}. Do not switch branches, create another worktree, push, deploy or restart. All task instructions and acceptance gates remain in effect.{briefs}\n\nRun objective: {}\n\nHEAD TASK (full):\n{}\n\nQUEUED CANDIDATES (full):\n{}", batch.id, batch.run_id, runtime.plan.cwd, batch.branch, run.objective,
             serde_json::to_string_pretty(head).map_err(|e| e.to_string())?, serde_json::to_string_pretty(&candidates).map_err(|e| e.to_string())?);
-        self.mutate(|data| {
-            if !data
-                .batches
-                .iter()
-                .any(|b| b.id == batch.id && b.status == BatchStatus::Claiming)
-                || matches!(
-                    data.runs[&batch.run_id].status,
-                    RunStatus::Stopped | RunStatus::Closed
-                )
-            {
-                return Err("The batch ended before its worker could start.".into());
-            }
-            let launch = data
-                .batch_launches
-                .get_mut(&batch.id)
-                .ok_or("The batch disappeared.")?;
-            launch.started = true;
-            launch.launching = true;
-            data.worker_processes.insert(
-                runtime.worker_chat_key.clone(),
-                scheduling::ProcessLease {
-                    run_id: batch.run_id.clone(),
-                    launching: true,
-                },
-            );
-            Ok(())
-        })?;
+        self.mark_batch_started(batch, runtime)?;
         let started = crate::agent_chat::chat_start_user_impl(
             chats.clone(),
             runtime.worker_chat_key.clone(),

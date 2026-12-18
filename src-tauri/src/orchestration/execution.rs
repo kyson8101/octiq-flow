@@ -537,6 +537,61 @@ pub(super) fn fail_dispatch(data: &mut Stored, id: &str, reason: &str) {
     fail(data, id, classify(reason, now), now);
 }
 
+/// What an attempt's `latest_error` says when the host could not save the
+/// coordinator's write lock for it: the host's storage, not the task.
+pub(super) const HOST_UNSAVED: &str = "host-unsaved";
+
+/// Whether `reason` is the refusal `mutate_admitting` gives when the lock
+/// could not be saved.
+pub(super) fn is_unsaved_admission(reason: &str) -> bool {
+    reason.starts_with(ADMISSION_UNSAVED)
+}
+
+/// Whether `attempt` ended because the host could not admit it, whatever the
+/// task did: such an attempt is not a failure of the task.
+pub(super) fn ended_unadmitted(attempt: &Attempt) -> bool {
+    attempt
+        .execution
+        .latest_error
+        .as_ref()
+        .is_some_and(|error| error.kind == HOST_UNSAVED)
+}
+
+/// Settle an attempt the host refused to admit because it could not save the
+/// coordinator's write lock. The task is blocked for its coordinator with the
+/// reason, nothing is scheduled to start it again, and the retry the start
+/// used, if it was one, is given back: the next reservation is charged as if
+/// this one never happened (`retry::counted` looks past this attempt).
+pub(super) fn block_unadmitted(data: &mut Stored, id: &str, reason: &str) {
+    let now = now_ms();
+    let error = ExecutionError {
+        kind: HOST_UNSAVED.into(),
+        message: bounded(reason),
+        at: now,
+        retryable: false,
+    };
+    if !fail(data, id, error, now) {
+        return;
+    }
+    let Some(attempt) = data.attempts.get_mut(id) else {
+        return;
+    };
+    attempt.status = AttemptStatus::Blocked;
+    let (task_id, run_id) = (attempt.task_id.clone(), attempt.run_id.clone());
+    let paid = attempt
+        .retry
+        .as_ref()
+        .filter(|retry| retry.by != retry::RetryBy::Person)
+        .and_then(|retry| retry.number);
+    if let Some(task) = data.tasks.get_mut(&task_id) {
+        task.status = TaskStatus::Blocked;
+        if paid.is_some() {
+            task.retries_used = task.retries_used.saturating_sub(1);
+        }
+    }
+    recompute_run(data, &run_id);
+}
+
 pub(super) fn fail(data: &mut Stored, id: &str, error: ExecutionError, now: i64) -> bool {
     let Some(before) = data.attempts.get(id).cloned() else {
         return false;

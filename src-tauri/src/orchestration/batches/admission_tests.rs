@@ -478,3 +478,130 @@ fn a_later_stop_is_not_bypassed_by_a_queued_persons_start() {
     let inner = store.inner.lock().unwrap();
     assert!(queue(&inner.data, "agent_test").is_empty());
 }
+
+/// What the worker's own guard says to a write in the folder it was given.
+fn worker_write(store: &OrchestrationStore, key: &str, root: &str) -> Option<String> {
+    let dir = store
+        .path
+        .as_deref()
+        .and_then(Path::parent)
+        .unwrap()
+        .join("guard");
+    let base = crate::write_guard::base_in(&dir, key);
+    crate::write_guard::check(
+        Some(&base),
+        root,
+        "Write",
+        &json!({ "file_path": format!("{root}/file") }),
+    )
+}
+
+/// A batch's process is started before its claim. Its own guard says no
+/// write in the folder from before it exists until the claim is made, and a
+/// guard that cannot be saved means no process.
+#[test]
+fn a_batch_process_cannot_write_before_its_claim_is_saved() {
+    let home = TestDir::new("batch-preclaim");
+    let _profile = crate::profile::started_in(&home);
+    let capped = Settings {
+        host_cap: Some(1),
+        ..settings()
+    };
+    crate::scheduling::save(capped.clone()).unwrap();
+    let store = Arc::new(OrchestrationStore::load(home.join("orchestrations.json")));
+    let run = super::super::tests::run(&store);
+    let head = assigned(&store, &run, 1);
+    store.sync_agent_queue().unwrap();
+    let (batch, runtime) = store.begin_batch("agent_test", &capped).unwrap().unwrap();
+    let (key, root) = (&runtime.worker_chat_key, &runtime.plan.checkout_root);
+    let guard = home.join("guard");
+    let projects = WorkspaceState::with_projects(vec![serde_json::from_value(json!({
+        "id": "workspace", "name": "Project", "primary_path": home.to_string_lossy(), "paths": []
+    }))
+    .unwrap()]);
+
+    // The guard cannot be saved: the start is refused and nothing was marked.
+    std::fs::write(&guard, "in the way").unwrap();
+    let why = store.mark_batch_started(&batch, &runtime).unwrap_err();
+    assert!(why.contains("write lock could not be saved"), "{why}");
+    {
+        let inner = store.inner.lock().unwrap();
+        assert!(!inner.data.batch_launches[&batch.id].started);
+        assert!(!inner.data.worker_processes.contains_key(key));
+        assert!(coordinator_holds(&inner.data).is_empty());
+    }
+    std::fs::remove_file(&guard).unwrap();
+
+    // Saved before the process can run: it may not write until it claims.
+    store.mark_batch_started(&batch, &runtime).unwrap();
+    let why = worker_write(&store, key, root).expect("a write before the claim ran");
+    assert!(why.contains("has not claimed"), "{why}");
+
+    // A refused claim leaves no writer: the process stays barred until it
+    // is ended, and the claim made no attempt.
+    store
+        .mutate(|data| {
+            let task = data.tasks.get_mut(&head.id).unwrap();
+            task.worker.as_mut().unwrap().effort = Some("low".into());
+            task.approved = Some(approval::Approved::of(
+                None,
+                task,
+                approval::FixedBy::Plan,
+                now_ms(),
+            ));
+            Ok(())
+        })
+        .unwrap();
+    assert!(store
+        .batch_claim(&projects, key, vec![head.id.clone()])
+        .is_err());
+    store.refresh_holds(&store.inner.lock().unwrap().data.clone());
+    assert!(worker_write(&store, key, root).is_some(), "refused claim");
+    assert!(store
+        .inner
+        .lock()
+        .unwrap()
+        .data
+        .attempts
+        .values()
+        .all(|attempt| attempt.worker_chat_key != *key));
+    // Once its process is gone the folder is not held for it.
+    store
+        .mutate(|data| {
+            data.worker_processes.remove(key);
+            Ok(())
+        })
+        .unwrap();
+    store.refresh_holds(&store.inner.lock().unwrap().data.clone());
+    assert_eq!(worker_write(&store, key, root), None);
+}
+
+/// The claim that is made frees the worker and locks the coordinator.
+#[test]
+fn a_claim_swaps_the_workers_wait_for_the_coordinators_lock() {
+    let home = TestDir::new("batch-claim-swap");
+    let _profile = crate::profile::started_in(&home);
+    let capped = Settings {
+        host_cap: Some(1),
+        ..settings()
+    };
+    crate::scheduling::save(capped.clone()).unwrap();
+    let store = Arc::new(OrchestrationStore::load(home.join("orchestrations.json")));
+    let run = super::super::tests::run(&store);
+    let head = assigned(&store, &run, 1);
+    store.sync_agent_queue().unwrap();
+    let (batch, runtime) = store.begin_batch("agent_test", &capped).unwrap().unwrap();
+    let (key, root) = (&runtime.worker_chat_key, &runtime.plan.checkout_root);
+    let projects = WorkspaceState::with_projects(vec![serde_json::from_value(json!({
+        "id": "workspace", "name": "Project", "primary_path": home.to_string_lossy(), "paths": []
+    }))
+    .unwrap()]);
+    store.mark_batch_started(&batch, &runtime).unwrap();
+    assert!(worker_write(&store, key, root).is_some());
+    let claim = store
+        .batch_claim(&projects, key, vec![head.id.clone()])
+        .unwrap();
+    assert_eq!(claim.len(), 1);
+    assert_eq!(worker_write(&store, key, root), None);
+    assert!(worker_write(&store, &run.coordinator_chat_key, root).is_some());
+}

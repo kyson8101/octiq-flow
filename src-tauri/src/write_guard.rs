@@ -231,7 +231,17 @@ pub(crate) fn unread(why: &str) -> String {
     )
 }
 
+/// The `task` of a hold that is not a writer's but a batch process's own wait
+/// for its claim: the process may write nothing until it has made it.
+pub(crate) const UNCLAIMED: &str = "batch-claim-pending";
+
 pub(crate) fn locked(hold: &Hold) -> String {
+    if hold.task == UNCLAIMED {
+        return format!(
+            "Refused: this batch has not claimed its tasks, so nothing is written in {} yet. Call orchestration_batch_claim with the head task first.",
+            hold.root
+        );
+    }
     format!(
         "Refused: the task \"{}\" is writing in {}, and one writer works in a folder at a time. Keep reading and coordinating, and make your change after it settles. Do not write there by another way.",
         hold.task, hold.root
@@ -255,7 +265,7 @@ fn written<'a>(cwd: &str, tool: &str, input: &Value, holds: &'a [Hold]) -> Optio
         });
     }
     match input.get("command")? {
-        Value::String(script) => script_writes(script, cwd, holds, DEPTH),
+        Value::String(script) => script_writes(script, cwd, Vec::new(), holds, DEPTH),
         Value::Array(words) => {
             let command = Simple {
                 words: words
@@ -265,7 +275,7 @@ fn written<'a>(cwd: &str, tool: &str, input: &Value, holds: &'a [Hold]) -> Optio
                     .collect(),
                 writes: Vec::new(),
             };
-            command_writes(&command, &mut cwd.clone(), holds, DEPTH)
+            command_writes(&command, &mut cwd.clone(), &mut Vec::new(), holds, DEPTH)
         }
         _ => None,
     }
@@ -274,12 +284,52 @@ fn written<'a>(cwd: &str, tool: &str, input: &Value, holds: &'a [Hold]) -> Optio
 fn script_writes<'a>(
     script: &str,
     mut cwd: PathBuf,
+    mut env: Vec<(String, String)>,
     holds: &'a [Hold],
     depth: usize,
 ) -> Option<&'a Hold> {
     commands(script)
         .iter()
-        .find_map(|command| command_writes(command, &mut cwd, holds, depth))
+        .find_map(|command| command_writes(command, &mut cwd, &mut env, holds, depth))
+}
+
+/// `NAME=value` as a shell reads an assignment.
+fn assignment(word: &str) -> Option<(String, String)> {
+    let (name, value) = word.split_once('=')?;
+    (!name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))
+        .then(|| (name.to_string(), value.to_string()))
+}
+
+/// The assignments that stand in front of the program (`GIT_DIR=x git ...`,
+/// `env GIT_DIR=x git ...`), which `unwrapped` drops.
+fn assigned_before(words: &[String]) -> Vec<(String, String)> {
+    let kept = unwrapped(words).len();
+    words[..words.len() - kept]
+        .iter()
+        .filter_map(|word| assignment(word))
+        .collect()
+}
+
+/// Keep what a shell would keep after this command: `NAME=value` and
+/// `export NAME=value` set it for the commands after, `unset NAME` drops it.
+fn remember_env(words: &[String], env: &mut Vec<(String, String)>) {
+    let words = &words[words.len() - unwrapped(words).len()..];
+    let set = |env: &mut Vec<(String, String)>, name: String, value: String| {
+        env.retain(|(have, _)| *have != name);
+        env.push((name, value));
+    };
+    let Some((first, rest)) = words.split_first() else {
+        return;
+    };
+    match program(first).as_str() {
+        "export" | "declare" | "typeset" | "readonly" | "local" => {
+            for (name, value) in rest.iter().filter_map(|word| assignment(word)) {
+                set(env, name, value);
+            }
+        }
+        "unset" => env.retain(|(have, _)| !rest.contains(have)),
+        _ => {}
+    }
 }
 
 /// `path` under one of the held folders.
@@ -290,6 +340,7 @@ pub(crate) fn held<'a>(path: &Path, holds: &'a [Hold]) -> Option<&'a Hold> {
 fn command_writes<'a>(
     command: &Simple,
     cwd: &mut PathBuf,
+    env: &mut Vec<(String, String)>,
     holds: &'a [Hold],
     depth: usize,
 ) -> Option<&'a Hold> {
@@ -304,6 +355,18 @@ fn command_writes<'a>(
         }
     }
     let words = unwrapped(&command.words);
+    // A bare `NAME=value` or an `export`/`unset` reaches what follows.
+    let mut here = env.clone();
+    for (name, value) in assigned_before(&command.words) {
+        here.retain(|(have, _)| *have != name);
+        here.push((name, value));
+    }
+    if words.is_empty() {
+        // Only assignments: they are the shell's own from now on.
+        *env = here;
+        return None;
+    }
+    remember_env(&command.words, env);
     let (first, rest) = words.split_first()?;
     // `command -v rm` only looks a program up.
     if command.words.first().is_some_and(|w| w == "command")
@@ -319,11 +382,11 @@ fn command_writes<'a>(
     }
     if depth > 0 {
         if let Some(script) = inner_script(&name, rest) {
-            return script_writes(&script, cwd.clone(), holds, depth - 1);
+            return script_writes(&script, cwd.clone(), here, holds, depth - 1);
         }
     }
     let (from, args) = if name == "git" {
-        let git = git(rest, cwd);
+        let git = git_in(rest, cwd, &here);
         if !git.writes {
             return None;
         }
@@ -360,8 +423,30 @@ pub(crate) struct Git {
 }
 
 pub(crate) fn git(words: &[String], cwd: &Path) -> Git {
+    git_in(words, cwd, &[])
+}
+
+/// The repository selection `env` makes for a `git` run, as it reads them:
+/// the first of `NAMES` that is set. The last assignment of a name wins.
+fn selected(env: &[(String, String)], name: &str) -> Option<String> {
+    env.iter()
+        .rev()
+        .find(|(have, _)| have == name)
+        .map(|(_, value)| value.clone())
+}
+
+/// `git(words, cwd)` for a run whose environment is `env` (only
+/// `GIT_DIR`, `GIT_WORK_TREE` and `GIT_COMMON_DIR` are read). Which repository
+/// and checkout it acts in is what Git itself would decide with every option
+/// applied, in any order: `-C` moves to its folder first, whatever is given
+/// before or after, and then a relative `--git-dir`, `--work-tree` or variable
+/// is read from there. An option wins over its variable, and either wins over
+/// `-c core.worktree`.
+pub(crate) fn git_in(words: &[String], cwd: &Path, env: &[(String, String)]) -> Git {
     let mut dir = cwd.to_path_buf();
-    let mut others = Vec::new();
+    let mut git_dir: Option<String> = None;
+    let mut work_tree: Option<String> = None;
+    let mut configured_tree: Option<String> = None;
     let mut at = 0;
     while let Some(word) = words.get(at) {
         let next = words.get(at + 1);
@@ -372,16 +457,28 @@ pub(crate) fn git(words: &[String], cwd: &Path) -> Git {
                 }
                 at += 2;
             }
-            "-c" | "--namespace" | "--attr-source" | "--config-env" | "--super-prefix"
+            "-c" => {
+                if let Some(value) = next.and_then(|pair| pair.strip_prefix("core.worktree=")) {
+                    configured_tree = Some(value.to_string());
+                }
+                at += 2;
+            }
+            "--namespace" | "--attr-source" | "--config-env" | "--super-prefix"
             | "--shallow-file" => at += 2,
-            "--git-dir" | "--work-tree" => {
-                others.extend(next.cloned());
+            "--git-dir" => {
+                git_dir = next.cloned().or(git_dir);
+                at += 2;
+            }
+            "--work-tree" => {
+                work_tree = next.cloned().or(work_tree);
                 at += 2;
             }
             option if option.starts_with('-') => {
                 if let Some((name, path)) = option.split_once('=') {
-                    if matches!(name, "--git-dir" | "--work-tree") {
-                        others.push(path.to_string());
+                    match name {
+                        "--git-dir" => git_dir = Some(path.to_string()),
+                        "--work-tree" => work_tree = Some(path.to_string()),
+                        _ => {}
                     }
                 }
                 at += 1;
@@ -392,7 +489,20 @@ pub(crate) fn git(words: &[String], cwd: &Path) -> Git {
     let subcommand = words.get(at).cloned().unwrap_or_default();
     let args = words.get(at + 1..).unwrap_or_default().to_vec();
     let mut dirs = vec![dir.clone()];
-    dirs.extend(others.iter().map(|path| resolve(&dir, path)));
+    let chosen = [
+        git_dir.or_else(|| selected(env, "GIT_DIR")),
+        work_tree
+            .or_else(|| selected(env, "GIT_WORK_TREE"))
+            .or(configured_tree),
+        selected(env, "GIT_COMMON_DIR"),
+    ];
+    dirs.extend(
+        chosen
+            .iter()
+            .flatten()
+            .filter(|path| !path.is_empty())
+            .map(|path| resolve(&dir, path)),
+    );
     let adds_worktree = subcommand == "worktree"
         && args
             .first()

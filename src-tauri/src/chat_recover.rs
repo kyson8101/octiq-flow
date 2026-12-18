@@ -704,6 +704,20 @@ pub(crate) fn owe_note(key: &str, note: String) {
         .insert(key.to_string(), note);
 }
 
+/// `owe_note` that keeps a line already owed: the two go on one prompt.
+pub(crate) fn append_note(key: &str, note: String) {
+    let mut notes = notes().lock().unwrap_or_else(|e| e.into_inner());
+    match notes.get_mut(key) {
+        Some(owed) => {
+            owed.push_str("\n\n");
+            owed.push_str(&note);
+        }
+        None => {
+            notes.insert(key.to_string(), note);
+        }
+    }
+}
+
 fn notes() -> &'static Mutex<HashMap<String, String>> {
     static NOTES: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
     NOTES.get_or_init(Default::default)
