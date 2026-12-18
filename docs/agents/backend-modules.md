@@ -79,6 +79,16 @@ Moved verbatim from AGENTS.md on 2026-11-24.
   enforces both for shell commands. See **A chat has at most one worktree, and
   only the person makes it** in `chat-status-and-folder-recovery.md`.
 - `fsbrowse.rs` — file browser listing and reads.
+- `weekly_review.rs` — the weekly lead review: a once-a-minute tick opens one
+  new chat per lead at the weekly slot, run as that lead and seeded with a
+  digest the host builds from the ledger and the vault. The intent (chat id and
+  a stable turn id) is saved before anything is created, so a crash never makes
+  a second chat. State: `<profile dir>/weekly-review.json`. Tests are in
+  `weekly_review/tests.rs`. `memory_archive.rs` (move old dated entries to an
+  archive note, archive confirmed before removal) and `skill_propose.rs` (a
+  skill into `~/.claude/skills` through `paths::home_dir()`) are the tools its
+  prompt names; all three writes wait for the person's Allow. See **The weekly
+  lead review** in `docs/agents-mode.md`.
 - `memory.rs` — what this app holds in RAM, and which chat or terminal holds it.
   One `ps` sweep, then a walk DOWN from the server's own pid, carrying the
   nearest claimed ancestor: a chat claims its pid (`ChatManager::chat_pids`), a

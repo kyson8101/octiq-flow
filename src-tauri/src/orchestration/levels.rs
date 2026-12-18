@@ -692,5 +692,104 @@ impl OrchestrationStore {
     }
 }
 
+/// One task an agent worked on in a window, as the ledger's own rows say it
+/// (`OrchestrationStore::week_facts`). Nothing here is an agent's word: a
+/// status, a verdict, a count and an award are all written by the host.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TaskFact {
+    pub task_id: String,
+    pub run_id: String,
+    pub title: String,
+    /// The agent that ran the task's latest attempt in the window.
+    pub agent_id: String,
+    pub agent_name: String,
+    pub status: TaskStatus,
+    pub kind: TaskKind,
+    pub verdict: Option<Verdict>,
+    pub retries_used: u32,
+    /// Attempts started or changed inside the window.
+    pub attempts: u32,
+    /// How it ended, when it did not end well: `failed`, `blocked`,
+    /// `check_failed`. Worked out from the rows, never read from a worker.
+    pub failure: Option<&'static str>,
+    pub accepted: bool,
+    pub xp: u64,
+    /// The newest time any attempt in the window changed.
+    pub last_at: i64,
+}
+
+impl OrchestrationStore {
+    /// Every task with an attempt that started or changed at or after
+    /// `since_ms`, hot and cold runs alike (memory holds both), for
+    /// `agent_ids` only. Newest first. A pure read of the ledger.
+    pub fn week_facts(&self, since_ms: i64, agent_ids: &[String]) -> Result<Vec<TaskFact>, String> {
+        let inner = self.inner.lock().map_err(|error| error.to_string())?;
+        if let Some(error) = &inner.load_error {
+            return Err(error.clone());
+        }
+        let data = &inner.data;
+        let mut latest: BTreeMap<&str, &Attempt> = BTreeMap::new();
+        let mut counts: BTreeMap<&str, u32> = BTreeMap::new();
+        for attempt in data.attempts.values() {
+            let touched = attempt.created_at.max(attempt.updated_at);
+            if touched < since_ms {
+                continue;
+            }
+            *counts.entry(attempt.task_id.as_str()).or_default() += 1;
+            let newer = latest.get(attempt.task_id.as_str()).is_none_or(|seen| {
+                (attempt.number, touched) > (seen.number, seen.created_at.max(seen.updated_at))
+            });
+            if newer {
+                latest.insert(attempt.task_id.as_str(), attempt);
+            }
+        }
+        let mut out = Vec::new();
+        for (task_id, attempt) in latest {
+            let Some(task) = data.tasks.get(task_id) else {
+                continue;
+            };
+            let Some(owner) = attempt.assignee.as_ref().or(task.assignee.as_ref()) else {
+                continue;
+            };
+            if !agent_ids.iter().any(|id| *id == owner.id) {
+                continue;
+            }
+            let failure = if task.status == TaskStatus::Failed
+                || attempt.status == AttemptStatus::Failed
+            {
+                Some("failed")
+            } else if task.status == TaskStatus::Blocked {
+                Some("blocked")
+            } else if task.status == TaskStatus::Completed && task.verdict == Some(Verdict::Fail) {
+                Some("check_failed")
+            } else {
+                None
+            };
+            out.push(TaskFact {
+                task_id: task.id.clone(),
+                run_id: task.run_id.clone(),
+                title: task.title.clone(),
+                agent_id: owner.id.clone(),
+                agent_name: owner.name.clone(),
+                status: task.status,
+                kind: task.kind,
+                verdict: task.verdict,
+                retries_used: task.retries_used,
+                attempts: counts.get(task_id).copied().unwrap_or(0),
+                failure,
+                accepted: task.acceptance.is_some(),
+                xp: data.xp_awards.get(task_id).map_or(0, |award| award.xp),
+                last_at: attempt.created_at.max(attempt.updated_at),
+            });
+        }
+        out.sort_by(|a, b| {
+            b.last_at
+                .cmp(&a.last_at)
+                .then_with(|| a.task_id.cmp(&b.task_id))
+        });
+        Ok(out)
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod tests;

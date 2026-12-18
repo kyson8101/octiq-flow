@@ -5438,6 +5438,11 @@ export default function App() {
               agentsMode={agentsMode}
               onAgentsMode={changeAgentsMode}
               onFeedback={() => setFeedbackOpen(true)}
+              onOpenChat={(chatId) => {
+                setAppSettings(false);
+                setSettingsSection("projects");
+                onOpenChat.current({ conversationId: chatId, projectId: null });
+              }}
               initialSection={settingsSection}
               onClose={() => { setAppSettings(false); setSettingsSection("projects"); }}
             />

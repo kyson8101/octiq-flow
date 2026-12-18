@@ -1605,17 +1605,36 @@ const VAULT_TOOLS = [
   vaultTool("patch", "Replace one exact text match in an existing note, preserving the rest. Refuses ambiguous matches or stale revisions. Reuse requestId only for an identical retry.", { ...VAULT_CHANGE, oldText: { type: "string", minLength: 1 }, newText: { type: "string" } }, ["path", "oldText", "newText", "expectedRevision", "requestId"], false),
   vaultTool("move", "Move/rename a Markdown note within the vault without overwriting another note. Use only for requested reorganisation. Wiki-links in other notes are not rewritten; repair relevant links separately.", { ...VAULT_CHANGE, newPath: VAULT_PATH }, ["path", "newPath", "expectedRevision", "requestId"], false),
   vaultTool("archive", "Move a note into the vault's recoverable .octiq-vault-trash folder. Never permanently deletes. Use only when the person requested removal or archiving, not as automatic cleanup.", VAULT_CHANGE, ["path", "expectedRevision", "requestId"], false),
-  vaultTool("agent_memory_read", "Agents mode: read your own working memory, or a direct report's by passing their name as agent. OctiqFlow knows which registered agent you are from this chat. Without startLine it returns the header, the Lessons section and the newest dated entries, and says how many older entries it left out (olderEntriesFrom); pass startLine to page the whole note from that line. An empty result means nothing is recorded yet.", { agent: { type: "string", description: "A direct report's name. Omit for your own memory." }, startLine: { type: "integer", minimum: 1, description: "Read the raw note from this line, 400 lines at most. Omit for Lessons plus the newest entries." } }),
+  vaultTool("agent_memory_read", "Agents mode: read your own working memory, or that of an agent under you (your direct reports and their reports) by passing the name as agent. OctiqFlow knows which registered agent you are from this chat. Without startLine it returns the header, the Lessons section and the newest dated entries, and says how many older entries it left out (olderEntriesFrom); pass startLine to page the whole note from that line. An empty result means nothing is recorded yet.", { agent: { type: "string", description: "The name of an agent under you, up to two levels down. Omit for your own memory." }, startLine: { type: "integer", minimum: 1, description: "Read the raw note from this line, 400 lines at most. Omit for Lessons plus the newest entries." } }),
   vaultTool("agent_memory_append", "Agents mode: add one dated entry to your own working memory. Record only what your future self needs: a decision and why, a gotcha, how something works, what to pick up next. Never a task log. Only a result whose receipt status is saved means the entry was written; OctiqFlow then shows the update in this chat. After a failure or timeout, retry with the same requestId, never a new one.", { text: { type: "string", minLength: 1, maxLength: 4000 }, date: { type: "string", description: "Today's local date, YYYY-MM-DD." }, requestId: VAULT_CHANGE.requestId }, ["text", "requestId"], false),
   vaultTool("receipt", "Look up this chat's durable write receipt after a timeout or uncertain result. saved confirms the operation at the recorded revision; needs_review requires inspecting the note. Do not blindly retry an append with a new ID.", { id: { type: "string", description: "Receipt ID returned by the write operation or its error." } }, ["id"]),
 ];
-/** Rewriting your own Lessons waits on the person's card, so an orchestration
- *  worker, whose attempt is not paused for one, is not offered it. The host
- *  refuses one from a worker too. */
-const VAULT_LESSONS = vaultTool("agent_memory_lessons", "Agents mode: propose the whole new Lessons section of your own working memory: what still holds from your dated entries (decisions and why, gotchas, how things work), short, never a task log. It replaces the current section; your dated entries are never changed. The person approves or declines it on a card in this chat; only a result with status saved means it was saved. A decline or an unanswered card changes nothing. A lesson that holds for every agent in the project belongs in a proposed change to the project's AGENTS.md instead.", {
+/** Rewriting Lessons, archiving entries and writing a skill each wait on the
+ *  person's card, so an orchestration worker, whose attempt is not paused for
+ *  one, is not offered them. The host refuses one from a worker too. */
+const VAULT_AGENT = { agent: { type: "string", description: "The name of an agent under you, up to two levels down. Omit for your own memory." } };
+const VAULT_LESSONS = vaultTool("agent_memory_lessons", "Agents mode: propose the whole new Lessons section of your own working memory, or of an agent under you (agent): what still holds from its dated entries (decisions and why, gotchas, how things work), short, never a task log. It replaces the current section; the dated entries are never changed. The person approves or declines it on a card in this chat that names whose memory it is; only a result with status saved means it was saved. A decline or an unanswered card changes nothing. A lesson that holds for every agent in the project belongs in a proposed change to the project's AGENTS.md instead.", {
+  ...VAULT_AGENT,
   lessons: { type: "string", minLength: 1, maxLength: 6000, description: "The whole new Lessons section, without its heading. Markdown; use ### or lists, never # or ## headings." },
 }, ["lessons"], false);
-const vaultTools = (worker) => (worker ? VAULT_TOOLS : [...VAULT_TOOLS, VAULT_LESSONS]);
+const VAULT_ARCHIVE = vaultTool("agent_memory_archive", "Agents mode: propose moving the old dated entries of your own working memory, or of an agent under you (agent), to memory-archive.md beside the note, once its Lessons hold what they taught. before is a day (YYYY-MM-DD): entries dated before it move, word for word. Entries from the last 14 days are never archived, and a before that would reach one is refused. The person sees the count, the date range and the first lines on a card; only a result with status saved means it moved. The entries are copied and confirmed in the archive first, then removed from the note; the Lessons and the header stay.", {
+  ...VAULT_AGENT,
+  before: { type: "string", description: "Archive entries dated before this day, YYYY-MM-DD (the day itself is kept)." },
+}, ["before"], false);
+/** Named without the vault_ prefix: a skill is not a vault note. */
+const SKILL_PROPOSE = {
+  name: "skill_propose",
+  description: "Agents mode: propose a reusable procedure as a skill in the person's user-global ~/.claude/skills/<name>/SKILL.md. Only for a procedure that will be used again, never a one-off or a task log. You supply name (kebab-case), description (one line: when to use it) and body (the steps); the host writes the frontmatter. The person sees the whole file on a card and nothing is written unless they allow it. A skill that exists is refused unless replace is true, and then the card shows the old file beside the new one. Only a result with status saved means it was written.",
+  inputSchema: { type: "object", properties: {
+    name: { type: "string", minLength: 1, maxLength: 64, description: "kebab-case: lower-case letters, digits and single hyphens." },
+    description: { type: "string", minLength: 1, maxLength: 500, description: "One line: what the skill does and when to use it." },
+    body: { type: "string", minLength: 1, maxLength: 16000, description: "The skill's Markdown body, without frontmatter." },
+    replace: { type: "boolean", description: "True to replace an existing skill of that name." },
+  }, required: ["name", "description", "body"], additionalProperties: false },
+  annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
+};
+const CARD_TOOLS = new Set([VAULT_LESSONS, VAULT_ARCHIVE, SKILL_PROPOSE]);
+const vaultTools = (worker) => (worker ? VAULT_TOOLS : [...VAULT_TOOLS, ...CARD_TOOLS]);
 
 const FEEDBACK_STATUS = { type: "string", enum: ["new", "triaged", "in_progress", "resolved", "dismissed"] };
 function feedbackTool(name, description, properties, required = []) {
@@ -1856,7 +1875,7 @@ async function handle(msg) {
           return reply(msg.id, { outcome: error?.outcome, isError: true, content: [{ type: "text", text: error instanceof Error ? error.message : "The feedback operation failed." }] });
         }
       }
-      if (String(msg.params?.name || "").startsWith("vault_")) {
+      if (String(msg.params?.name || "").startsWith("vault_") || msg.params?.name === SKILL_PROPOSE.name) {
         const tool = vaultTools(IS_WORKER).find((candidate) => candidate.name === msg.params.name);
         if (!CHAT_KEY || !tool) {
           return reply(msg.id, { isError: true, outcome: hostOutcome("validation"), content: [{ type: "text", text: "This vault tool requires an OctiqFlow chat." }] });
@@ -1878,10 +1897,11 @@ async function handle(msg) {
             .filter((key) => Object.hasOwn(supplied, key)).map((key) => [key, supplied[key]]));
           // A proposed Lessons section waits on the person's card: the wait
           // is this MCP's own, as for the agents tools.
-          const lessons = tool === VAULT_LESSONS;
-          if (lessons) args.waitSeconds = AGENT_WAIT_SECONDS;
-          const timeout = lessons ? (AGENT_WAIT_SECONDS + 30) * 1000 : 60 * 1000;
-          const result = await callHook("vault", msg.params.name.slice(6), args, timeout, "Memory Vault operation");
+          const card = CARD_TOOLS.has(tool);
+          if (card) args.waitSeconds = AGENT_WAIT_SECONDS;
+          const timeout = card ? (AGENT_WAIT_SECONDS + 30) * 1000 : 60 * 1000;
+          const action = tool === SKILL_PROPOSE ? tool.name : msg.params.name.slice(6);
+          const result = await callHook("vault", action, args, timeout, "Memory Vault operation");
           if (msg.params.name !== "vault_receipt" && result?.status && result.status !== "saved") {
             return reply(msg.id, { isError: true, content: [{ type: "text", text: JSON.stringify(result, null, 2) }] });
           }
