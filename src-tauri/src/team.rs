@@ -1802,13 +1802,13 @@ pub fn assignee_brief(
 
 /// How an agent's memory is described in its brief.
 pub fn memory_brief(agent: &TeamAgent, team: &[TeamAgent]) -> String {
-    let reports = direct_reports(team, &agent.id);
-    let managers = if reports.is_empty() {
+    let below: Vec<&TeamAgent> = subtree(team, &agent.id).into_iter().skip(1).collect();
+    let managers = if below.is_empty() {
         String::new()
     } else {
         format!(
-            " You may also read your direct reports' memories by passing their name as `agent`: {}.",
-            reports.iter().map(|a| a.name.as_str()).collect::<Vec<_>>().join(", ")
+            " You may also read your direct reports' memories, and theirs, by passing a name as `agent`: {}.",
+            below.iter().map(|a| a.name.as_str()).collect::<Vec<_>>().join(", ")
         )
     };
     format!(
@@ -1951,6 +1951,36 @@ pub fn ensure_memory(
     saved(receipt)
 }
 
+/// Make an agent's memory note only if it is missing, and touch nothing that
+/// is there: no relabel of a renamed agent's header. For a write the person
+/// approved on a card that said nothing about the header.
+pub fn create_memory_if_missing(
+    vault: &crate::memory_vault::Vault,
+    actor: &str,
+    agent: &TeamAgent,
+) -> Result<(), String> {
+    let path = note_of(agent)?;
+    let head = vault.call(
+        actor,
+        "read",
+        &serde_json::json!({ "path": path, "lineCount": 1 }),
+    );
+    if head.is_ok() {
+        return Ok(());
+    }
+    let receipt = vault.call(
+        actor,
+        "write",
+        &serde_json::json!({
+            "path": path,
+            "content": memory_seed(agent),
+            "mode": "create",
+            "requestId": format!("agent-memory-seed-{}", agent.id),
+        }),
+    )?;
+    saved(receipt)
+}
+
 fn saved(receipt: serde_json::Value) -> Result<(), String> {
     match receipt.get("status").and_then(|s| s.as_str()) {
         Some("saved") | None => Ok(()),
@@ -1958,7 +1988,32 @@ fn saved(receipt: serde_json::Value) -> Result<(), String> {
     }
 }
 
-/// Read one agent's memory: your own, or a direct report's when `who` names one.
+/// The agent a memory call is about: `me` when `who` is empty, else the
+/// registered agent called that, when it is `me` or sits in `me`'s subtree
+/// (`subtree`). A peer, a superior and anyone deeper are refused in words.
+pub fn subtree_target<'a>(
+    me: &'a TeamAgent,
+    team: &'a [TeamAgent],
+    who: Option<&str>,
+) -> Result<&'a TeamAgent, String> {
+    let Some(who) = who.map(str::trim).filter(|w| !w.is_empty()) else {
+        return Ok(me);
+    };
+    let found = team
+        .iter()
+        .find(|a| a.id == who || a.name.eq_ignore_ascii_case(who))
+        .ok_or_else(|| format!("No registered agent called {who}."))?;
+    if !in_subtree(team, &me.id, &found.id) {
+        return Err(format!(
+            "{} is not in your subtree. You can act on your own memory and on that of agents under you (your reports and their reports).",
+            found.name
+        ));
+    }
+    Ok(found)
+}
+
+/// Read one agent's memory: your own, or one in your subtree (your reports
+/// and their reports, `subtree`) when `who` names one.
 pub fn memory_read(
     vault: &crate::memory_vault::Vault,
     actor: &str,
@@ -1967,22 +2022,7 @@ pub fn memory_read(
     who: Option<&str>,
     start_line: Option<u64>,
 ) -> Result<serde_json::Value, String> {
-    let target = match who.map(str::trim).filter(|w| !w.is_empty()) {
-        None => me,
-        Some(who) => {
-            let found = team
-                .iter()
-                .find(|a| a.id == who || a.name.eq_ignore_ascii_case(who))
-                .ok_or_else(|| format!("No registered agent called {who}."))?;
-            if found.id != me.id && found.reports_to.as_deref() != Some(me.id.as_str()) {
-                return Err(format!(
-                    "{} does not report to you. You can read only your own memory and your direct reports'.",
-                    found.name
-                ));
-            }
-            found
-        }
-    };
+    let target = subtree_target(me, team, who)?;
     let path = note_of(target)?;
     // A page of the raw note when asked for one. Otherwise the note as it
     // should be loaded: its Lessons and its NEWEST entries, never the first
@@ -2277,6 +2317,40 @@ pub fn direct_reports<'a>(team: &'a [TeamAgent], manager: &str) -> Vec<&'a TeamA
     team.iter()
         .filter(|a| a.reports_to.as_deref() == Some(manager))
         .collect()
+}
+
+/// How many levels below an agent its subtree reaches: its reports and their
+/// reports. What a lead may read, curate and review (`subtree`).
+pub const SUBTREE_DEPTH: usize = 2;
+
+/// The agent `root` and every agent under it, at most `SUBTREE_DEPTH` levels
+/// down, `root` first and then level by level. A cycle in the roster (which
+/// the registry refuses) cannot make it loop: an agent is listed once.
+pub fn subtree<'a>(team: &'a [TeamAgent], root: &str) -> Vec<&'a TeamAgent> {
+    let mut out: Vec<&TeamAgent> = Vec::new();
+    let Some(top) = team.iter().find(|a| a.id == root) else {
+        return out;
+    };
+    out.push(top);
+    let mut level = vec![top];
+    for _ in 0..SUBTREE_DEPTH {
+        let mut next = Vec::new();
+        for manager in &level {
+            for report in direct_reports(team, &manager.id) {
+                if !out.iter().any(|seen| seen.id == report.id) {
+                    out.push(report);
+                    next.push(report);
+                }
+            }
+        }
+        level = next;
+    }
+    out
+}
+
+/// Whether `who` is `root` or sits within `SUBTREE_DEPTH` levels under it.
+pub fn in_subtree(team: &[TeamAgent], root: &str, who: &str) -> bool {
+    subtree(team, root).iter().any(|a| a.id == who)
 }
 
 /// Direct reports the host can actually assign work to. Lead-only models may

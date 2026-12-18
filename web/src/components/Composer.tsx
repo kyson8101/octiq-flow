@@ -533,6 +533,48 @@ export function Composer({
     requestAnimationFrame(() => area?.setSelectionRange(area.value.length, area.value.length));
   }
 
+  /** The touch bubble's press: sent as typed, through the same guards as send().
+   *  The suggestion counts as used, and is remembered, only once onSend has
+   *  succeeded. A false or a rejection puts the words back in the box (and
+   *  shows a rejection's reason) so they can be sent again, as send() does for
+   *  "/clear". A second press while the first is pending is dropped by an
+   *  in-flight set per chat; a late failure writes only into the box it was
+   *  sent from. */
+  const suggesting = useRef(new Set<string | undefined>());
+  async function sendSuggestion(value: string, id: string) {
+    if (disabled || pasteSaveFor(drafts.current, shownFor.current).pending) return;
+    const owner = shownFor.current, store = drafts.current;
+    if (suggesting.current.has(owner)) return;
+    suggesting.current.add(owner);
+    const keepForRetry = () => {
+      if (shownFor.current === owner && drafts.current === store) {
+        // Newer typing is the person's own; do not overwrite it.
+        if (!box.current.text) takeSuggestion(value);
+      } else {
+        const saved = store.take(owner);
+        store.keep(owner, saved.text || saved.attached.length ? saved : { text: value, attached: [] });
+      }
+    };
+    try {
+      if (await onSend(value, []) === false) { keepForRetry(); return; }
+      if (shownFor.current === owner && drafts.current === store) {
+        setDeclined(id);
+        rememberSent(value);
+      } else {
+        // The person has gone to another chat: only the sender's stored
+        // history changes. The chat on screen keeps its own history, recall
+        // and draft, and its offer is another suggestion, so a stale declined
+        // id would be harmless but is not set.
+        rememberStored(owner, value);
+      }
+    } catch (error) {
+      keepForRetry();
+      if (shownFor.current === owner) setAttachError(reason(error));
+    } finally {
+      suggesting.current.delete(owner);
+    }
+  }
+
   // Grow with the text, up to a few lines, then scroll inside.
   useEffect(() => {
     const el = areaRef.current;
@@ -893,6 +935,12 @@ export function Composer({
     areaRef.current?.focus();
   }, [focusOn, disabled]);
 
+  /** The stored history of a chat that is not on screen. */
+  function rememberStored(owner: string | undefined, value: string) {
+    const prev = loadHistory(owner);
+    if (prev[0] !== value) saveHistory(owner, [value, ...prev].slice(0, HISTORY_MAX));
+  }
+
   function rememberSent(value: string) {
     // A repeat of the last message does not stack in input history.
     setHistory((prev) => {
@@ -971,9 +1019,9 @@ export function Composer({
               <button
                 className="composer-suggest-take"
                 type="button"
-                aria-label={`Use suggestion: ${bubble.text}`}
+                aria-label={`Send suggestion: ${bubble.text}`}
                 onPointerDown={(e) => e.preventDefault()}
-                onClick={() => takeSuggestion(bubble.text)}
+                onClick={() => sendSuggestion(bubble.text, bubble.uuid || bubble.text)}
               >
                 <span className="composer-suggest-text">{bubble.text}</span>
               </button>

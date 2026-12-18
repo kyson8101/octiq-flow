@@ -232,6 +232,9 @@ fn each_adapter_owns_its_command_spelling() {
         // An agent's own Lessons, likewise on the host's one-off card
         // (`memory_lessons`).
         "vault_agent_memory_lessons",
+        // Archiving old entries and a skill: the same one-off cards.
+        "vault_agent_memory_archive",
+        "skill_propose",
         // A raise of the chat's access is asked on its own card too.
         "request_access",
     ] {

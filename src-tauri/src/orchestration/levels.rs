@@ -692,5 +692,141 @@ impl OrchestrationStore {
     }
 }
 
+/// One task an agent worked on in a window, as the ledger's own rows say it
+/// (`OrchestrationStore::week_facts`). Nothing here is an agent's word: a
+/// status, a verdict, a count and an award are all written by the host.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TaskFact {
+    pub task_id: String,
+    pub run_id: String,
+    pub title: String,
+    /// The agent that ran these attempts: one fact for each agent that ran
+    /// the task in the window.
+    pub agent_id: String,
+    pub agent_name: String,
+    pub status: TaskStatus,
+    pub kind: TaskKind,
+    pub verdict: Option<Verdict>,
+    pub retries_used: u32,
+    /// This agent's attempts started or changed inside the window.
+    pub attempts: u32,
+    /// How it ended, when it did not end well: `failed`, `blocked`,
+    /// `check_failed`. Worked out from the rows, never read from a worker.
+    pub failure: Option<&'static str>,
+    pub accepted: bool,
+    pub xp: u64,
+    /// The newest time any attempt in the window changed.
+    pub last_at: i64,
+}
+
+impl OrchestrationStore {
+    /// Every task with an attempt that started or changed at or after
+    /// `since_ms`, hot and cold runs alike (memory holds both), for
+    /// `agent_ids` only. Newest first. A pure read of the ledger.
+    pub fn week_facts(&self, since_ms: i64, agent_ids: &[String]) -> Result<Vec<TaskFact>, String> {
+        let inner = self.inner.lock().map_err(|error| error.to_string())?;
+        if let Some(error) = &inner.load_error {
+            return Err(error.clone());
+        }
+        let data = &inner.data;
+        // An attempt belongs to the agent that ran IT (`attempt.assignee`,
+        // else the task's own), so a task handed from A to B shows A's
+        // attempts under A and B's under B.
+        let owner_of = |attempt: &Attempt, task: &Task| -> Option<(String, String)> {
+            attempt
+                .assignee
+                .as_ref()
+                .or(task.assignee.as_ref())
+                .map(|owner| (owner.id.clone(), owner.name.clone()))
+        };
+        // (task, agent) -> its newest attempt in the window and how many.
+        let mut groups: BTreeMap<(&str, String), (&Attempt, String, u32)> = BTreeMap::new();
+        // The task's newest attempt of all, whoever ran it: the task's own
+        // outcome (blocked, check failed) belongs to its owner.
+        let mut newest: BTreeMap<&str, (&Attempt, i64)> = BTreeMap::new();
+        for attempt in data.attempts.values() {
+            let touched = attempt.created_at.max(attempt.updated_at);
+            if touched < since_ms {
+                continue;
+            }
+            let Some(task) = data.tasks.get(attempt.task_id.as_str()) else {
+                continue;
+            };
+            let Some((owner_id, owner_name)) = owner_of(attempt, task) else {
+                continue;
+            };
+            let entry = groups
+                .entry((attempt.task_id.as_str(), owner_id))
+                .or_insert((attempt, owner_name, 0));
+            entry.2 += 1;
+            if (attempt.number, touched)
+                > (entry.0.number, entry.0.created_at.max(entry.0.updated_at))
+            {
+                entry.0 = attempt;
+            }
+            let later = newest
+                .get(attempt.task_id.as_str())
+                .is_none_or(|(seen, at)| (attempt.number, touched) > (seen.number, *at));
+            if later {
+                newest.insert(attempt.task_id.as_str(), (attempt, touched));
+            }
+        }
+        let mut out = Vec::new();
+        for ((task_id, owner_id), (attempt, owner_name, attempts)) in groups {
+            let Some(task) = data.tasks.get(task_id) else {
+                continue;
+            };
+            if !agent_ids.iter().any(|id| *id == owner_id) {
+                continue;
+            }
+            // The task's own end belongs to whoever ran its newest attempt.
+            let holds_task = newest
+                .get(task_id)
+                .is_some_and(|(last, _)| std::ptr::eq(*last, attempt));
+            let failure = if attempt.status == AttemptStatus::Failed {
+                Some("failed")
+            } else if !holds_task {
+                None
+            } else if task.status == TaskStatus::Failed {
+                Some("failed")
+            } else if task.status == TaskStatus::Blocked {
+                Some("blocked")
+            } else if task.status == TaskStatus::Completed && task.verdict == Some(Verdict::Fail) {
+                Some("check_failed")
+            } else {
+                None
+            };
+            out.push(TaskFact {
+                task_id: task.id.clone(),
+                run_id: task.run_id.clone(),
+                title: task.title.clone(),
+                // The award is the paid agent's alone: a task that went from
+                // A to B pays B, and A's row of it shows none.
+                xp: data
+                    .xp_awards
+                    .get(task_id)
+                    .filter(|award| award.agent_id == owner_id)
+                    .map_or(0, |award| award.xp),
+                agent_id: owner_id,
+                agent_name: owner_name,
+                status: task.status,
+                kind: task.kind,
+                verdict: task.verdict,
+                retries_used: task.retries_used,
+                attempts,
+                failure,
+                accepted: task.acceptance.is_some(),
+                last_at: attempt.created_at.max(attempt.updated_at),
+            });
+        }
+        out.sort_by(|a, b| {
+            b.last_at
+                .cmp(&a.last_at)
+                .then_with(|| a.task_id.cmp(&b.task_id))
+        });
+        Ok(out)
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod tests;

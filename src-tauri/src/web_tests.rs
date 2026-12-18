@@ -1745,23 +1745,32 @@ async fn a_worker_that_has_settled_still_cannot_propose_a_roster_or_lessons_chan
                     "{key} {action}"
                 );
         }
-        // Its own Lessons wait on the same card, behind the same check.
-        let lessons = json!({ "chatKey": key, "action": "agent_memory_lessons", "args": {
-                "lessons": "- Keep it short.",
-            } });
-        let (status, answer) = post_hook(&base, "vault", None, Some(&cap), lessons).await;
-        assert_eq!(status, 400, "{key}: {answer}");
-        assert_eq!(
-            answer["outcome"]["reasonClass"], "scope-refused",
-            "{answer}"
-        );
-        assert!(
-            answer["error"]
-                .as_str()
-                .unwrap()
-                .starts_with("An orchestration worker cannot rewrite its Lessons."),
-            "{key}: {answer}"
-        );
+        // Lessons, an archive and a skill wait on cards, behind the same check.
+        for (action, args) in [
+            (
+                "agent_memory_lessons",
+                json!({ "lessons": "- Keep it short." }),
+            ),
+            ("agent_memory_archive", json!({ "before": "2020-01-01" })),
+            (
+                "skill_propose",
+                json!({ "name": "x", "description": "d", "body": "b" }),
+            ),
+        ] {
+            let proposal = json!({ "chatKey": key, "action": action, "args": args });
+            let (status, answer) = post_hook(&base, "vault", None, Some(&cap), proposal).await;
+            assert_eq!(status, 400, "{key} {action}: {answer}");
+            assert_eq!(
+                answer["outcome"]["reasonClass"], "scope-refused",
+                "{answer}"
+            );
+            assert!(
+                answer["error"].as_str().unwrap().starts_with(
+                    "An orchestration worker cannot propose Lessons, an archive or a skill."
+                ),
+                "{key} {action}: {answer}"
+            );
+        }
         // Refused before anyone was asked: no card of this chat's waits.
         let waiting = serde_json::to_string(&crate::permission::pending()).unwrap();
         assert!(!waiting.contains(key.as_str()), "{key}: {waiting}");
@@ -2089,6 +2098,14 @@ fn a_room_seat_is_refused_the_two_memory_writes_and_no_other_vault_action() {
             (
                 "agent_memory_lessons",
                 "Only the chat's own agent can propose its Lessons. An additional agent in a room is one voice in the chat, not its registered agent.",
+            ),
+            (
+                "agent_memory_archive",
+                "Only the chat's own agent can propose archiving its memory entries. An additional agent in a room is one voice in the chat, not its registered agent.",
+            ),
+            (
+                "skill_propose",
+                "Only the chat's own agent can propose a skill. An additional agent in a room is one voice in the chat, not its registered agent.",
             ),
             (
                 "agent_memory_append",
