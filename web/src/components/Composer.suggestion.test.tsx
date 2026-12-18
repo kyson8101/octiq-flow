@@ -19,6 +19,7 @@ vi.stubGlobal("requestAnimationFrame", () => 0);
 
 import { Composer, MODELS, type Attachment } from "./Composer";
 import { Drafts } from "../lib/drafts";
+import { fakeLocalStorage } from "../lib/__fixtures__/fakeLocalStorage";
 import { pasteSaveFor } from "../lib/pasteStore";
 import { buttonLabels, byLabel, byTag, draw, elements, key, press, sets } from "../lib/__fixtures__/pressTree";
 
@@ -237,6 +238,28 @@ describe("a suggestion on a touch screen", () => {
     expect(reasonOf("late")).toBe(false);
     // The words wait in the chat they were typed in.
     expect(store.take("chat-a").text).toBe(suggestion.text);
+  });
+
+  it("a late success after the person changed chat updates only the sender's stored history", async () => {
+    onGlass();
+    const held = fakeLocalStorage();
+    held.set("octiq.v2.history:chat-a", JSON.stringify(["A older"]));
+    held.set("octiq.v2.history:chat-b", JSON.stringify(["B older"]));
+    let finish!: (ok: boolean) => void;
+    const onSend = vi.fn(() => new Promise<boolean>((resolve) => { finish = resolve; }));
+    const store = new Drafts<Attachment>();
+    const { tree } = box({ onSend, draftStore: store, session: "chat-a" });
+    press(bubbleOf(tree));
+    await flush();
+    for (const ref of refs) if (ref.current === "chat-a") ref.current = "chat-b";
+    finish(true);
+    await flush();
+    expect(JSON.parse(held.get("octiq.v2.history:chat-a")!)).toEqual([suggestion.text, "A older"]);
+    expect(JSON.parse(held.get("octiq.v2.history:chat-b")!)).toEqual(["B older"]);
+    // Nothing touched the chat on screen: no history update, no recall reset.
+    expect(sets.some((set) => typeof set.value === "function" || set.value === -1)).toBe(false);
+    expect(used()).toBe(false);
+    vi.stubGlobal("localStorage", undefined);
   });
 
   it("sends nothing when the chat takes nothing", () => {

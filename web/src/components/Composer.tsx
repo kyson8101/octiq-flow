@@ -557,8 +557,16 @@ export function Composer({
     };
     try {
       if (await onSend(value, []) === false) { keepForRetry(); return; }
-      setDeclined(id);
-      rememberSent(value);
+      if (shownFor.current === owner && drafts.current === store) {
+        setDeclined(id);
+        rememberSent(value);
+      } else {
+        // The person has gone to another chat: only the sender's stored
+        // history changes. The chat on screen keeps its own history, recall
+        // and draft, and its offer is another suggestion, so a stale declined
+        // id would be harmless but is not set.
+        rememberStored(owner, value);
+      }
     } catch (error) {
       keepForRetry();
       if (shownFor.current === owner) setAttachError(reason(error));
@@ -926,6 +934,12 @@ export function Composer({
     if (TYPES_ON_GLASS || disabled) return;
     areaRef.current?.focus();
   }, [focusOn, disabled]);
+
+  /** The stored history of a chat that is not on screen. */
+  function rememberStored(owner: string | undefined, value: string) {
+    const prev = loadHistory(owner);
+    if (prev[0] !== value) saveHistory(owner, [value, ...prev].slice(0, HISTORY_MAX));
+  }
 
   function rememberSent(value: string) {
     // A repeat of the last message does not stack in input history.
