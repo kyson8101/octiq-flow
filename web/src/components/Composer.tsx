@@ -534,14 +534,37 @@ export function Composer({
   }
 
   /** The touch bubble's press: sent as typed, through the same guards as send().
-   *  The bubble is offered only for an empty box with nothing attached, so
-   *  nothing is lost. It is marked used first, so a quick second tap finds no
-   *  bubble to send again. */
-  function sendSuggestion(value: string, id: string) {
+   *  The suggestion counts as used, and is remembered, only once onSend has
+   *  succeeded. A false or a rejection puts the words back in the box (and
+   *  shows a rejection's reason) so they can be sent again, as send() does for
+   *  "/clear". A second press while the first is pending is dropped by an
+   *  in-flight set per chat; a late failure writes only into the box it was
+   *  sent from. */
+  const suggesting = useRef(new Set<string | undefined>());
+  async function sendSuggestion(value: string, id: string) {
     if (disabled || pasteSaveFor(drafts.current, shownFor.current).pending) return;
-    setDeclined(id);
-    onSend(value, []);
-    rememberSent(value);
+    const owner = shownFor.current, store = drafts.current;
+    if (suggesting.current.has(owner)) return;
+    suggesting.current.add(owner);
+    const keepForRetry = () => {
+      if (shownFor.current === owner && drafts.current === store) {
+        // Newer typing is the person's own; do not overwrite it.
+        if (!box.current.text) takeSuggestion(value);
+      } else {
+        const saved = store.take(owner);
+        store.keep(owner, saved.text || saved.attached.length ? saved : { text: value, attached: [] });
+      }
+    };
+    try {
+      if (await onSend(value, []) === false) { keepForRetry(); return; }
+      setDeclined(id);
+      rememberSent(value);
+    } catch (error) {
+      keepForRetry();
+      if (shownFor.current === owner) setAttachError(reason(error));
+    } finally {
+      suggesting.current.delete(owner);
+    }
   }
 
   // Grow with the text, up to a few lines, then scroll inside.

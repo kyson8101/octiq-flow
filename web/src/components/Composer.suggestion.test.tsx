@@ -4,8 +4,12 @@
 import type { ComponentProps } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-vi.mock("react", async (original) =>
-  (await import("../lib/__fixtures__/pressTree")).withStubbedHooks(await original<typeof import("react")>()));
+// Every ref a draw makes, so a test can move the chat on screen.
+const refs = vi.hoisted(() => [] as { current: unknown }[]);
+vi.mock("react", async (original) => {
+  const stubbed = (await import("../lib/__fixtures__/pressTree")).withStubbedHooks(await original<typeof import("react")>());
+  return { ...stubbed, useRef: (value: unknown) => { const ref = { current: value }; refs.push(ref); return ref; } };
+});
 // The bridge opens a socket as its module loads; nothing here talks to it.
 vi.mock("../lib/bridge", () => ({ bridge: { invoke: async () => [], on: () => () => {}, state: "open" } }));
 vi.mock("../lib/useCommittedCallback", () => ({ useCommittedCallback: (fn: unknown) => fn }));
@@ -13,9 +17,13 @@ vi.mock("../lib/useCommittedCallback", () => ({ useCommittedCallback: (fn: unkno
 vi.mock("./Background", () => ({ BackgroundNote: () => null, useHasRunningJob: () => false }));
 vi.stubGlobal("requestAnimationFrame", () => 0);
 
-import { Composer, MODELS } from "./Composer";
+import { Composer, MODELS, type Attachment } from "./Composer";
+import { Drafts } from "../lib/drafts";
+import { pasteSaveFor } from "../lib/pasteStore";
 import { buttonLabels, byLabel, byTag, draw, elements, key, press, sets } from "../lib/__fixtures__/pressTree";
 
+/** Let the awaited send settle. */
+const flush = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
 const suggestion = { text: "run the tests", uuid: "s1" };
 /** The box's words are the composer's first state. */
 const TEXT = 0;
@@ -127,7 +135,7 @@ describe("a suggestion on a touch screen", () => {
     expect(buttonLabels(tree)).toContain("Dismiss suggestion");
   });
 
-  it("is sent by a press on the bubble, once, and the box stays empty", () => {
+  it("is sent by a press on the bubble, once, and the box stays empty", async () => {
     onGlass();
     const { tree, onSend } = box();
     const bubble = byLabel(tree, `Send suggestion: ${suggestion.text}`);
@@ -136,12 +144,99 @@ describe("a suggestion on a touch screen", () => {
     (bubble.props.onPointerDown as (e: unknown) => void)(down);
     expect(down.preventDefault).toHaveBeenCalled();
     press(bubble);
+    await flush();
     expect(onSend).toHaveBeenCalledTimes(1);
     expect(onSend).toHaveBeenCalledWith(suggestion.text, []);
     expect(filled()).toEqual([]);
     // Marked used, so the bubble is gone once drawn again.
     const [{ index, value }] = sets.filter((set) => set.value === suggestion.uuid);
     expect(buttonLabels(draw(Composer, baseProps(), { [index]: value }))).not.toContain("Dismiss suggestion");
+  });
+
+  // The bubble's own onClick is called directly: the guards are tested where
+  // they decide, not by the bubble being drawn or not.
+  const bubbleOf = (tree: Parameters<typeof byLabel>[0]) => byLabel(tree, `Send suggestion: ${suggestion.text}`);
+  const used = () => sets.some((set) => set.value === suggestion.uuid);
+  const reasonOf = (message: string) => sets.some((set) => set.value === message);
+
+  it("sends nothing while a paste is still being saved", async () => {
+    onGlass();
+    const store = new Drafts<Attachment>();
+    pasteSaveFor(store, "chat-a").pending = 1;
+    const { tree, onSend } = box({ draftStore: store, session: "chat-a" });
+    press(bubbleOf(tree));
+    await flush();
+    expect(onSend).not.toHaveBeenCalled();
+    expect(used()).toBe(false);
+  });
+
+  it("puts the words back in the box when onSend answers false", async () => {
+    onGlass();
+    const { tree } = box({ onSend: vi.fn(async () => false) });
+    press(bubbleOf(tree));
+    await flush();
+    expect(filled()).toEqual([suggestion.text]);
+    expect(used()).toBe(false);
+  });
+
+  it("puts the words back and shows the reason when onSend rejects, with nothing unhandled", async () => {
+    onGlass();
+    const unhandled = vi.fn();
+    const proc = (globalThis as unknown as { process: { on: (e: string, f: () => void) => void; off: (e: string, f: () => void) => void } }).process;
+    proc.on("unhandledRejection", unhandled);
+    const { tree } = box({ onSend: vi.fn(async () => { throw new Error("forget failed"); }) });
+    press(bubbleOf(tree));
+    await flush();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    proc.off("unhandledRejection", unhandled);
+    expect(filled()).toEqual([suggestion.text]);
+    expect(reasonOf("forget failed")).toBe(true);
+    expect(used()).toBe(false);
+    expect(unhandled).not.toHaveBeenCalled();
+  });
+
+  it("is used and remembered only after success, sent once, and the box stays empty", async () => {
+    onGlass();
+    let finish!: (ok: boolean) => void;
+    const onSend = vi.fn(() => new Promise<boolean>((resolve) => { finish = resolve; }));
+    const { tree } = box({ onSend });
+    press(bubbleOf(tree));
+    await flush();
+    expect(used()).toBe(false);
+    finish(true);
+    await flush();
+    expect(onSend).toHaveBeenCalledTimes(1);
+    expect(used()).toBe(true);
+    expect(filled()).toEqual([]);
+  });
+
+  it("a second press while the first is pending sends nothing more", async () => {
+    onGlass();
+    const onSend = vi.fn(() => new Promise<boolean>(() => {}));
+    const { tree } = box({ onSend });
+    press(bubbleOf(tree));
+    press(bubbleOf(tree));
+    await flush();
+    expect(onSend).toHaveBeenCalledTimes(1);
+  });
+
+  it("a late failure after the person changed chat does not write into the new chat's box", async () => {
+    onGlass();
+    let fail!: (error: Error) => void;
+    const onSend = vi.fn(() => new Promise<boolean>((_, reject) => { fail = reject; }));
+    const store = new Drafts<Attachment>();
+    const { tree } = box({ onSend, draftStore: store, session: "chat-a" });
+    press(bubbleOf(tree));
+    await flush();
+    // The chat on screen is now another one.
+    for (const ref of refs) if (ref.current === "chat-a") ref.current = "chat-b";
+    fail(new Error("late"));
+    await flush();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(filled()).toEqual([]);
+    expect(reasonOf("late")).toBe(false);
+    // The words wait in the chat they were typed in.
+    expect(store.take("chat-a").text).toBe(suggestion.text);
   });
 
   it("sends nothing when the chat takes nothing", () => {
