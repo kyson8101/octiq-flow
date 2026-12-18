@@ -173,8 +173,13 @@ person stopped did not fail. So:
   lock (`execution::block_unadmitted`, error kind `host-unsaved`) is not a
   failure of the task: the attempt and the task are `Blocked` for the
   coordinator, no auto-restart is scheduled, the retry it reserved is given
-  back, and `retry::counted` looks past it. Other admission refusals are still
-  charged.
+  back, and `retry::counted` looks past it. That ending is made in memory
+  first (`fail_preparation` takes `mutate_regardless` for this reason, never
+  a save-first `mutate`): when the ledger cannot be saved either, the block
+  and the refund still stand, the host says it `unsaved` and owes the save,
+  and the next reservation reads the refunded count. The reason stays the
+  admission refusal's own. Other admission refusals are still charged, and
+  are saved first as before.
   A new way to start a task goes through that door, so it is counted; a new
   way to get a failed task going again that is not a start (as
   `reopen_task` and `supersede` are) asks `retry::allows` first, and a

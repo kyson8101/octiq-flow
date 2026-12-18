@@ -4368,7 +4368,11 @@ fn start_session_with_recovery(
     // agent is told on the prompt that follows, once (`chat_recover`). Taken
     // only when there is a prompt to carry it, and only once nothing above
     // can still refuse this start.
-    let (prompt, visible_prompt) = crate::chat_recover::with_note(&key, prompt, visible_prompt);
+    // The line is on loan until the prompt is delivered: a start that is
+    // refused or fails below owes it again (`chat_recover::NoteLoan`).
+    let (prompt, visible_prompt, note_loan) =
+        crate::chat_recover::borrow_note_for_launch(&key, prompt, visible_prompt);
+    let mut note_loan = Some(note_loan);
 
     manager.admit_beside_writers(
         &session_key,
@@ -4831,6 +4835,10 @@ fn start_session_with_recovery(
     }
 
     if has_prompt && !provider.capabilities().input.accepts_stdin() {
+        // The prompt is in the launch line of a process that is running.
+        if let Some(loan) = note_loan.take() {
+            loan.confirm();
+        }
         record_delivery(&key, user_turn_id.as_deref(), "dispatched");
         crate::team::note_roster_delivered(&session_key, &wire_prompt);
     }
@@ -5719,6 +5727,7 @@ fn start_session_with_recovery(
                 let (wire_prompt, images) = (wire_prompt.to_string(), images.clone());
                 let (key, session_key) = (key.clone(), session_key.clone());
                 let user_turn_id = user_turn_id.clone();
+                let loan = note_loan.take();
                 // What the failure path needs if no thread can be made: the
                 // closure (and what it owns) is gone by then.
                 let on_failure = (
@@ -5743,6 +5752,7 @@ fn start_session_with_recovery(
                                 session_key: &session_key,
                                 turn_id: user_turn_id.as_deref(),
                             },
+                            loan,
                         );
                     });
                 if let Err(error) = spawned {
@@ -5762,15 +5772,20 @@ fn start_session_with_recovery(
                     );
                 }
             }
-            None => write_user_message(
-                &manager,
-                &session,
-                &wire_prompt,
-                &images,
-                &key,
-                &session_key,
-                user_turn_id.as_deref(),
-            )?,
+            None => {
+                write_user_message(
+                    &manager,
+                    &session,
+                    &wire_prompt,
+                    &images,
+                    &key,
+                    &session_key,
+                    user_turn_id.as_deref(),
+                )?;
+                if let Some(loan) = note_loan.take() {
+                    loan.confirm();
+                }
+            }
         }
     }
 
@@ -5808,6 +5823,7 @@ fn hand_over_first_turn(
     ready: &crate::codex_mcp_ready::McpReady,
     agent: ChatAgent,
     turn: FirstTurn<'_>,
+    note: Option<crate::chat_recover::NoteLoan>,
 ) {
     let held = crate::codex_mcp_ready::hold_first_turn(
         ready,
@@ -5843,6 +5859,13 @@ fn hand_over_first_turn(
             turn.turn_id,
         )
     };
+    // Given: the debt is paid. Stopped before the write or failed: `note`
+    // goes out of scope unconfirmed and the line is owed again.
+    if result.is_ok() {
+        if let Some(note) = note {
+            note.confirm();
+        }
+    }
     record_delivery(
         turn.key,
         turn.turn_id,
@@ -6009,13 +6032,22 @@ fn write_user_message_locked(
     // And the invariant of `Leaving`, for the same reason: a registered
     // agent that is being removed, or was, is not given another turn.
     session.not_leaving()?;
+    // A line the host owes this chat's agent (the shim is off, a folder was
+    // put back) goes in front of the first message that is really sent, on
+    // whichever door it comes through, and is paid only once that message is
+    // written: any refusal below leaves it owed. What the person typed stays
+    // the turn on the record; the echo is matched by turn id, not by text.
+    let note: crate::chat_recover::NoteLoan;
     let payload = if let Some(codex) = session.codex.as_mut() {
         let id = codex.request_id("turn");
-        let text = if codex.has_octiq_mcp {
+        let routed = if codex.has_octiq_mcp {
             routed_prompt(ChatAgent::Codex, text)
         } else {
             Cow::Borrowed(text)
         };
+        let (carried, loan) = crate::chat_recover::borrow_note(session_key, &routed);
+        note = loan;
+        let text = carried;
         let runtime = crate::agent_provider::codex_runtime_context(
             codex.model.as_deref(),
             codex.effort.as_deref(),
@@ -6035,8 +6067,10 @@ fn write_user_message_locked(
             runtime_context: &runtime,
         })
     } else {
+        let (carried, loan) = crate::chat_recover::borrow_note(session_key, text);
+        note = loan;
         provider_for(session.agent)
-            .user_message_payload(text, images)
+            .user_message_payload(&carried, images)
             .ok_or("this chat does not take more input")?
     };
     session
@@ -6047,6 +6081,7 @@ fn write_user_message_locked(
     let stdin = session.stdin.as_mut().expect("stdin checked above");
     writeln!(stdin, "{payload}").map_err(|e| e.to_string())?;
     stdin.flush().map_err(|e| e.to_string())?;
+    note.confirm();
     crate::team::note_roster_delivered(session_key, text);
     // Every turn this session is ever asked to do comes through here, so this
     // one line is the whole of "somebody is still using this chat".

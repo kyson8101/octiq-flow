@@ -52,6 +52,7 @@
 //! (`octiq_chat_recovered`), and the agent is told on its next prompt: its
 //! folder was recreated, committed work is intact, uncommitted work is not.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, OnceLock};
@@ -732,25 +733,99 @@ fn take_note(key: &str) -> Option<String> {
         .remove(key)
 }
 
+/// A line taken off a chat's debt for a prompt that has not been delivered
+/// yet. `confirm` says the agent got it; dropped without that, because the
+/// launch was refused, the process did not start or the write failed, the line
+/// is owed again, ahead of anything owed since.
+#[must_use = "an unconfirmed loan puts the line back"]
+pub(crate) struct NoteLoan {
+    key: String,
+    note: Option<String>,
+}
+
+impl NoteLoan {
+    /// The agent has the line: the debt is paid.
+    pub(crate) fn confirm(mut self) {
+        self.note = None;
+    }
+
+    /// Whether there was a line on loan at all.
+    pub(crate) fn carries_note(&self) -> bool {
+        self.note.is_some()
+    }
+}
+
+impl Drop for NoteLoan {
+    fn drop(&mut self) {
+        let Some(note) = self.note.take() else {
+            return;
+        };
+        let mut notes = notes().lock().unwrap_or_else(|e| e.into_inner());
+        match notes.get_mut(&self.key) {
+            Some(newer) => *newer = format!("{note}\n\n{newer}"),
+            None => {
+                notes.insert(self.key.clone(), note);
+            }
+        }
+    }
+}
+
+/// Put the line owed `key`'s agent in front of `text`, the prompt it is about
+/// to get, on loan: the caller confirms once the prompt is really delivered.
+/// Nothing owed leaves the text as it is.
+pub(crate) fn borrow_note<'a>(key: &str, text: &'a str) -> (Cow<'a, str>, NoteLoan) {
+    let note = take_note(key);
+    let text = match &note {
+        Some(note) => Cow::Owned(format!("{note}\n\n{text}")),
+        None => Cow::Borrowed(text),
+    };
+    (
+        text,
+        NoteLoan {
+            key: key.to_string(),
+            note,
+        },
+    )
+}
+
 /// Put that line in front of the prompt the agent is about to get. What the
 /// person typed stays the visible turn, so the bubble and the transcript show
 /// their words and not the host's. A start with no prompt leaves the note for
-/// the first one that has.
+/// the first one that has: `write_user_message_locked` carries it then.
+///
+/// The line is on loan until the prompt is delivered (`NoteLoan`): a launch
+/// that is refused or fails to start owes it again.
+pub(crate) fn borrow_note_for_launch(
+    key: &str,
+    prompt: Option<String>,
+    visible: Option<String>,
+) -> (Option<String>, Option<String>, NoteLoan) {
+    let Some(prompt) = prompt else {
+        let none = NoteLoan {
+            key: key.to_string(),
+            note: None,
+        };
+        return (None, visible, none);
+    };
+    let (carried, loan) = borrow_note(key, &prompt);
+    if loan.carries_note() {
+        let visible = visible.or_else(|| Some(prompt.clone()));
+        (Some(carried.into_owned()), visible, loan)
+    } else {
+        (Some(prompt), visible, loan)
+    }
+}
+
+/// `borrow_note_for_launch` for a caller that does not take the loan back.
+#[cfg(test)]
 pub(crate) fn with_note(
     key: &str,
     prompt: Option<String>,
     visible: Option<String>,
 ) -> (Option<String>, Option<String>) {
-    let Some(prompt) = prompt else {
-        return (None, visible);
-    };
-    match take_note(key) {
-        Some(note) => {
-            let visible = visible.or_else(|| Some(prompt.clone()));
-            (Some(format!("{note}\n\n{prompt}")), visible)
-        }
-        None => (Some(prompt), visible),
-    }
+    let (prompt, visible, loan) = borrow_note_for_launch(key, prompt, visible);
+    loan.confirm();
+    (prompt, visible)
 }
 
 // ------------------------------------------------------------ Claude session

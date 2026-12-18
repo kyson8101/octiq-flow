@@ -1527,10 +1527,17 @@ impl OrchestrationStore {
     /// coordinates it is refused its own writes there until it settles.
     /// Called under the ledger mutex, which keeps the files in ledger order.
     fn publish_holds(&self, data: &Stored) -> Result<(), String> {
+        self.publish_wanted(coordinator_holds(data))
+    }
+
+    /// `publish_holds` for a list already worked out.
+    fn publish_wanted(
+        &self,
+        wanted: BTreeMap<String, Vec<crate::write_guard::Hold>>,
+    ) -> Result<(), String> {
         let Some(dir) = self.path.as_deref().and_then(Path::parent) else {
             return Ok(());
         };
-        let wanted = coordinator_holds(data);
         let mut held = self.held.lock().unwrap_or_else(|e| e.into_inner());
         if held.as_ref() == Some(&wanted) {
             return Ok(());
@@ -1561,8 +1568,13 @@ impl OrchestrationStore {
         let before = coordinator_holds(&inner.data);
         let result = self.mutate_locked(&mut inner, None, |data| {
             let out = change(data)?;
-            if coordinator_holds(data) != before {
-                self.publish_holds(data)
+            let after = coordinator_holds(data);
+            if after != before {
+                // Tighten before loosening: what the old state held stays
+                // until the change is saved, and `publish_data` lets it go.
+                // A claim swaps a worker's wait for the coordinator's lock;
+                // between the two files neither side may be left free.
+                self.publish_wanted(tightened(&before, after))
                     .map_err(|error| format!("{ADMISSION_UNSAVED} ({error})."))?;
             }
             Ok(out)
@@ -3584,14 +3596,14 @@ impl OrchestrationStore {
         branch: String,
         is_worktree: bool,
     ) -> Result<(), String> {
-        let run_id = self.mutate(|data| {
+        let ends = |data: &mut Stored| {
             let attempt = data
                 .attempts
                 .get_mut(attempt_id)
                 .ok_or("The reserved worker attempt disappeared.")?;
             if !cwd.is_empty() {
-                attempt.cwd = cwd;
-                attempt.branch = branch;
+                attempt.cwd = cwd.clone();
+                attempt.branch = branch.clone();
                 attempt.is_worktree = is_worktree;
             }
             let run_id = attempt.run_id.clone();
@@ -3601,7 +3613,16 @@ impl OrchestrationStore {
                 execution::fail_dispatch(data, attempt_id, &reason);
             }
             Ok(run_id)
-        })?;
+        };
+        // A refusal for the host's own storage is the case where the ledger
+        // cannot be saved either, and then a save-first ending would throw
+        // the block and the refunded retry away, leaving the attempt
+        // Preparing. It ends in memory, says it is unsaved and owes the write.
+        let run_id = if execution::is_unsaved_admission(&reason) {
+            self.mutate_regardless("the refused start", ends)?
+        } else {
+            self.mutate(ends)?
+        };
         announce(&run_id, "worker_failed");
         Ok(())
     }
@@ -5584,6 +5605,23 @@ fn keeps_to_handoff(
 /// the attempt it refuses uses no retry (`execution::block_unadmitted`).
 const ADMISSION_UNSAVED: &str =
     "The worker was not admitted: the coordinator's write lock could not be saved";
+
+/// Every hold of `before` and of `after`: the lock a change is about to need
+/// without any that the saved state still relies on.
+fn tightened(
+    before: &BTreeMap<String, Vec<crate::write_guard::Hold>>,
+    mut after: BTreeMap<String, Vec<crate::write_guard::Hold>>,
+) -> BTreeMap<String, Vec<crate::write_guard::Hold>> {
+    for (chat, holds) in before {
+        let kept = after.entry(chat.clone()).or_default();
+        for hold in holds {
+            if !kept.contains(hold) {
+                kept.push(hold.clone());
+            }
+        }
+    }
+    after
+}
 
 /// By coordinator chat, the folders one of its run's workers is writing now.
 fn coordinator_holds(data: &Stored) -> BTreeMap<String, Vec<crate::write_guard::Hold>> {

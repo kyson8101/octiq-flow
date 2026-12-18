@@ -244,3 +244,76 @@ fn a_git_write_aimed_at_the_held_folder_from_outside_is_refused() {
         None
     );
 }
+
+/// `git -C outside/link/..` goes up from where the link points, so it runs in
+/// the held folder although the text names only `outside`. The guard reads
+/// the path the way the OS does; the same shape aimed at a folder nobody
+/// holds still runs.
+#[cfg(unix)]
+#[test]
+fn a_link_followed_by_dot_dot_is_read_as_the_os_reads_it() {
+    let held = held_folder();
+    let git = |dir: &str, args: &[&str]| {
+        std::process::Command::new("git")
+            .args(["-C", dir])
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    for folder in [&held.root, &held.beside] {
+        assert!(git(folder, &["init", "-q"]).status.success());
+    }
+    let (outside, free) = (
+        PathBuf::from(&held.beside).join("outside"),
+        PathBuf::from(&held.beside).join("free"),
+    );
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::create_dir_all(PathBuf::from(&held.beside).join("deep")).unwrap();
+    let into_held = outside.join("link");
+    let into_free = free.join("link");
+    std::fs::create_dir_all(&free).unwrap();
+    std::os::unix::fs::symlink(PathBuf::from(&held.root).join("sub"), &into_held).unwrap();
+    std::os::unix::fs::symlink(PathBuf::from(&held.beside).join("deep"), &into_free).unwrap();
+    let (held_text, free_text) = (
+        format!("{}/..", into_held.display()),
+        format!("{}/..", into_free.display()),
+    );
+
+    // The premise, with real git: the two texts name `outside` and `free`, and
+    // git is really in the held folder and the unheld one.
+    let top = |dir: &str| {
+        let out = git(dir, &["rev-parse", "--show-toplevel"]);
+        crate::paths::canonicalize(String::from_utf8_lossy(&out.stdout).trim())
+    };
+    assert_eq!(
+        top(&held_text).unwrap(),
+        crate::paths::canonicalize(&held.root).unwrap()
+    );
+    assert_eq!(
+        top(&free_text).unwrap(),
+        crate::paths::canonicalize(&held.beside).unwrap()
+    );
+
+    let write = |dir: &str| format!("git -C {dir} config probe.marker symlink");
+    let why =
+        shell(&held, &held.beside, &write(&held_text)).expect("a write into the held folder ran");
+    assert!(why.contains("Fix the parser"), "{why}");
+    // The shorter text of the same place, and the relative one.
+    assert!(shell(
+        &held,
+        &outside.to_string_lossy(),
+        "git -C link/.. config probe.marker symlink"
+    )
+    .is_some());
+    // The control: the same command at a folder nobody holds runs, and does it.
+    assert_eq!(shell(&held, &held.beside, &write(&free_text)), None);
+    assert!(git(&free_text, &["config", "probe.marker", "symlink"])
+        .status
+        .success());
+    let read = git(&held.beside, &["config", "probe.marker"]);
+    assert_eq!(String::from_utf8_lossy(&read.stdout).trim(), "symlink");
+    // The held folder was not written: nothing ran there.
+    assert!(!git(&held.root, &["config", "probe.marker"])
+        .status
+        .success());
+}

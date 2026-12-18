@@ -2888,6 +2888,7 @@ fn hand_over_in_background(
                 session_key: &key,
                 turn_id: Some("first-turn"),
             },
+            None,
         );
     })
 }
@@ -2942,6 +2943,7 @@ fn hand_over_now(
             session_key: key,
             turn_id: Some("first-turn"),
         },
+        None,
     );
 }
 
@@ -3747,4 +3749,88 @@ fn a_projects_other_folders_are_added_for_both_agents() {
         developer_instructions: "host",
     });
     assert_eq!(request["params"]["runtimeWorkspaceRoots"], json!(roots));
+}
+
+/// The shim-off line, owed to a chat whose agent was started with no prompt
+/// (the first `chat_send` is then the first real message): it rides on that
+/// message and is paid only once the message is written. A write that fails
+/// leaves it owed (`chat_recover::NoteLoan`).
+#[test]
+fn the_shim_off_line_rides_the_first_persistent_send_and_survives_a_failed_write() {
+    let key = format!("chat:shim-note-send-{}", uuid::Uuid::new_v4().simple());
+    let manager = ChatManager::default();
+    let (session, mut written) = capturing_claude_session();
+    hold(&manager, &key, session.clone());
+    crate::chat_recover::owe_note(&key, crate::git_shim::MISSING_NOTE.into());
+    let said = crate::git_shim::MISSING_NOTE.lines().next().unwrap();
+
+    // A write that cannot happen pays nothing.
+    {
+        let mut live = session.lock().unwrap();
+        live.turn_ended();
+        let stdin = live.stdin.take();
+        assert!(
+            write_user_message_locked(&manager, &mut live, &key, "hello", &[], Some("note-1"))
+                .is_err()
+        );
+        live.stdin = stdin;
+    }
+
+    // The next one carries it, once.
+    {
+        let mut live = session.lock().unwrap();
+        live.turn_ended();
+        write_user_message_locked(&manager, &mut live, &key, "hello", &[], Some("note-2")).unwrap();
+    }
+    let mut line = String::new();
+    std::io::BufRead::read_line(&mut written, &mut line).unwrap();
+    assert!(
+        line.contains(said),
+        "the first message that was sent says the shim is off: {line}"
+    );
+    assert!(line.contains("hello"), "{line}");
+
+    {
+        let mut live = session.lock().unwrap();
+        live.turn_ended();
+        write_user_message_locked(&manager, &mut live, &key, "again", &[], Some("note-3")).unwrap();
+    }
+    line.clear();
+    std::io::BufRead::read_line(&mut written, &mut line).unwrap();
+    assert!(!line.contains(said), "the agent is told once: {line}");
+    end_process(&manager, &key).unwrap();
+}
+
+/// A start that takes the line and then does not get as far as delivering its
+/// prompt owes it again: the next prompt carries it.
+#[test]
+fn a_start_that_fails_after_taking_the_shim_off_line_owes_it_again() {
+    let key = format!("chat:shim-note-start-{}", uuid::Uuid::new_v4().simple());
+    let manager = Arc::new(ChatManager::default());
+    crate::chat_recover::owe_note(&key, crate::git_shim::MISSING_NOTE.into());
+    let started = start_session(
+        manager,
+        Voice::host(key.clone()),
+        "/this/folder/does/not/exist".into(),
+        ChatAgent::Claude,
+        None,
+        None,
+        Some("carry on".into()),
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        Some("turn-note".into()),
+        true,
+        None,
+    );
+    assert!(started.is_err(), "the launch is refused: {started:?}");
+    let (prompt, _) =
+        crate::chat_recover::with_note(&key, Some("next".into()), Some("next".into()));
+    assert!(
+        prompt.unwrap().starts_with(crate::git_shim::MISSING_NOTE),
+        "the line is owed again after a launch that never delivered it"
+    );
 }

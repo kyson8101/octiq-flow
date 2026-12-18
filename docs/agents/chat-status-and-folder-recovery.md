@@ -160,13 +160,23 @@ missing. The order:
   `GIT_COMMON_DIR` variables (from the shim's own environment, from `NAME=value
   git …` and from earlier `export` / `unset` in the same script), and
   `-c core.worktree=`. A relative path is read against the folder after every
-  `-C`. Any one of them aimed at a held folder makes the command a write there
+  `-C`, and read the way the OS reads it: `write_guard::resolve` walks the
+  parts in order and follows each link before the next `..` (so `link/..` is
+  the folder above the link's target, not above the link). A link that dangles
+  or loops and is followed by more parts stays textual: the OS refuses that
+  path itself, so no command through it writes. Any one of them aimed at a held folder makes the command a write there
   (`write_guard::git_in`); other routes (`GIT_CONFIG_*`, say) are not read.
   When the shim cannot be written (`git_shim::for_launch`) the chat still
   starts: the diagnostics log gets `git-shim-missing` with the reason on every
   launch, the chat gets one `octiq_git_guard_off` notice (drawn as a notice
-  line), and the agent is owed `MISSING_NOTE` on its next prompt (a start with
-  no prompt keeps it for the first one that has). The host's own
+  line), and the agent is owed `MISSING_NOTE` on its next prompt. The line is
+  on loan (`chat_recover::NoteLoan`) to whatever sends that prompt and is paid
+  only once the prompt is written: a launch's prompt (`start_session`, paid
+  when the process has it or the first write succeeded) and every later
+  message (`write_user_message_locked`, so a start with no prompt owes it to
+  the first `chat_send`). A launch refused or a write that fails owes the line
+  again, ahead of anything owed since. The person's turn on the record stays
+  their own words; the echo is matched by turn id. The host's own
   worktrees never pass the shim: where the first `git` on `PATH` is a shim (a
   test run by an agent), the host uses the one behind it
   (`git_shim::host_git`). A test that makes a worktree does the same.
@@ -182,7 +192,13 @@ missing. The order:
   lock is saved under the worker's own chat key, naming `write_guard::UNCLAIMED`
   (`mark_batch_started`; a refused save refuses the start), and it lasts until
   the claim creates attempts (the coordinator's lock then takes over) or the
-  process lease is gone. Like every hold it bars what the hooks and the shim
+  process lease is gone. **A claim tightens before it loosens**: the swap from
+  the worker's wait to the coordinator's lock writes the coordinator's lock
+  first while the worker's stays (`tightened` in `mutate_admitting`;
+  `write_guard::sync` writes every wanted file before it removes an unwanted
+  one), and the worker's wait is let go only after the claim is saved
+  (`refresh_holds`). A claim whose save fails restores the old locks, so no
+  moment has a writer with no lock on either side. Like every hold it bars what the hooks and the shim
   see, not what the OS would allow.
 - **The person's own `!` command** is theirs: it is noted where their message
   arrives (`dispatch.rs`) and, for that turn, the hooks let through exactly that

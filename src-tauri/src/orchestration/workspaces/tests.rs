@@ -4018,6 +4018,82 @@ fn a_refused_admission_is_not_charged_as_a_retry_but_a_real_failure_is() {
     assert_eq!(stored(&store, &task).retries_used, 2);
 }
 
+/// The profile's drive goes: the lock cannot be saved and neither can the
+/// ledger. The refused start still ends as a block with its retry given back,
+/// is said to be unsaved, and the ledger owes the write.
+#[test]
+fn a_refused_admission_ends_blocked_when_the_ledger_cannot_be_saved_either() {
+    let repo = Repo::new();
+    setup(&repo, WorkspaceMode::Direct);
+    let profile = crate::test_dir::TestDir::new("holds-unsaved-drive");
+    let store = OrchestrationStore::load(profile.0.join("orchestrations.json"));
+    let folder = chat_worktree(&repo);
+    let run = chat_run(&store, &repo, &folder);
+    let task = task_for(&store, &run, None);
+    let first = prepare(&store, &task, Access::Auto).unwrap();
+    report(&store, &first, WorkerOutcome::Failed);
+    let launch = WorkerLaunch {
+        task_id: task.id.clone(),
+        agent: ChatAgent::Codex,
+        access: Access::Auto,
+        model: None,
+        effort: None,
+        new_worktree: None,
+        base_branch: String::new(),
+    };
+    // The retry is reserved and charged, then the profile is gone.
+    let (run_now, task_now, reserved, previous) = store
+        .reserve_attempt_for("chat:master", &launch, StartedBy::Coordinator)
+        .unwrap();
+    assert_eq!(stored(&store, &task).retries_used, 1);
+    std::fs::remove_dir_all(&profile.0).unwrap();
+    std::fs::write(&profile.0, "the drive is gone").unwrap();
+    assert!(!store.owes());
+
+    let why = store
+        .prepare_task_workspace(
+            &ChatManager::default(),
+            &run_now,
+            &task_now,
+            &reserved,
+            previous.as_ref(),
+            &launch,
+        )
+        .unwrap_err();
+    assert!(why.contains("write lock could not be saved"), "{why}");
+    store
+        .fail_preparation(
+            &reserved.id,
+            why.clone(),
+            String::new(),
+            String::new(),
+            false,
+        )
+        .unwrap();
+
+    let data = store.inner.lock().unwrap().data.clone();
+    let attempt = data.attempts.get(&reserved.id).unwrap();
+    assert_eq!(attempt.status, AttemptStatus::Blocked);
+    assert!(attempt.execution.next_retry_at.is_none());
+    assert!(attempt
+        .execution
+        .latest_error
+        .as_ref()
+        .is_some_and(|error| error.message.contains("write lock could not be saved")));
+    let after = stored(&store, &task);
+    assert_eq!(after.status, TaskStatus::Blocked);
+    assert_eq!(after.retries_used, 0, "the retry was not given back");
+    assert!(store.owes(), "the ending was not owed to the ledger file");
+
+    // The drive comes back: the next start is charged as the first retry.
+    std::fs::remove_file(&profile.0).unwrap();
+    std::fs::create_dir_all(&profile.0).unwrap();
+    let again = prepare(&store, &task, Access::Auto).unwrap();
+    assert_eq!(again.retry.as_ref().and_then(|r| r.number), Some(1));
+    assert_eq!(stored(&store, &task).retries_used, 1);
+    assert!(!store.owes(), "the next save carries the earlier ending");
+}
+
 #[test]
 fn a_chats_worktree_stays_the_chats_after_its_workers_and_is_held_while_one_works() {
     let repo = Repo::new();

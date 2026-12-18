@@ -598,9 +598,29 @@ fn a_claim_swaps_the_workers_wait_for_the_coordinators_lock() {
     .unwrap()]);
     store.mark_batch_started(&batch, &runtime).unwrap();
     assert!(worker_write(&store, key, root).is_some());
-    let claim = store
-        .batch_claim(&projects, key, vec![head.id.clone()])
-        .unwrap();
+    // Between every two files the claim writes, one side is still locked: the
+    // worker's wait is not lifted before the coordinator's lock is there.
+    let seen = std::rc::Rc::new(std::cell::Cell::new(0));
+    let guard = home.join("guard");
+    let (worker_base, coordinator_base) = (
+        crate::write_guard::base_in(&guard, key),
+        crate::write_guard::base_in(&guard, &run.coordinator_chat_key),
+    );
+    let count = seen.clone();
+    crate::write_guard::BETWEEN_STEPS.with(|hook| {
+        *hook.borrow_mut() = Some(Box::new(move || {
+            count.set(count.get() + 1);
+            let held = |base: &Path| !crate::write_guard::holds(base).unwrap().is_empty();
+            assert!(
+                held(&worker_base) || held(&coordinator_base),
+                "a moment of the claim with no lock on either side"
+            );
+        }));
+    });
+    let claim = store.batch_claim(&projects, key, vec![head.id.clone()]);
+    crate::write_guard::BETWEEN_STEPS.with(|hook| *hook.borrow_mut() = None);
+    let claim = claim.unwrap();
+    assert!(seen.get() >= 2, "the swap was not observed");
     assert_eq!(claim.len(), 1);
     assert_eq!(worker_write(&store, key, root), None);
     assert!(worker_write(&store, &run.coordinator_chat_key, root).is_some());

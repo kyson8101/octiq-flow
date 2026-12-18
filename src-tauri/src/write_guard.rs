@@ -92,6 +92,22 @@ pub(crate) fn holds(base: &Path) -> Result<Vec<Hold>, String> {
     }
 }
 
+/// A test's look at the guard files between two steps of `sync`.
+#[cfg(test)]
+thread_local! {
+    pub(crate) static BETWEEN_STEPS: std::cell::RefCell<Option<Box<dyn Fn()>>> =
+        std::cell::RefCell::new(None);
+}
+
+fn step() {
+    #[cfg(test)]
+    BETWEEN_STEPS.with(|hook| {
+        if let Some(hook) = hook.borrow().as_ref() {
+            hook();
+        }
+    });
+}
+
 /// Make `dir`'s lock files say exactly `wanted`, by chat key.
 pub(crate) fn sync(dir: &Path, wanted: &BTreeMap<String, Vec<Hold>>) -> Result<(), String> {
     if !wanted.is_empty() {
@@ -101,20 +117,24 @@ pub(crate) fn sync(dir: &Path, wanted: &BTreeMap<String, Vec<Hold>>) -> Result<(
         .iter()
         .map(|(chat, holds)| (base_in(dir, chat).with_extension("lock"), holds))
         .collect::<BTreeMap<_, _>>();
-    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
-        let path = entry.path();
-        if path.extension().is_some_and(|x| x == "lock") && !files.contains_key(&path) {
-            std::fs::remove_file(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-        }
-    }
-    for (path, holds) in files {
+    // Written first, removed after: a lock is never gone before the one that
+    // takes its place is there, so there is no moment nothing restricts.
+    for (path, holds) in &files {
         let text = serde_json::to_vec(holds).map_err(|e| e.to_string())?;
         // Renamed into place: a reader never sees half a list, which it would
         // read as none.
         let temp = path.with_extension("lock-new");
         std::fs::write(&temp, text)
-            .and_then(|()| std::fs::rename(&temp, &path))
+            .and_then(|()| std::fs::rename(&temp, path))
             .map_err(|e| format!("{}: {e}", path.display()))?;
+        step();
+    }
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let path = entry.path();
+        if path.extension().is_some_and(|x| x == "lock") && !files.contains_key(&path) {
+            std::fs::remove_file(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+            step();
+        }
     }
     Ok(())
 }
@@ -632,8 +652,10 @@ fn only_reads(name: &str, args: &[String]) -> bool {
     }
 }
 
-/// `raw` as seen from `from`: `..` applied, and links followed as far as the
-/// path exists.
+/// `raw` as seen from `from`, the way the OS reads it: part by part, a link
+/// followed where it is met, so a `..` after a link goes up from the link's
+/// target and not from the link's own folder. What does not exist yet keeps
+/// its text, and a `..` there only drops the part before it.
 pub(crate) fn resolve(from: &Path, raw: &str) -> PathBuf {
     let expanded = match raw.strip_prefix('~') {
         Some(rest) if rest.is_empty() || rest.starts_with('/') => crate::paths::home_dir()
@@ -643,33 +665,36 @@ pub(crate) fn resolve(from: &Path, raw: &str) -> PathBuf {
             ),
         _ => PathBuf::from(raw),
     };
-    let mut plain = PathBuf::new();
+    let mut real = PathBuf::new();
+    // How many parts of `real` are text of a path that does not exist.
+    let mut missing = 0usize;
     for part in from.join(expanded).components() {
         match part {
             Component::CurDir => {}
             Component::ParentDir => {
-                plain.pop();
+                real.pop();
+                missing = missing.saturating_sub(1);
             }
-            other => plain.push(other),
+            Component::Normal(name) if missing == 0 => {
+                real.push(name);
+                match crate::paths::canonicalize(&real) {
+                    Ok(found) => real = found,
+                    Err(_) => missing = 1,
+                }
+            }
+            Component::Normal(name) => {
+                real.push(name);
+                missing += 1;
+            }
+            other => {
+                real.push(other);
+                if let Ok(found) = crate::paths::canonicalize(&real) {
+                    real = found;
+                }
+            }
         }
     }
-    let mut missing = Vec::new();
-    let mut existing = plain.as_path();
-    loop {
-        if let Ok(real) = crate::paths::canonicalize(existing) {
-            return missing
-                .iter()
-                .rev()
-                .fold(real, |path, part| path.join(part));
-        }
-        match (existing.parent(), existing.file_name()) {
-            (Some(parent), Some(name)) => {
-                missing.push(name.to_os_string());
-                existing = parent;
-            }
-            _ => return plain,
-        }
-    }
+    real
 }
 
 #[cfg(test)]
