@@ -117,6 +117,8 @@ impl Services {
         }
         #[cfg(not(test))]
         crate::worktree_lifespan::start(services.clone());
+        #[cfg(not(test))]
+        crate::weekly_review::start(services.clone());
         services
     }
 }
@@ -2119,6 +2121,33 @@ pub fn dispatch(svc: &Services, cmd: &str, args: Value) -> Result<Value, String>
             &svc.handovers.team,
             &crate::workspaces::list_workspaces_impl(&svc.workspaces)?,
         )),
+        "weekly_review_state" => to_value(crate::weekly_review::view(
+            &crate::weekly_review::default_path(),
+            &svc.handovers.team,
+            crate::team::LocalNow::system(),
+        )),
+        "weekly_review_set" => to_value(crate::weekly_review::set(
+            &crate::weekly_review::default_path(),
+            arg(&args, "settings")?,
+        )),
+        "weekly_review_run_now" => {
+            let lead: String = arg(&args, "leadId")?;
+            let outcome = crate::weekly_review::run_now(
+                &crate::weekly_review::Live(svc),
+                &crate::weekly_review::default_path(),
+                crate::team::LocalNow::system(),
+                &lead,
+            )?;
+            Ok(match outcome {
+                crate::weekly_review::Outcome::Chat { chat_id, new } => {
+                    json!({"status": "chat", "chatId": chat_id, "new": new})
+                }
+                crate::weekly_review::Outcome::Skipped(why) => {
+                    json!({"status": "skipped", "reason": why})
+                }
+                crate::weekly_review::Outcome::Waiting => json!({"status": "waiting"}),
+            })
+        }
         "lead_thread_open" => to_value(crate::lead_threads::open(
             &svc.handovers.team,
             &crate::workspaces::list_workspaces_impl(&svc.workspaces)?,

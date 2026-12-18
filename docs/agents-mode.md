@@ -2084,8 +2084,9 @@ out **which agent is calling from the chat itself**: the lead a task was handed
 to (`team.json` `leads`), or the assignee of the task a worker chat runs. Tool
 arguments never name the caller. An agent may:
 
-- read its own memory, and its **direct reports'** (managers see what their
-  people know);
+- read its own memory, and the memory of every agent **in its subtree**: its
+  reports and their reports, two levels down (`team::subtree`). A peer lead, a
+  peer's reports and anyone above it are refused (`team::subtree_target`);
 - append only to its own memory, one dated entry at a time, never overwriting;
 - propose a new **Lessons** section for its own memory, which the person
   approves on a card.
@@ -2156,6 +2157,61 @@ record only what its future self needs: decisions and why, gotchas, how things
 work, and what to pick up next. Routine steps don't go there. The generic
 `vault_*` tools are still available to agents, so this read rule is a
 convention for the agent-memory tools, not a lock on the vault.
+
+### Curating memory and skills (`memory_archive.rs`, `skill_propose.rs`)
+
+A lead curates for itself and for any agent in its subtree. Each tool asks the
+host who the caller is (the chat, never an argument), refuses a worker chat and
+a room seat before reading their arguments (`web.rs` `curation_hook`), and
+writes only after the person's Allow on a one-off card.
+
+- `vault_agent_memory_lessons` takes an optional `agent` (a name in the
+  subtree). The card names whose memory it is.
+- `vault_agent_memory_archive` (`agent`, `before` YYYY-MM-DD exclusive) moves
+  old dated entries to `memory-archive.md` beside the note. The archive write
+  must come back `saved` and be read back holding every entry verbatim
+  (content-hash dedupe, so a retry never duplicates) **before** the exact patch
+  that removes them from the note. A crash between the two leaves every entry
+  in both notes. An entry appended while the card was up is kept; one changed
+  meanwhile refuses the whole move. Entries dated in the last 14 days
+  (`KEEP_DAYS`), entries whose heading is not a real date, the Lessons and the
+  header are never archived. A pointer line in the header is best effort and
+  never undoes the move.
+- `skill_propose` (`name`, `description`, `body`, `replace`) writes
+  `~/.claude/skills/<name>/SKILL.md` (through `paths::home_dir()`, never
+  `HOME`). The name is kebab-case, the frontmatter is built by the host, and an
+  existing skill is refused unless `replace` is set.
+
+### The weekly lead review (`weekly_review.rs`)
+
+Every Monday 09:00 server-local time (Settings → Weekly review: on/off,
+weekday, time, Run now) the host opens **one new chat per lead**, a lead being
+a team agent that reports to nobody. The chat runs as that lead (the same
+`leads` record the agents-mode handoff writes), sits where
+`lead_threads::location` places the lead, is a normal disposable chat (not the
+`lead-` thread, no `leadOf`) and is titled `Weekly review · <lead> · YYYY-MM-DD`.
+
+- **The digest is the host's.** The first turn carries, for each agent in the
+  lead's subtree (two levels): the Lessons' `Reviewed:` date, the entry count
+  and newest entry date, and the last seven days' tasks with outcome, verdict,
+  retries, attempts and failure class. They come from the ledger
+  (`OrchestrationStore::week_facts`) and the vault, never from what an agent
+  said. A digest is capped (`MAX_DIGEST_CHARS`) and says which agents it cut.
+- **Never twice for a lead and week.** The week key is the Monday's date. The
+  host saves an intent (chat id and a stable turn id) **before** creating
+  anything, so a crash between intent and chat resumes the same chat, and a
+  crash after the chat exists only confirms it. A failed start is retried after
+  a pause into the same chat. Run now counts as that week's review.
+- **Catch-up is one run.** A slot missed while the server was down runs once at
+  the next start. A lead first seen, or settings changed, never fires a slot in
+  the past (each lead's `since`).
+- **A lead that cannot be placed is skipped, with the reason shown.** An
+  unreadable roster is recorded as such, never as "no leads".
+- The review prompt tells the lead to read its subtree's memories, write a
+  per-agent report, and propose Lessons (with `Reviewed: <date>`), archives and
+  skills. It does not create an orchestration run.
+- State lives in `<profile dir>/weekly-review.json`; commands are
+  `weekly_review_state`, `weekly_review_set` and `weekly_review_run_now`.
 
 ## Dashboard
 

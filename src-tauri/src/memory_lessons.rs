@@ -50,6 +50,10 @@ const WAIT_MIN: Duration = Duration::from_secs(15);
 pub struct LessonsProposal {
     /// The whole new Lessons section, without its heading.
     pub lessons: String,
+    /// Whose Lessons: a name in the caller's subtree (`team::subtree`).
+    /// Omitted: the caller's own.
+    #[serde(default)]
+    pub agent: Option<String>,
     /// How long the card may stay up, in seconds; set by the MCP from what
     /// its provider waits for a tool call, clamped by the host.
     #[serde(default)]
@@ -57,7 +61,7 @@ pub struct LessonsProposal {
 }
 
 /// `## YYYY-MM-DD`, the heading `memory_append` writes for an entry.
-fn is_entry_heading(line: &str) -> bool {
+pub(crate) fn is_entry_heading(line: &str) -> bool {
     let Some(rest) = line.strip_prefix("## ") else {
         return false;
     };
@@ -74,16 +78,16 @@ fn is_entry_heading(line: &str) -> bool {
 
 /// Where the parts of a note are, as line indexes.
 #[derive(Debug, PartialEq, Eq)]
-struct Layout {
+pub(crate) struct Layout {
     /// The Lessons heading and the line after its section (exclusive).
-    lessons: Option<(usize, usize)>,
+    pub(crate) lessons: Option<(usize, usize)>,
     /// Each dated entry's heading.
-    entries: Vec<usize>,
+    pub(crate) entries: Vec<usize>,
     /// The first `## ` line: where a Lessons section goes when there is none.
-    first_section: usize,
+    pub(crate) first_section: usize,
 }
 
-fn layout(lines: &[&str]) -> Layout {
+pub(crate) fn layout(lines: &[&str]) -> Layout {
     let entries: Vec<usize> = (0..lines.len())
         .filter(|&i| is_entry_heading(lines[i]))
         .collect();
@@ -306,7 +310,7 @@ pub fn describe(agent: &str, path: &str, before: Option<&str>, after: &str) -> S
 }
 
 /// How long the card stays up for this call.
-fn wait_for(requested: Option<u64>) -> Duration {
+pub(crate) fn wait_for(requested: Option<u64>) -> Duration {
     requested
         .map(Duration::from_secs)
         .unwrap_or(crate::permission::ANSWER_TIMEOUT)
@@ -314,29 +318,31 @@ fn wait_for(requested: Option<u64>) -> Duration {
 }
 
 /// How the person answered, as the agent reads it. `Ok` only on an Allow.
-fn approved(answer: &Answer, wait: Duration) -> Result<(), Refusal> {
+pub(crate) fn approved(answer: &Answer, wait: Duration, what: &str) -> Result<(), Refusal> {
     let Some(outcome) = crate::outcome::of_permission(answer) else {
         return Ok(());
     };
     let message = match outcome.reason_class {
         ReasonClass::ApprovalExpired => format!(
-            "The person did not answer within {} seconds, so your Lessons were not changed. Tell them what you proposed and call again when they are ready to approve it.",
+            "The person did not answer within {} seconds, so {what} was not changed. Tell them what you proposed and call again when they are ready to approve it.",
             wait.as_secs()
         ),
         ReasonClass::ApprovalDenied => {
-            "The person declined it, so your Lessons were not changed.".into()
+            format!("The person declined it, so {what} was not changed.")
         }
-        _ => "Nobody has OctiqFlow open to approve this, so your Lessons were not changed.".into(),
+        _ => format!("Nobody has OctiqFlow open to approve this, so {what} was not changed."),
     };
     Err(Refusal { message, outcome })
 }
 
-/// Propose a new Lessons section for `me`'s own memory, put it to the person,
-/// and write it only on their Allow. `ask` raises the card and waits.
+/// Propose a new Lessons section for `caller`'s own memory, or for an agent in
+/// its subtree (`proposal.agent`), put it to the person, and write it only on
+/// their Allow. `ask` raises the card and waits.
 pub async fn propose<A, F>(
     vault: &Vault,
     actor: &str,
-    me: &TeamAgent,
+    caller: &TeamAgent,
+    team: &[TeamAgent],
     proposal: LessonsProposal,
     ask: A,
 ) -> Result<Value, Refusal>
@@ -345,17 +351,32 @@ where
     F: Future<Output = Answer>,
 {
     let invalid = |error: String| Refusal::new(ReasonClass::Validation, error);
+    let me = crate::team::subtree_target(caller, team, proposal.agent.as_deref())
+        .map_err(|error| Refusal::new(ReasonClass::ScopeRefused, error))?;
+    let own = me.id == caller.id;
+    let whose = if own {
+        "your Lessons".to_owned()
+    } else {
+        format!("{}'s Lessons", me.name)
+    };
     let lessons = check_lessons(&proposal.lessons).map_err(invalid)?;
     let path = me
         .memory_note
         .clone()
         .ok_or_else(|| invalid(format!("{} has no memory note yet.", me.name)))?;
-    crate::team::ensure_memory(vault, actor, me)?;
-    let (text, _) = read_all(vault, actor, &path)?;
+    // Nothing is written before the person allows it: a note that is not
+    // there yet reads as empty, and is made only after the Allow.
+    let text = match read_all(vault, actor, &path) {
+        Ok((text, _)) => text,
+        Err(error) if error.contains("No such file") || error.contains("not found") => {
+            String::new()
+        }
+        Err(error) => return Err(error.into()),
+    };
     let lines: Vec<&str> = text.lines().collect();
     let before = lessons_of(&lines, &layout(&lines));
     if before.as_deref() == Some(lessons.as_str()) {
-        return Err(invalid("Those are already your Lessons.".into()));
+        return Err(invalid(format!("Those are already {whose}.")));
     }
     let wait = wait_for(proposal.wait_seconds);
     let request = crate::permission::Request {
@@ -368,7 +389,10 @@ where
         answer_within_secs: Some(wait.as_secs()),
         ..Default::default()
     };
-    approved(&ask(request).await, wait)?;
+    approved(&ask(request).await, wait, &whose)?;
+    // Allowed: make the note if it is missing. An existing note's header is
+    // left as it is; the card was only about the Lessons.
+    crate::team::create_memory_if_missing(vault, actor, me)?;
 
     // The note as it is now. An entry appended while the card was up is
     // fine — the patch leaves it alone — but a section that moved is not what
@@ -379,7 +403,7 @@ where
     if lessons_of(&lines, &now) != before {
         return Err(Refusal::new(
             ReasonClass::Other,
-            "Your Lessons changed while the card was up, so nothing was written. Read your memory again and propose from what is there now.",
+            format!("{whose} changed while the card was up, so nothing was written. Read the memory again and propose from what is there now."),
         ));
     }
     let revision = page
@@ -407,7 +431,7 @@ where
     match receipt.get("status").and_then(Value::as_str) {
         Some("saved") => Ok(json!({
             "status": "saved",
-            "text": "The person approved it: your Lessons are saved. Your dated entries are unchanged.",
+            "text": format!("The person approved it: {whose} are saved. The dated entries are unchanged."),
             "agent": me.name,
             "path": path,
             "lessons": lessons,
@@ -483,7 +507,9 @@ mod tests {
                 &self.vault,
                 "chat:lead",
                 &self.me,
+                std::slice::from_ref(&self.me),
                 LessonsProposal {
+                    agent: None,
                     lessons: lessons.into(),
                     wait_seconds: None,
                 },
@@ -604,6 +630,73 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_lead_proposing_for_a_renamed_report_changes_nothing_until_allowed_and_never_its_header(
+    ) {
+        // The note's header still names Nova; the roster calls the report
+        // Nova Prime. A relabel is a write nobody approved.
+        let note = format!("{SEED}{}", entries(2));
+        let f = Fixture::new(&note);
+        let lead: TeamAgent = serde_json::from_value(json!({
+            "id": "agent_l", "name": "Lena", "role": "", "agent": "claude",
+            "model": "m", "access": "auto", "createdAt": 0, "updatedAt": 0,
+        }))
+        .unwrap();
+        let mut report = f.me.clone();
+        report.name = "Nova Prime".into();
+        report.reports_to = Some(lead.id.clone());
+        let team = [lead.clone(), report];
+        let ask = |decision: &'static str, reason: &'static str| {
+            let path = f.root.join("agent-zone/agents/nova/memory.md");
+            let expected = note.clone();
+            move |_: crate::permission::Request| {
+                assert_eq!(
+                    std::fs::read_to_string(&path).unwrap(),
+                    expected,
+                    "nothing is written before the card is answered"
+                );
+                std::future::ready(Answer {
+                    decision,
+                    reason: reason.into(),
+                })
+            }
+        };
+        let proposal = || LessonsProposal {
+            agent: Some("Nova Prime".into()),
+            lessons: "- Use worktrees.".into(),
+            wait_seconds: None,
+        };
+        let denied = propose(
+            &f.vault,
+            "chat:lead",
+            &lead,
+            &team,
+            proposal(),
+            ask("deny", crate::permission::DENIED),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(denied.outcome.reason_class, ReasonClass::ApprovalDenied);
+        assert_eq!(f.note(), note, "a Deny leaves every byte as it was");
+
+        propose(
+            &f.vault,
+            "chat:lead",
+            &lead,
+            &team,
+            proposal(),
+            ask("allow", ""),
+        )
+        .await
+        .unwrap();
+        let after = f.note();
+        assert!(after.contains("## Lessons\n\n- Use worktrees."));
+        assert!(
+            after.starts_with(SEED.trim_end()),
+            "the header is as it was: the card was about the Lessons only"
+        );
+    }
+
+    #[tokio::test]
     async fn a_note_with_no_entries_gets_its_lessons_at_the_end() {
         let f = Fixture::new(SEED);
         f.propose("- First lesson.", "allow").await.unwrap();
@@ -631,8 +724,10 @@ mod tests {
             &f.vault,
             "chat:lead",
             &f.me,
+            std::slice::from_ref(&f.me),
             LessonsProposal {
                 lessons: "- New.".into(),
+                agent: None,
                 wait_seconds: None,
             },
             move |request: crate::permission::Request| {
@@ -668,8 +763,10 @@ mod tests {
             &f.vault,
             "chat:lead",
             &f.me,
+            std::slice::from_ref(&f.me),
             LessonsProposal {
                 lessons: "- Mine.".into(),
+                agent: None,
                 wait_seconds: None,
             },
             move |_| {

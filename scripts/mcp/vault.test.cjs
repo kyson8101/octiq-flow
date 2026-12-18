@@ -30,11 +30,13 @@ test("both providers discover native vault tools without another MCP server", as
   for (const flags of [[], ["--disable-ask-user"]]) {
     const result = await call("", "chat:current", "tools/list", {}, flags);
     const tools = result.tools.filter(tool => tool.name.startsWith("vault_"));
-    assert.equal(tools.length, 12);
+    assert.equal(tools.length, 13);
     assert.ok(tools.some(tool => tool.name === "vault_search"));
     assert.ok(tools.some(tool => tool.name === "vault_agent_memory_read"));
     assert.ok(tools.some(tool => tool.name === "vault_agent_memory_append"));
     assert.ok(tools.some(tool => tool.name === "vault_agent_memory_lessons"));
+    assert.ok(tools.some(tool => tool.name === "vault_agent_memory_archive"));
+    assert.ok(result.tools.some(tool => tool.name === "skill_propose"));
     assert.ok(tools.some(tool => tool.name === "vault_patch"));
     assert.ok(!tools.some(tool => /config|delete/.test(tool.name)));
     for (const tool of tools) {
@@ -149,6 +151,22 @@ test("an agent's memory append names only its words, and the host alone says whe
     url: "/hook/vault",
     body: { chatKey: "chat:current", action: "agent_memory_lessons", args: { lessons: "- Use worktrees.", waitSeconds: 180 } },
   });
+  // An archive for a report and a skill carry the same wait, and the skill
+  // reaches the hook under its own name.
+  await call(root, "chat:current", "tools/call", {
+    name: "vault_agent_memory_archive", arguments: { agent: "Dev", before: "2026-11-01" },
+  });
+  assert.deepEqual(requests[3], {
+    url: "/hook/vault",
+    body: { chatKey: "chat:current", action: "agent_memory_archive", args: { agent: "Dev", before: "2026-11-01", waitSeconds: 180 } },
+  });
+  await call(root, "chat:current", "tools/call", {
+    name: "skill_propose", arguments: { name: "weekly-digest", description: "d", body: "b" },
+  });
+  assert.deepEqual(requests[4], {
+    url: "/hook/vault",
+    body: { chatKey: "chat:current", action: "skill_propose", args: { name: "weekly-digest", description: "d", body: "b", waitSeconds: 180 } },
+  });
 });
 
 test("an orchestration worker is not offered the Lessons rewrite", async () => {
@@ -169,6 +187,10 @@ test("an orchestration worker is not offered the Lessons rewrite", async () => {
   const vault = listed.tools.filter(tool => tool.name.startsWith("vault_")).map(tool => tool.name);
   assert.ok(vault.includes("vault_agent_memory_append"));
   assert.ok(!vault.includes("vault_agent_memory_lessons"));
+  assert.ok(!vault.includes("vault_agent_memory_archive"));
+  assert.ok(!listed.tools.some(tool => tool.name === "skill_propose"));
   const refused = await run("tools/call", { name: "vault_agent_memory_lessons", arguments: { lessons: "x" } });
   assert.equal(refused.isError, true);
+  const noSkill = await run("tools/call", { name: "skill_propose", arguments: { name: "x", description: "d", body: "b" } });
+  assert.equal(noSkill.isError, true);
 });

@@ -15,11 +15,12 @@ import type { ProjectDetail } from "./ProjectSettings";
 import { ProjectAvatar } from "./ProjectAvatar";
 import { MemoryVaultSettings } from "./MemoryVaultSettings";
 import { AgentsSettings } from "./AgentsSettings";
+import { WeeklyReviewSettings } from "./WeeklyReviewSettings";
 import { WorkspaceHeader } from "./WorkspaceHeader";
 
 import { PreferencesSettings } from "./PreferencesSettings";
 
-export type SettingsSection = "projects" | "preferences" | "agents" | "notifications" | "appearance" | "memory";
+export type SettingsSection = "projects" | "preferences" | "agents" | "notifications" | "appearance" | "memory" | "weeklyReview";
 
 const projectNameCollator = new Intl.Collator(undefined, {
   numeric: true,
@@ -32,7 +33,7 @@ function compareProjectNames(left: ProjectDetail, right: ProjectDetail): number 
     || left.id.localeCompare(right.id);
 }
 
-export function Settings({ current, onPick, chatWidth = CHAT_WIDTH_DEFAULT, onChatWidth, notify, onNotify, projects, onProject, agentsMode = false, onAgentsMode, onFeedback, initialSection = "projects", onClose }: {
+export function Settings({ current, onPick, chatWidth = CHAT_WIDTH_DEFAULT, onChatWidth, notify, onNotify, projects, onProject, agentsMode = false, onAgentsMode, onFeedback, onOpenChat, initialSection = "projects", onClose }: {
   /** The applied theme's id. App subscribes to the shared theme store so
    *  a sidebar choice also updates the selected tile and its ARIA state. */
   current: string;
@@ -57,6 +58,8 @@ export function Settings({ current, onPick, chatWidth = CHAT_WIDTH_DEFAULT, onCh
   /** Open the feedback inbox: the OctiqFlow bugs agents reported. It opens
    *  over this sheet, and closing it comes back here. */
   onFeedback?: () => void;
+  /** Open a chat the page lists (a weekly review). The caller closes this page. */
+  onOpenChat?: (chatId: string) => void;
   initialSection?: SettingsSection;
   onClose: () => void;
 }) {
@@ -164,6 +167,9 @@ export function Settings({ current, onPick, chatWidth = CHAT_WIDTH_DEFAULT, onCh
                   onPick={setSection}
                 />
               )}
+              {agentsMode && (
+                <SettingsNavButton section="weeklyReview" label="Weekly review" detail="Lead review chats" active={section === "weeklyReview"} onPick={setSection} />
+              )}
               <SettingsNavButton section="memory" label="Memory Vault" detail="Shared agent knowledge" active={section === "memory"} onPick={setSection} />
               <SettingsNavButton
                 section="appearance"
@@ -191,6 +197,7 @@ export function Settings({ current, onPick, chatWidth = CHAT_WIDTH_DEFAULT, onCh
           <div className="settings-content">
             {section === "preferences" && <PreferencesSettings />}
             {section === "memory" && <MemoryVaultSettings />}
+            {section === "weeklyReview" && <WeeklyReviewSettings onOpenChat={onOpenChat} />}
             {section === "agents" && onAgentsMode && (
               <AgentsSettings on={agentsMode} onToggle={onAgentsMode} projects={orderedProjects} />
             )}

@@ -58,6 +58,8 @@ pub const HOST_BOOKKEEPING: &[&str] = &[
     "vault_agent_memory_append",
     "vault_agent_memory_read",
     "vault_agent_memory_lessons",
+    "vault_agent_memory_archive",
+    "skill_propose",
     "task_status",
     "orchestration_worker_report",
     "orchestration_batch_claim",

@@ -1060,11 +1060,12 @@ fn this_machines_zone_decides_the_local_date() {
 }
 
 #[test]
-fn identity_comes_from_the_chat_and_reads_stop_at_direct_reports() {
+fn identity_comes_from_the_chat_and_reads_stop_two_levels_down() {
     let path = temp();
     let ceo = save(&path, draft("Ceo", None)).unwrap();
     let ada = save(&path, under("Ada", None, &ceo)).unwrap();
     let dev = save(&path, under("Dev", None, &ada)).unwrap();
+    save(&path, under("Intern", None, &dev)).unwrap();
     brief(&path, "chat:lead", "p1", &ceo.id, "Do it", false, &[]).unwrap();
     assert_eq!(identity(&path, "chat:lead", None).unwrap().0.id, ceo.id);
     assert_eq!(
@@ -1078,11 +1079,20 @@ fn identity_comes_from_the_chat_and_reads_stop_at_direct_reports() {
 
     let (me, team) = identity(&path, "chat:lead", None).unwrap();
     let vault = crate::memory_vault::Vault::profile();
-    // Two levels down is not a direct report; refused before the vault.
+    // Two levels down is inside the subtree: it passes the check and fails
+    // only at the (empty) vault, never with a scope refusal.
+    let read = memory_read(&vault, "chat:lead", &me, &team, Some("Dev"), None);
     assert!(
-        memory_read(&vault, "chat:lead", &me, &team, Some("Dev"), None)
+        read.as_ref()
+            .err()
+            .is_none_or(|why| !why.contains("not in your subtree")),
+        "{read:?}"
+    );
+    // Three levels down is not.
+    assert!(
+        memory_read(&vault, "chat:lead", &me, &team, Some("Intern"), None)
             .unwrap_err()
-            .contains("does not report to you")
+            .contains("not in your subtree")
     );
 }
 
