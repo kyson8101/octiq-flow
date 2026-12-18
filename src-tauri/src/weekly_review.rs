@@ -454,27 +454,79 @@ fn agent_section(agent: &AgentFacts, tasks: &[&TaskFact], today: &str) -> String
 /// taken from an agent's own words. Capped at `MAX_DIGEST_CHARS`; the cap is
 /// stated and so is what it cut.
 pub fn digest(agents: &[AgentFacts], tasks: &[TaskFact], today: &str) -> String {
-    let mut out = format!(
+    let head = format!(
         "Digest of the last {WINDOW_DAYS} days up to {today}, built by OctiqFlow from its task ledger and the memory notes. No agent wrote it. It covers you and the agents under you, two levels down.\n\n"
     );
+    let sections: Vec<(&str, String)> = agents
+        .iter()
+        .map(|agent| {
+            let mine: Vec<&TaskFact> = tasks.iter().filter(|t| t.agent_id == agent.id).collect();
+            (agent.name.as_str(), agent_section(agent, &mine, today))
+        })
+        .collect();
+    let everything = head.chars().count()
+        + sections
+            .iter()
+            .map(|(_, text)| text.chars().count() + 1)
+            .sum::<usize>();
+    let mut out = head;
+    if everything <= MAX_DIGEST_CHARS {
+        for (_, text) in &sections {
+            out.push_str(text);
+            out.push('\n');
+        }
+        return out;
+    }
+    // Something is cut: the footer that says so is part of the cap, so the
+    // sections stop short of it, and its own list of names is cut too.
+    let budget = MAX_DIGEST_CHARS - FOOTER_CHARS;
     let mut cut: Vec<&str> = Vec::new();
-    for agent in agents {
-        let mine: Vec<&TaskFact> = tasks.iter().filter(|t| t.agent_id == agent.id).collect();
-        let section = agent_section(agent, &mine, today);
-        if out.chars().count() + section.chars().count() + 1 > MAX_DIGEST_CHARS {
-            cut.push(agent.name.as_str());
+    for (name, text) in &sections {
+        if out.chars().count() + text.chars().count() + 1 > budget {
+            cut.push(name);
             continue;
         }
-        out.push_str(&section);
+        out.push_str(text);
         out.push('\n');
     }
-    if !cut.is_empty() {
-        out.push_str(&format!(
-            "The digest is capped at {MAX_DIGEST_CHARS} characters. These agents' sections are not shown: {}. Ask for them with orchestration_snapshot or read their memory directly.\n",
-            cut.join(", ")
-        ));
-    }
+    out.push_str(&footer(&cut));
     out
+}
+
+/// The room the cap keeps for the footer that says what was cut.
+const FOOTER_CHARS: usize = 1_200;
+
+/// Says what the cap cut, never longer than `FOOTER_CHARS`: the names that
+/// fit, then how many more there are.
+fn footer(cut: &[&str]) -> String {
+    let lead = format!(
+        "The digest is capped at {MAX_DIGEST_CHARS} characters. These agents' sections are not shown: "
+    );
+    let tail = " Ask for them with orchestration_snapshot or read their memory directly.\n";
+    // Room left for the names, less the longest "and N more." and a margin.
+    let room = FOOTER_CHARS - lead.chars().count() - tail.chars().count() - 40;
+    let mut names = String::new();
+    let mut listed = 0;
+    for name in cut {
+        let add = if listed == 0 { 0 } else { 2 } + name.chars().count();
+        if names.chars().count() + add > room {
+            break;
+        }
+        if listed > 0 {
+            names.push_str(", ");
+        }
+        names.push_str(name);
+        listed += 1;
+    }
+    let more = cut.len() - listed;
+    if more == 0 {
+        names.push('.');
+    } else if listed == 0 {
+        names.push_str(&format!("{more} agents (their names do not fit)."));
+    } else {
+        names.push_str(&format!(" and {more} more."));
+    }
+    format!("{lead}{names}{tail}")
 }
 
 /// The review's first message. The ONE place its wording lives.
@@ -700,10 +752,14 @@ fn drive(
         Some(Plan::Go(intent)) => intent,
     };
     let key = format!("chat:{}", intent.chat_id);
+    // An intent left from an older week (the server was down) is finished AS
+    // the week asked for: one chat, recorded under the newer week, so the next
+    // tick finds that week done and makes no second catch-up.
+    let recorded_week = intent.week.as_str().max(week).to_owned();
     let confirm = |intent: &Intent| {
         update(path, |store| {
             let state = store.leads.entry(lead_id.to_owned()).or_default();
-            state.last_week = Some(intent.week.clone());
+            state.last_week = Some(recorded_week.clone());
             state.chat_id = Some(intent.chat_id.clone());
             state.last_run_at = Some(now.ms);
             state.intent = None;
@@ -790,14 +846,18 @@ pub fn tick(host: &dyn Host, path: &Path, now: LocalNow) -> Result<Vec<(String, 
     let store = read(path)?;
     for lead in leads {
         let state = store.leads.get(&lead.id).cloned().unwrap_or_default();
-        let week = match &state.intent {
-            Some(intent) => Some(intent.week.clone()),
-            None => due(
-                now,
-                &store.settings,
-                state.last_week.as_deref(),
-                state.since,
-            ),
+        // A pending intent is finished as the current due week's review when
+        // that week is newer (downtime across a week); otherwise as its own.
+        let owed = due(
+            now,
+            &store.settings,
+            state.last_week.as_deref(),
+            state.since,
+        );
+        let week = match (&state.intent, owed) {
+            (Some(intent), Some(owed)) => Some(intent.week.clone().max(owed)),
+            (Some(intent), None) => Some(intent.week.clone()),
+            (None, owed) => owed,
         };
         let Some(week) = week else { continue };
         let outcome = drive(host, path, &lead.id, &week, now, false)?;
@@ -830,11 +890,9 @@ pub fn run_now(
                 ..LeadState::default()
             });
     })?;
-    let pending = read(path)?
-        .leads
-        .get(lead_id)
-        .and_then(|state| state.intent.as_ref().map(|i| i.week.clone()));
-    let week = pending.unwrap_or_else(|| week_key(now));
+    // A pending older intent is finished as this week's review (drive records
+    // the newer week), never as a second chat beside it.
+    let week = week_key(now);
     drive(host, path, lead_id, &week, now, true)
 }
 

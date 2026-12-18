@@ -700,14 +700,15 @@ pub struct TaskFact {
     pub task_id: String,
     pub run_id: String,
     pub title: String,
-    /// The agent that ran the task's latest attempt in the window.
+    /// The agent that ran these attempts: one fact for each agent that ran
+    /// the task in the window.
     pub agent_id: String,
     pub agent_name: String,
     pub status: TaskStatus,
     pub kind: TaskKind,
     pub verdict: Option<Verdict>,
     pub retries_used: u32,
-    /// Attempts started or changed inside the window.
+    /// This agent's attempts started or changed inside the window.
     pub attempts: u32,
     /// How it ended, when it did not end well: `failed`, `blocked`,
     /// `check_failed`. Worked out from the rows, never read from a worker.
@@ -728,35 +729,65 @@ impl OrchestrationStore {
             return Err(error.clone());
         }
         let data = &inner.data;
-        let mut latest: BTreeMap<&str, &Attempt> = BTreeMap::new();
-        let mut counts: BTreeMap<&str, u32> = BTreeMap::new();
+        // An attempt belongs to the agent that ran IT (`attempt.assignee`,
+        // else the task's own), so a task handed from A to B shows A's
+        // attempts under A and B's under B.
+        let owner_of = |attempt: &Attempt, task: &Task| -> Option<(String, String)> {
+            attempt
+                .assignee
+                .as_ref()
+                .or(task.assignee.as_ref())
+                .map(|owner| (owner.id.clone(), owner.name.clone()))
+        };
+        // (task, agent) -> its newest attempt in the window and how many.
+        let mut groups: BTreeMap<(&str, String), (&Attempt, String, u32)> = BTreeMap::new();
+        // The task's newest attempt of all, whoever ran it: the task's own
+        // outcome (blocked, check failed) belongs to its owner.
+        let mut newest: BTreeMap<&str, (&Attempt, i64)> = BTreeMap::new();
         for attempt in data.attempts.values() {
             let touched = attempt.created_at.max(attempt.updated_at);
             if touched < since_ms {
                 continue;
             }
-            *counts.entry(attempt.task_id.as_str()).or_default() += 1;
-            let newer = latest.get(attempt.task_id.as_str()).is_none_or(|seen| {
-                (attempt.number, touched) > (seen.number, seen.created_at.max(seen.updated_at))
-            });
-            if newer {
-                latest.insert(attempt.task_id.as_str(), attempt);
+            let Some(task) = data.tasks.get(attempt.task_id.as_str()) else {
+                continue;
+            };
+            let Some((owner_id, owner_name)) = owner_of(attempt, task) else {
+                continue;
+            };
+            let entry = groups
+                .entry((attempt.task_id.as_str(), owner_id))
+                .or_insert((attempt, owner_name, 0));
+            entry.2 += 1;
+            if (attempt.number, touched)
+                > (entry.0.number, entry.0.created_at.max(entry.0.updated_at))
+            {
+                entry.0 = attempt;
+            }
+            let later = newest
+                .get(attempt.task_id.as_str())
+                .is_none_or(|(seen, at)| (attempt.number, touched) > (seen.number, *at));
+            if later {
+                newest.insert(attempt.task_id.as_str(), (attempt, touched));
             }
         }
         let mut out = Vec::new();
-        for (task_id, attempt) in latest {
+        for ((task_id, owner_id), (attempt, owner_name, attempts)) in groups {
             let Some(task) = data.tasks.get(task_id) else {
                 continue;
             };
-            let Some(owner) = attempt.assignee.as_ref().or(task.assignee.as_ref()) else {
-                continue;
-            };
-            if !agent_ids.iter().any(|id| *id == owner.id) {
+            if !agent_ids.iter().any(|id| *id == owner_id) {
                 continue;
             }
-            let failure = if task.status == TaskStatus::Failed
-                || attempt.status == AttemptStatus::Failed
-            {
+            // The task's own end belongs to whoever ran its newest attempt.
+            let holds_task = newest
+                .get(task_id)
+                .is_some_and(|(last, _)| std::ptr::eq(*last, attempt));
+            let failure = if attempt.status == AttemptStatus::Failed {
+                Some("failed")
+            } else if !holds_task {
+                None
+            } else if task.status == TaskStatus::Failed {
                 Some("failed")
             } else if task.status == TaskStatus::Blocked {
                 Some("blocked")
@@ -769,13 +800,13 @@ impl OrchestrationStore {
                 task_id: task.id.clone(),
                 run_id: task.run_id.clone(),
                 title: task.title.clone(),
-                agent_id: owner.id.clone(),
-                agent_name: owner.name.clone(),
+                agent_id: owner_id,
+                agent_name: owner_name,
                 status: task.status,
                 kind: task.kind,
                 verdict: task.verdict,
                 retries_used: task.retries_used,
-                attempts: counts.get(task_id).copied().unwrap_or(0),
+                attempts,
                 failure,
                 accepted: task.acceptance.is_some(),
                 xp: data.xp_awards.get(task_id).map_or(0, |award| award.xp),

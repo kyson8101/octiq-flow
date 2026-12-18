@@ -364,8 +364,15 @@ where
         .memory_note
         .clone()
         .ok_or_else(|| invalid(format!("{} has no memory note yet.", me.name)))?;
-    crate::team::ensure_memory(vault, actor, me)?;
-    let (text, _) = read_all(vault, actor, &path)?;
+    // Nothing is written before the person allows it: a note that is not
+    // there yet reads as empty, and is made only after the Allow.
+    let text = match read_all(vault, actor, &path) {
+        Ok((text, _)) => text,
+        Err(error) if error.contains("No such file") || error.contains("not found") => {
+            String::new()
+        }
+        Err(error) => return Err(error.into()),
+    };
     let lines: Vec<&str> = text.lines().collect();
     let before = lessons_of(&lines, &layout(&lines));
     if before.as_deref() == Some(lessons.as_str()) {
@@ -383,6 +390,9 @@ where
         ..Default::default()
     };
     approved(&ask(request).await, wait, &whose)?;
+    // Allowed: make the note if it is missing. An existing note's header is
+    // left as it is; the card was only about the Lessons.
+    crate::team::create_memory_if_missing(vault, actor, me)?;
 
     // The note as it is now. An entry appended while the card was up is
     // fine — the patch leaves it alone — but a section that moved is not what
@@ -617,6 +627,73 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(same.outcome.reason_class, ReasonClass::Validation);
+    }
+
+    #[tokio::test]
+    async fn a_lead_proposing_for_a_renamed_report_changes_nothing_until_allowed_and_never_its_header(
+    ) {
+        // The note's header still names Nova; the roster calls the report
+        // Nova Prime. A relabel is a write nobody approved.
+        let note = format!("{SEED}{}", entries(2));
+        let f = Fixture::new(&note);
+        let lead: TeamAgent = serde_json::from_value(json!({
+            "id": "agent_l", "name": "Lena", "role": "", "agent": "claude",
+            "model": "m", "access": "auto", "createdAt": 0, "updatedAt": 0,
+        }))
+        .unwrap();
+        let mut report = f.me.clone();
+        report.name = "Nova Prime".into();
+        report.reports_to = Some(lead.id.clone());
+        let team = [lead.clone(), report];
+        let ask = |decision: &'static str, reason: &'static str| {
+            let path = f.root.join("agent-zone/agents/nova/memory.md");
+            let expected = note.clone();
+            move |_: crate::permission::Request| {
+                assert_eq!(
+                    std::fs::read_to_string(&path).unwrap(),
+                    expected,
+                    "nothing is written before the card is answered"
+                );
+                std::future::ready(Answer {
+                    decision,
+                    reason: reason.into(),
+                })
+            }
+        };
+        let proposal = || LessonsProposal {
+            agent: Some("Nova Prime".into()),
+            lessons: "- Use worktrees.".into(),
+            wait_seconds: None,
+        };
+        let denied = propose(
+            &f.vault,
+            "chat:lead",
+            &lead,
+            &team,
+            proposal(),
+            ask("deny", crate::permission::DENIED),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(denied.outcome.reason_class, ReasonClass::ApprovalDenied);
+        assert_eq!(f.note(), note, "a Deny leaves every byte as it was");
+
+        propose(
+            &f.vault,
+            "chat:lead",
+            &lead,
+            &team,
+            proposal(),
+            ask("allow", ""),
+        )
+        .await
+        .unwrap();
+        let after = f.note();
+        assert!(after.contains("## Lessons\n\n- Use worktrees."));
+        assert!(
+            after.starts_with(SEED.trim_end()),
+            "the header is as it was: the card was about the Lessons only"
+        );
     }
 
     #[tokio::test]

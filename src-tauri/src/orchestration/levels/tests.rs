@@ -800,3 +800,67 @@ fn a_store_from_before_the_ledger_gets_its_acceptances_back_once() {
         2
     );
 }
+
+fn bo() -> TaskAssignee {
+    TaskAssignee {
+        id: "agent_bo".into(),
+        name: "Bo".into(),
+    }
+}
+
+#[test]
+fn a_task_handed_from_one_agent_to_another_shows_each_agents_own_attempts() {
+    let store = OrchestrationStore::default();
+    let run = run(&store);
+    let task = assigned(&store, &run, "chat:master", ada(), None);
+    // A second open task keeps the run from ending when the first fails.
+    let _open = assigned(&store, &run, "chat:master", ada(), None);
+    let first = start(&store, "chat:master", &task);
+    settle(&store, &first, WorkerOutcome::Failed);
+    // The task is handed to Bo, who finishes it.
+    store
+        .reassign_task(
+            "chat:master",
+            &task.id,
+            (
+                Some(crate::orchestration::automation::WorkerSettings {
+                    agent: ChatAgent::Codex,
+                    model: None,
+                    effort: None,
+                    access: Access::Auto,
+                    recovery: None,
+                }),
+                Some(bo()),
+                None,
+            ),
+            "Bo takes it".into(),
+        )
+        .unwrap();
+    let second = start(&store, "chat:master", &task);
+    assert_eq!(
+        second.assignee.as_ref().map(|a| a.id.as_str()),
+        Some("agent_bo")
+    );
+    settle(&store, &second, WorkerOutcome::Completed);
+    let both = ["agent_ada".to_owned(), "agent_bo".to_owned()];
+    let facts = store.week_facts(0, &both).unwrap();
+    let of = |id: &str| {
+        facts
+            .iter()
+            .filter(|f| f.agent_id == id)
+            .collect::<Vec<_>>()
+    };
+    // Ada keeps her one attempt and its failure; Bo is credited with his one.
+    let ada_facts = of("agent_ada");
+    assert_eq!(ada_facts.len(), 1, "{facts:?}");
+    assert_eq!(ada_facts[0].attempts, 1);
+    assert_eq!(ada_facts[0].failure, Some("failed"));
+    let bo_facts = of("agent_bo");
+    assert_eq!(bo_facts.len(), 1);
+    assert_eq!(bo_facts[0].attempts, 1);
+    assert_eq!(bo_facts[0].failure, None);
+    // A report for Bo alone never lists Ada's work.
+    let only_bo = store.week_facts(0, &["agent_bo".to_owned()]).unwrap();
+    assert_eq!(only_bo.len(), 1);
+    assert_eq!(only_bo[0].attempts, 1);
+}

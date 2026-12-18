@@ -1951,6 +1951,36 @@ pub fn ensure_memory(
     saved(receipt)
 }
 
+/// Make an agent's memory note only if it is missing, and touch nothing that
+/// is there: no relabel of a renamed agent's header. For a write the person
+/// approved on a card that said nothing about the header.
+pub fn create_memory_if_missing(
+    vault: &crate::memory_vault::Vault,
+    actor: &str,
+    agent: &TeamAgent,
+) -> Result<(), String> {
+    let path = note_of(agent)?;
+    let head = vault.call(
+        actor,
+        "read",
+        &serde_json::json!({ "path": path, "lineCount": 1 }),
+    );
+    if head.is_ok() {
+        return Ok(());
+    }
+    let receipt = vault.call(
+        actor,
+        "write",
+        &serde_json::json!({
+            "path": path,
+            "content": memory_seed(agent),
+            "mode": "create",
+            "requestId": format!("agent-memory-seed-{}", agent.id),
+        }),
+    )?;
+    saved(receipt)
+}
+
 fn saved(receipt: serde_json::Value) -> Result<(), String> {
     match receipt.get("status").and_then(|s| s.as_str()) {
         Some("saved") | None => Ok(()),

@@ -244,6 +244,53 @@ impl Vault {
         })
     }
 
+    /// The receipt of the change that made `path` what it is now: the one
+    /// whose resulting revision is `revision`, reconciled. A host-internal
+    /// lookup for a caller that proves a note's durability without writing it
+    /// (a retry whose entries are all there already). It is not tied to a
+    /// chat, since the retry may come from another one. A saved receipt wins;
+    /// `None` when no receipt of this vault records that content.
+    pub fn receipt_for_content(&self, path: &str, revision: &str) -> Result<Option<Value>, String> {
+        let _guard = LOCK.lock().map_err(|e| e.to_string())?;
+        let config = self.load_config()?;
+        if config.path.is_empty() {
+            return Err("Connect a folder in Settings → Memory Vault first.".into());
+        }
+        let root = PathBuf::from(&config.path);
+        let dir = self.profile.join("memory-vault-receipts");
+        let names = match fs::read_dir(&dir) {
+            Ok(names) => names,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error.to_string()),
+        };
+        let mut found: Option<Receipt> = None;
+        for name in names.flatten() {
+            let file = name.file_name().to_string_lossy().into_owned();
+            let Some(id) = file.strip_suffix(".json") else {
+                continue;
+            };
+            let Ok(mut receipt) = self.load_receipt(id) else {
+                continue;
+            };
+            if receipt.root != root
+                || receipt.revision != revision
+                || receipt.destination.as_deref().unwrap_or(&receipt.path) != path
+            {
+                continue;
+            }
+            self.reconcile(&mut receipt)?;
+            let better = found
+                .as_ref()
+                .is_none_or(|have| have.status != "saved" && receipt.status == "saved");
+            if better {
+                found = Some(receipt);
+            }
+        }
+        found
+            .map(|receipt| serde_json::to_value(receipt).map_err(|e| e.to_string()))
+            .transpose()
+    }
+
     fn receipt_path(&self, id: &str) -> Result<PathBuf, String> {
         if id.len() != 64 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err("Invalid receipt ID.".into());

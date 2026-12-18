@@ -361,6 +361,76 @@ fn a_crash_between_the_intent_and_the_chat_finishes_that_chat_once() {
     );
 }
 
+/// The server died after it saved Ada's intent for a week that is long past.
+fn old_intent(fake: &Fake, ada: &TeamAgent, chat: &str) -> String {
+    let turn = format!("weekly-review-{}-2026-11-16", ada.id);
+    update(&fake.store(), |s| {
+        s.leads.get_mut(&ada.id).unwrap().intent = Some(Intent {
+            week: "2026-11-16".into(),
+            chat_id: chat.into(),
+            turn_id: turn.clone(),
+            at: ms(2026, 11, 16, 9, 0),
+        })
+    })
+    .unwrap();
+    turn
+}
+
+#[test]
+fn downtime_across_a_week_with_an_intent_left_gives_one_catch_up_chat_not_two() {
+    let (fake, ada, _bo, _) = world();
+    seen_earlier(&fake, &[&ada]);
+    old_intent(&fake, &ada, "chat-from-the-old-week");
+    let back = at(2026, 12, 18, 10, 0);
+    tick(&fake, &fake.store(), back).unwrap();
+    tick(&fake, &fake.store(), later(back, 60_000)).unwrap();
+    tick(&fake, &fake.store(), later(back, 2 * 60_000)).unwrap();
+    let starts = fake.starts.lock().unwrap();
+    assert_eq!(starts.len(), 1, "one chat for the whole downtime");
+    assert_eq!(starts[0].key, "chat:chat-from-the-old-week");
+    let st = state(&fake, &ada.id);
+    assert_eq!(
+        st.last_week.as_deref(),
+        Some("2026-12-14"),
+        "recorded as the current week, so no second catch-up is owed"
+    );
+    assert_eq!(st.chat_id.as_deref(), Some("chat-from-the-old-week"));
+    assert!(st.intent.is_none());
+}
+
+#[test]
+fn an_old_intent_whose_chat_already_exists_is_that_weeks_review_and_makes_no_second() {
+    let (fake, ada, _bo, _) = world();
+    seen_earlier(&fake, &[&ada]);
+    let turn = old_intent(&fake, &ada, "already-made");
+    fake.started
+        .lock()
+        .unwrap()
+        .push(("chat:already-made".into(), turn));
+    let back = at(2026, 12, 18, 10, 0);
+    tick(&fake, &fake.store(), back).unwrap();
+    tick(&fake, &fake.store(), later(back, 60_000)).unwrap();
+    assert!(fake.starts.lock().unwrap().is_empty(), "no chat is made");
+    let st = state(&fake, &ada.id);
+    assert_eq!(st.last_week.as_deref(), Some("2026-12-14"));
+    assert_eq!(st.chat_id.as_deref(), Some("already-made"));
+}
+
+#[test]
+fn run_now_with_an_old_intent_left_finishes_it_as_this_weeks_review() {
+    let (fake, ada, _bo, _) = world();
+    seen_earlier(&fake, &[&ada]);
+    old_intent(&fake, &ada, "chat-from-the-old-week");
+    let back = at(2026, 12, 18, 10, 0);
+    run_now(&fake, &fake.store(), back, &ada.id).unwrap();
+    tick(&fake, &fake.store(), later(back, 60_000)).unwrap();
+    assert_eq!(fake.starts.lock().unwrap().len(), 1);
+    assert_eq!(
+        state(&fake, &ada.id).last_week.as_deref(),
+        Some("2026-12-14")
+    );
+}
+
 #[test]
 fn a_crash_after_the_chat_and_before_the_confirmation_only_confirms() {
     let (fake, ada, _bo, _) = world();
@@ -607,9 +677,73 @@ fn the_digest_says_what_a_cap_cut() {
         })
         .collect();
     let text = digest(&agents, &[], "2026-12-14");
-    assert!(text.chars().count() <= MAX_DIGEST_CHARS + 400);
+    assert!(text.chars().count() <= MAX_DIGEST_CHARS);
     assert!(text.contains("capped at"));
     assert!(text.contains("Agent4"), "the cut agents are named");
+}
+
+fn many_agents(n: usize, last_role: &str) -> Vec<AgentFacts> {
+    (0..n)
+        .map(|i| AgentFacts {
+            id: format!("a{i}"),
+            name: format!("Agent{i}"),
+            role: if i + 1 == n {
+                last_role.to_owned()
+            } else {
+                "x".into()
+            },
+            depth: 1,
+            note: None,
+            memory: MemoryFacts::Missing,
+        })
+        .collect()
+}
+
+#[test]
+fn the_whole_digest_stays_under_the_cap_at_its_edge_and_one_past_it() {
+    // Exactly the cap: everything fits, no footer.
+    let base = digest(&many_agents(6, "x"), &[], "2026-12-14")
+        .chars()
+        .count();
+    let pad = MAX_DIGEST_CHARS - base + 1;
+    let exact = digest(&many_agents(6, &"x".repeat(pad)), &[], "2026-12-14");
+    assert_eq!(exact.chars().count(), MAX_DIGEST_CHARS);
+    assert!(!exact.contains("capped at"), "nothing was cut");
+    // One character more: an agent is cut, the footer says so, and the
+    // footer is inside the cap too.
+    let past = digest(&many_agents(6, &"x".repeat(pad + 1)), &[], "2026-12-14");
+    assert!(
+        past.chars().count() <= MAX_DIGEST_CHARS,
+        "{}",
+        past.chars().count()
+    );
+    assert!(past.contains("capped at"));
+    assert!(past.contains("Agent5"), "the cut agent is named");
+}
+
+#[test]
+fn a_great_many_cut_agents_are_counted_in_a_footer_that_fits_the_cap() {
+    let agents: Vec<AgentFacts> = (0..500)
+        .map(|i| AgentFacts {
+            id: format!("a{i}"),
+            name: format!("An agent with a fairly long name {i}"),
+            role: "r".repeat(2000),
+            depth: 1,
+            note: None,
+            memory: MemoryFacts::Missing,
+        })
+        .collect();
+    let text = digest(&agents, &[], "2026-12-14");
+    assert!(
+        text.chars().count() <= MAX_DIGEST_CHARS,
+        "{}",
+        text.chars().count()
+    );
+    assert!(
+        text.contains(" more."),
+        "the rest are counted: {}",
+        &text[text.len() - 300..]
+    );
 }
 
 #[test]

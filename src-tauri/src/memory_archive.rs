@@ -287,7 +287,7 @@ fn archive(
         }
     }
     // The archive as it is now must hold every entry, verbatim.
-    let (text, _) = read_all(vault, actor, path)?;
+    let (text, page) = read_all(vault, actor, path)?;
     let lines: Vec<&str> = text.lines().collect();
     let now = counts(&entries_of(&lines));
     if owed
@@ -298,6 +298,24 @@ fn archive(
             ReasonClass::Other,
             "The archive note does not hold every entry after its save, so nothing was removed from the memory note. Propose again.",
         ));
+    }
+    if receipt.is_null() {
+        // Nothing was written: every entry was there already, from an earlier
+        // try. Bytes that can be read are not yet bytes that are saved, so the
+        // receipt of the write that made the archive what it is must be saved
+        // (reconciled now if it was left pending) before anything leaves the
+        // memory note.
+        let revision = page.get("revision").and_then(Value::as_str).unwrap_or("");
+        receipt = match vault.receipt_for_content(path, revision)? {
+            Some(earlier) if saved(&earlier) => earlier,
+            Some(earlier) => return Err(unconfirmed("earlier archive", &earlier)),
+            None => {
+                return Err(Refusal::new(
+                    ReasonClass::Other,
+                    "The archive note already holds these entries, but no saved receipt records how it came to hold them, so nothing was removed from the memory note. Check the archive note, then propose again.",
+                ))
+            }
+        };
     }
     Ok(receipt)
 }
@@ -410,8 +428,18 @@ where
         .memory_note
         .clone()
         .ok_or_else(|| invalid(format!("{} has no memory note yet.", me.name)))?;
-    crate::team::ensure_memory(vault, actor, me)?;
-    let (text, _) = read_all(vault, actor, &path)?;
+    // Read only: nothing is written before the person allows it, and the
+    // header of a renamed agent's note is never relabelled by an archive.
+    let (text, _) = read_all(vault, actor, &path).map_err(|error| {
+        if missing_note(&error) {
+            invalid(format!(
+                "{} has no memory note yet, so there is nothing to archive.",
+                me.name
+            ))
+        } else {
+            Refusal::from(error)
+        }
+    })?;
     let chosen = select(&text, &proposal.before, today).map_err(invalid)?;
     let archive_path = archive_path_of(&path);
     let wait = wait_for(proposal.wait_seconds);
@@ -735,21 +763,111 @@ mod tests {
         assert_eq!(f.note(), before, "the memory note is untouched");
     }
 
+    /// What a first try that died between the archive and the removal left:
+    /// the archive written through the vault, so it has its receipt.
+    fn archived_before_the_crash(f: &Fixture, entries: &str) {
+        let seed = archive_seed(&f.me);
+        f.vault
+            .call(
+                "chat:earlier",
+                "write",
+                &json!({
+                    "path": ARCHIVE, "mode": "create",
+                    "content": format!("{seed}\n{entries}\n"),
+                    "requestId": "earlier-archive-write",
+                }),
+            )
+            .unwrap();
+    }
+
+    /// Set the status of every receipt that records the archive note.
+    fn set_archive_receipt_status(f: &Fixture, status: &str) -> usize {
+        let dir = f._base.join("profile/memory-vault-receipts");
+        let mut changed = 0;
+        for file in std::fs::read_dir(dir).unwrap().flatten() {
+            let mut receipt: Value =
+                serde_json::from_slice(&std::fs::read(file.path()).unwrap()).unwrap();
+            if receipt["path"] == ARCHIVE {
+                receipt["status"] = json!(status);
+                std::fs::write(file.path(), serde_json::to_vec(&receipt).unwrap()).unwrap();
+                changed += 1;
+            }
+        }
+        changed
+    }
+
     #[tokio::test]
     async fn a_retry_after_a_crash_between_archive_and_removal_does_not_duplicate() {
         // The first attempt archived both and died before the removal.
         let f = Fixture::new(&note(&[("2026-09-01", "Old."), ("2026-09-02", "Older.")]));
-        let seed = archive_seed(&f.me);
-        std::fs::write(
-            f.root.join(ARCHIVE),
-            format!("{seed}\n## 2026-09-01\n\nOld.\n\n## 2026-09-02\n\nOlder.\n"),
-        )
-        .unwrap();
-        f.propose("2026-10-01", "allow", |_| {}).await.unwrap();
+        archived_before_the_crash(&f, "## 2026-09-01\n\nOld.\n\n## 2026-09-02\n\nOlder.");
+        let done = f.propose("2026-10-01", "allow", |_| {}).await.unwrap();
         let archive = f.archive().unwrap();
         assert_eq!(archive.matches("## 2026-09-01").count(), 1, "{archive}");
         assert_eq!(archive.matches("## 2026-09-02").count(), 1, "{archive}");
         assert!(!f.note().contains("Old."));
+        assert_eq!(
+            done["archiveReceipt"]["status"], "saved",
+            "a saved receipt backs the removal even when nothing was written"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_retry_whose_archive_receipt_is_not_saved_removes_nothing() {
+        let f = Fixture::new(&note(&[("2026-09-01", "Old.")]));
+        archived_before_the_crash(&f, "## 2026-09-01\n\nOld.");
+        assert_eq!(set_archive_receipt_status(&f, "needs_review"), 1);
+        let before = f.note();
+        let refused = f.propose("2026-10-01", "allow", |_| {}).await.unwrap_err();
+        assert!(refused.message.contains("not confirmed"), "{refused}");
+        assert_eq!(f.note(), before, "nothing left the memory note");
+    }
+
+    #[tokio::test]
+    async fn a_pending_archive_receipt_is_reconciled_and_the_removal_then_goes_ahead() {
+        let f = Fixture::new(&note(&[("2026-09-01", "Old.")]));
+        archived_before_the_crash(&f, "## 2026-09-01\n\nOld.");
+        // The crash left the receipt pending; the bytes are as it recorded.
+        assert_eq!(set_archive_receipt_status(&f, "pending"), 1);
+        let done = f.propose("2026-10-01", "allow", |_| {}).await.unwrap();
+        assert_eq!(done["archiveReceipt"]["status"], "saved");
+        assert!(!f.note().contains("Old."));
+    }
+
+    #[tokio::test]
+    async fn an_archive_no_receipt_records_is_not_proof_enough_to_remove_anything() {
+        let f = Fixture::new(&note(&[("2026-09-01", "Old.")]));
+        let seed = archive_seed(&f.me);
+        std::fs::write(
+            f.root.join(ARCHIVE),
+            format!("{seed}\n## 2026-09-01\n\nOld.\n"),
+        )
+        .unwrap();
+        let before = f.note();
+        let refused = f.propose("2026-10-01", "allow", |_| {}).await.unwrap_err();
+        assert!(refused.message.contains("no saved receipt"), "{refused}");
+        assert_eq!(f.note(), before);
+    }
+
+    #[tokio::test]
+    async fn proposing_and_declining_write_nothing_even_for_a_renamed_agent() {
+        // The note's header still names Nova; the roster says Nova Prime.
+        // Relabelling the header is a write: it must not happen before Allow,
+        // and a decline leaves every byte as it was.
+        let mut f = Fixture::new(&note(&[("2026-09-01", "Old.")]));
+        f.me.name = "Nova Prime".into();
+        let before = f.note();
+        let seen_during = std::cell::RefCell::new(String::new());
+        let refused = f
+            .propose("2026-10-01", "deny", |root| {
+                *seen_during.borrow_mut() = std::fs::read_to_string(root.join(NOTE_PATH)).unwrap();
+            })
+            .await
+            .unwrap_err();
+        assert!(!refused.message.is_empty());
+        assert_eq!(*seen_during.borrow(), before, "no write before the card");
+        assert_eq!(f.note(), before, "no write after the decline");
+        assert!(f.archive().is_none());
     }
 
     #[tokio::test]
