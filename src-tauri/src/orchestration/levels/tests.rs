@@ -859,6 +859,25 @@ fn a_task_handed_from_one_agent_to_another_shows_each_agents_own_attempts() {
     assert_eq!(bo_facts.len(), 1);
     assert_eq!(bo_facts[0].attempts, 1);
     assert_eq!(bo_facts[0].failure, None);
+    // Bo's attempt is accepted: the award is Bo's alone, Ada's row shows none.
+    let paid = store
+        .accept_task(AcceptActor::Person, &task.id, &second.id)
+        .unwrap();
+    let award = paid.award.unwrap();
+    assert_eq!((award.agent_id.as_str(), award.xp), ("agent_bo", 75));
+    let facts = store.week_facts(0, &both).unwrap();
+    let xp_of = |id: &str| {
+        facts
+            .iter()
+            .filter(|f| f.agent_id == id)
+            .map(|f| f.xp)
+            .sum::<u64>()
+    };
+    assert_eq!(
+        (xp_of("agent_ada"), xp_of("agent_bo")),
+        (0, 75),
+        "{facts:?}"
+    );
     // A report for Bo alone never lists Ada's work.
     let only_bo = store.week_facts(0, &["agent_bo".to_owned()]).unwrap();
     assert_eq!(only_bo.len(), 1);

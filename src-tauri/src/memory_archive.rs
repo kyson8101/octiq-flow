@@ -202,6 +202,18 @@ fn unconfirmed(what: &str, receipt: &Value) -> Refusal {
     )
 }
 
+/// What the agent is told about the archive's save: that it is saved, where
+/// and at which revision. Never the receipt itself: a retry can rest on a
+/// receipt another chat made, and its actor, id, request hash, root and time
+/// are not this chat's to read (the vault_receipt door refuses them too).
+fn proof(receipt: &Value, path: &str) -> Value {
+    json!({
+        "status": "saved",
+        "path": path,
+        "revision": receipt.get("revision").cloned().unwrap_or(Value::Null),
+    })
+}
+
 fn saved(receipt: &Value) -> bool {
     receipt.get("status").and_then(Value::as_str) == Some("saved")
 }
@@ -572,7 +584,7 @@ where
         "archivePath": archive_path,
         "moved": moved,
         "receipt": removed,
-        "archiveReceipt": receipt,
+        "archiveReceipt": proof(&receipt, &archive_path),
         "pointer": match pointer { Ok(state) => json!(state), Err(why) => json!(format!("not written: {why}")) },
     }))
 }
@@ -810,6 +822,25 @@ mod tests {
             done["archiveReceipt"]["status"], "saved",
             "a saved receipt backs the removal even when nothing was written"
         );
+    }
+
+    #[tokio::test]
+    async fn a_retry_resting_on_another_chats_receipt_tells_the_agent_only_that_it_is_saved() {
+        // chat:earlier made the archive write; chat:lead retries and dedupes.
+        let f = Fixture::new(&note(&[("2026-09-01", "Old.")]));
+        archived_before_the_crash(&f, "## 2026-09-01\n\nOld.");
+        let done = f.propose("2026-10-01", "allow", |_| {}).await.unwrap();
+        assert!(!f.note().contains("Old."), "the removal still happens");
+        let proof = done["archiveReceipt"].as_object().unwrap();
+        let mut keys: Vec<&str> = proof.keys().map(String::as_str).collect();
+        keys.sort_unstable();
+        assert_eq!(keys, ["path", "revision", "status"], "{proof:?}");
+        assert_eq!(proof["status"], "saved");
+        assert_eq!(proof["path"], ARCHIVE);
+        assert!(!proof["revision"].as_str().unwrap().is_empty());
+        let whole = done.to_string();
+        assert!(!whole.contains("chat:earlier"), "{whole}");
+        assert!(!whole.contains("earlier-archive-write"), "{whole}");
     }
 
     #[tokio::test]

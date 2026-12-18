@@ -800,6 +800,13 @@ impl OrchestrationStore {
                 task_id: task.id.clone(),
                 run_id: task.run_id.clone(),
                 title: task.title.clone(),
+                // The award is the paid agent's alone: a task that went from
+                // A to B pays B, and A's row of it shows none.
+                xp: data
+                    .xp_awards
+                    .get(task_id)
+                    .filter(|award| award.agent_id == owner_id)
+                    .map_or(0, |award| award.xp),
                 agent_id: owner_id,
                 agent_name: owner_name,
                 status: task.status,
@@ -809,7 +816,6 @@ impl OrchestrationStore {
                 attempts,
                 failure,
                 accepted: task.acceptance.is_some(),
-                xp: data.xp_awards.get(task_id).map_or(0, |award| award.xp),
                 last_at: attempt.created_at.max(attempt.updated_at),
             });
         }
