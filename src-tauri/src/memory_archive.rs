@@ -29,7 +29,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
-use crate::memory_lessons::{approved, layout, read_all, wait_for};
+use crate::memory_lessons::{approved, layout, read_all, read_all_if_there, wait_for};
 use crate::memory_vault::Vault;
 use crate::outcome::{ReasonClass, Refusal};
 use crate::permission::Answer;
@@ -172,10 +172,6 @@ fn archive_path_of(note: &str) -> String {
     }
 }
 
-fn missing_note(error: &str) -> bool {
-    error.contains("No such file") || error.contains("not found")
-}
-
 fn archive_seed(agent: &TeamAgent) -> String {
     format!(
         "---\ntype: agent-memory-archive\nagent: {}\nagent-id: {}\n---\n\n# {} — memory archive\n\nDated entries moved out of the working memory, word for word. Nothing here is read at the start of a task; ask for it by path.\n",
@@ -231,11 +227,9 @@ fn archive(
     path: &str,
     chosen: &[&Entry],
 ) -> Result<Value, Refusal> {
-    let existing = match read_all(vault, actor, path) {
-        Ok(read) => Some(read),
-        Err(error) if missing_note(&error) => None,
-        Err(error) => return Err(error.into()),
-    };
+    // Only a note the vault says is not there is made new; a note that could
+    // not be read is refused, and nothing is written over it.
+    let existing = read_all_if_there(vault, actor, path)?;
     let held = existing
         .as_ref()
         .map(|(text, _)| {
@@ -442,15 +436,11 @@ where
         .ok_or_else(|| invalid(format!("{} has no memory note yet.", me.name)))?;
     // Read only: nothing is written before the person allows it, and the
     // header of a renamed agent's note is never relabelled by an archive.
-    let (text, _) = read_all(vault, actor, &path).map_err(|error| {
-        if missing_note(&error) {
-            invalid(format!(
-                "{} has no memory note yet, so there is nothing to archive.",
-                me.name
-            ))
-        } else {
-            Refusal::from(error)
-        }
+    let (text, _) = read_all_if_there(vault, actor, &path)?.ok_or_else(|| {
+        invalid(format!(
+            "{} has no memory note yet, so there is nothing to archive.",
+            me.name
+        ))
     })?;
     let chosen = select(&text, &proposal.before, today).map_err(invalid)?;
     let archive_path = archive_path_of(&path);
@@ -951,5 +941,22 @@ mod tests {
         );
         assert!(f.note().contains("Edited."), "the edit is not overwritten");
         assert!(f.archive().is_none());
+    }
+
+    /// A read that cannot be completed is never "not there": an archive path
+    /// that holds a folder (or anything else the vault cannot read as a note)
+    /// refuses the move and takes nothing out of the working note.
+    #[tokio::test]
+    async fn an_archive_note_that_cannot_be_read_refuses_and_is_not_made_anew() {
+        let f = Fixture::new(&note(&[("2026-09-01", "Old.")]));
+        let before = f.note();
+        std::fs::create_dir_all(f.root.join(ARCHIVE)).unwrap();
+        let refused = f.propose("2026-10-01", "allow", |_| {}).await.unwrap_err();
+        assert!(
+            refused.message.contains("Expected a regular Markdown file"),
+            "{refused}"
+        );
+        assert_eq!(f.note(), before, "nothing leaves the working note");
+        assert!(f.root.join(ARCHIVE).is_dir(), "the folder is left alone");
     }
 }

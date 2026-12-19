@@ -272,11 +272,10 @@ impl Host for Live<'_> {
 
     fn note(&self, path: &str) -> Result<Option<String>, String> {
         let vault = crate::memory_vault::Vault::profile();
-        match crate::memory_lessons::read_all(&vault, "host:weekly-review", path) {
-            Ok((text, _)) => Ok(Some(text)),
-            Err(error) if error.contains("No such file") || error.contains("not found") => Ok(None),
-            Err(error) => Err(error),
-        }
+        Ok(
+            crate::memory_lessons::read_all_if_there(&vault, "host:weekly-review", path)?
+                .map(|(text, _)| text),
+        )
     }
 
     fn has_row(&self, chat_id: &str) -> Result<bool, String> {

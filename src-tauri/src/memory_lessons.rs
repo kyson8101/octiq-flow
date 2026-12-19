@@ -198,17 +198,38 @@ pub fn view_fields(view: &View) -> Value {
 
 /// A whole note, gathered page by page (the vault reads at most 400 lines at
 /// a time), with its revision. A note that changed between pages is read again.
+/// A note that is not there is an error here; `read_all_if_there` is the read
+/// for a caller that treats it as empty.
 pub fn read_all(vault: &Vault, actor: &str, path: &str) -> Result<(String, Value), String> {
+    read_all_if_there(vault, actor, path)?
+        .ok_or_else(|| crate::memory_vault::MISSING_NOTE.to_owned())
+}
+
+/// `read_all`, answering `None` for a note that is not there. Only the vault
+/// says so, from the `NotFound` kind of the read; a read that could not be
+/// completed for any other reason is an `Err`, never "not there".
+pub fn read_all_if_there(
+    vault: &Vault,
+    actor: &str,
+    path: &str,
+) -> Result<Option<(String, Value)>, String> {
     'again: for _ in 0..3 {
         let mut text: Vec<String> = Vec::new();
         let mut first: Option<Value> = None;
         let mut start = 1u64;
         for _ in 0..MAX_PAGES {
-            let page = vault.call(
+            let Some(page) = vault.read_if_there(
                 actor,
-                "read",
                 &json!({ "path": path, "startLine": start, "lineCount": 400 }),
-            )?;
+            )?
+            else {
+                // Gone before the first page: not there. Gone between pages:
+                // the note changed under the read, so it is read again.
+                if first.is_none() {
+                    return Ok(None);
+                }
+                continue 'again;
+            };
             if let Some(first) = &first {
                 if first.get("revision") != page.get("revision") {
                     continue 'again;
@@ -226,7 +247,7 @@ pub fn read_all(vault: &Vault, actor: &str, path: &str) -> Result<(String, Value
             }
             match next {
                 Some(next) => start = next,
-                None => return Ok((text.join("\n"), first.unwrap_or_default())),
+                None => return Ok(Some((text.join("\n"), first.unwrap_or_default()))),
             }
         }
         return Err("The memory note is too long to read whole; read it with startLine.".into());
@@ -366,12 +387,9 @@ where
         .ok_or_else(|| invalid(format!("{} has no memory note yet.", me.name)))?;
     // Nothing is written before the person allows it: a note that is not
     // there yet reads as empty, and is made only after the Allow.
-    let text = match read_all(vault, actor, &path) {
-        Ok((text, _)) => text,
-        Err(error) if error.contains("No such file") || error.contains("not found") => {
-            String::new()
-        }
-        Err(error) => return Err(error.into()),
+    let text = match read_all_if_there(vault, actor, &path)? {
+        Some((text, _)) => text,
+        None => String::new(),
     };
     let lines: Vec<&str> = text.lines().collect();
     let before = lessons_of(&lines, &layout(&lines));

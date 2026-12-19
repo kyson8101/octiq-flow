@@ -17,6 +17,52 @@ const MAX_SCAN: usize = 20_000;
 const MAX_SEARCH_BYTES: usize = 32 * 1_048_576;
 const TRASH: &str = ".octiq-vault-trash";
 
+/// What an agent is told when a read names a note that is not there. The
+/// operating system's own words for it differ by platform ("No such file or
+/// directory", "The system cannot find the file specified"), so no caller may
+/// tell a missing note from any other failure by reading them: a caller that
+/// must act on "not there" asks `Vault::read_if_there`, which answers `None`
+/// from the `io::ErrorKind::NotFound` the vault saw.
+pub const MISSING_NOTE: &str = "That note does not exist in the vault.";
+
+/// Why one note could not be read. `Missing` is only ever made from an
+/// `io::ErrorKind::NotFound`; a read that could not be completed (permission,
+/// a directory in place of the file, an I/O error) is `Other`, never "not there".
+#[derive(Debug)]
+enum NoteError {
+    Missing,
+    Other(String),
+}
+
+impl From<String> for NoteError {
+    fn from(message: String) -> Self {
+        NoteError::Other(message)
+    }
+}
+
+impl From<&str> for NoteError {
+    fn from(message: &str) -> Self {
+        NoteError::Other(message.to_owned())
+    }
+}
+
+impl NoteError {
+    fn of(error: std::io::Error) -> Self {
+        if error.kind() == std::io::ErrorKind::NotFound {
+            NoteError::Missing
+        } else {
+            NoteError::Other(error.to_string())
+        }
+    }
+
+    fn into_message(self) -> String {
+        match self {
+            NoteError::Missing => MISSING_NOTE.to_owned(),
+            NoteError::Other(message) => message,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Config {
@@ -129,7 +175,19 @@ impl Vault {
 
     /// The caller supplies the actor from the chat transport, never from tool arguments.
     pub fn call(&self, actor: &str, action: &str, args: &Value) -> Result<Value, String> {
-        self.call_with(actor, action, args, None)
+        self.call_with(actor, action, args, None, false)
+    }
+
+    /// A `read` that tells a note which is not there (`None`, from the
+    /// `NotFound` kind) from one that could not be read (`Err`: permission, a
+    /// folder in place of the note, an I/O error, a vault that is not set up).
+    /// A caller that treats a missing note as empty or as "not yet made" asks
+    /// this, never `call` and a look at the error text.
+    pub fn read_if_there(&self, actor: &str, args: &Value) -> Result<Option<Value>, String> {
+        match self.call_with(actor, "read", args, None, true)? {
+            Value::Null => Ok(None),
+            page => Ok(Some(page)),
+        }
     }
 
     /// A `write` of one agent-memory entry: the same change as `call`, with
@@ -137,7 +195,7 @@ impl Vault {
     /// leaves the date out is answered from the receipt and never from a
     /// guess. Not reachable from a tool: only the host names the date.
     pub fn write_entry(&self, actor: &str, args: &Value, date: &str) -> Result<Value, String> {
-        self.call_with(actor, "write", args, Some(date))
+        self.call_with(actor, "write", args, Some(date), false)
     }
 
     fn call_with(
@@ -146,6 +204,7 @@ impl Vault {
         action: &str,
         args: &Value,
         entry_date: Option<&str>,
+        missing_is_null: bool,
     ) -> Result<Value, String> {
         let _guard = LOCK.lock().map_err(|e| e.to_string())?;
         if !args.is_object() {
@@ -176,7 +235,11 @@ impl Vault {
         match action {
             "list" => list(&root, args),
             "search" => search(&root, args),
-            "read" => read(&root, args),
+            "read" => match read(&root, args) {
+                Ok(page) => Ok(page),
+                Err(NoteError::Missing) if missing_is_null => Ok(Value::Null),
+                Err(error) => Err(error.into_message()),
+            },
             "receipt" => {
                 let id = required(args, "id")?;
                 let mut receipt = self.load_receipt(id)?;
@@ -678,7 +741,11 @@ fn confined(root: &Path, relative: &str, note: bool, internal: bool) -> Result<P
 }
 
 fn content(path: &Path) -> Result<String, String> {
-    let meta = fs::symlink_metadata(path).map_err(|e| e.to_string())?;
+    content_of(path).map_err(NoteError::into_message)
+}
+
+fn content_of(path: &Path) -> Result<String, NoteError> {
+    let meta = fs::symlink_metadata(path).map_err(NoteError::of)?;
     if !meta.is_file() || meta.file_type().is_symlink() {
         return Err("Expected a regular Markdown file.".into());
     }
@@ -694,10 +761,10 @@ fn content(path: &Path) -> Result<String, String> {
     }
     let mut bytes = Vec::new();
     fs::File::open(path)
-        .map_err(|e| e.to_string())?
+        .map_err(NoteError::of)?
         .take((MAX_NOTE + 1) as u64)
         .read_to_end(&mut bytes)
-        .map_err(|e| e.to_string())?;
+        .map_err(NoteError::of)?;
     if bytes.len() > MAX_NOTE {
         return Err("This note exceeds the 1 MiB read limit.".into());
     }
@@ -775,9 +842,9 @@ fn list(root: &Path, args: &Value) -> Result<Value, String> {
     )
 }
 
-fn read(root: &Path, args: &Value) -> Result<Value, String> {
+fn read(root: &Path, args: &Value) -> Result<Value, NoteError> {
     let relative = required(args, "path")?;
-    let text = content(&confined(root, relative, true, false)?)?;
+    let text = content_of(&confined(root, relative, true, false)?)?;
     let start = number(args, "startLine", 1, MAX_NOTE)?.max(1);
     let count = number(args, "lineCount", 200, 400)?.max(1);
     let lines: Vec<_> = text.lines().collect();
@@ -1381,6 +1448,46 @@ mod tests {
         );
         assert!(f
             .call("read", json!({"path":"a.md","lineCount":401}))
+            .is_err());
+    }
+
+    /// A note that is not there is told by its kind, the same on every
+    /// platform; a path the vault cannot read as a note (a folder where the
+    /// file should be) is a failure, never "not there".
+    #[test]
+    fn a_missing_note_is_none_and_any_other_failed_read_is_an_error() {
+        let f = Fixture::new();
+        let args = |path: &str| json!({ "path": path });
+        assert!(f
+            .vault
+            .read_if_there("chat:a", &args("nowhere/yet.md"))
+            .unwrap()
+            .is_none());
+        assert_eq!(
+            f.call("read", args("yet.md")).unwrap_err(),
+            MISSING_NOTE,
+            "a plain read says the same, in no operating system's words"
+        );
+        f.create("here.md", "# Here\n");
+        assert!(f
+            .vault
+            .read_if_there("chat:a", &args("here.md"))
+            .unwrap()
+            .is_some());
+        fs::create_dir_all(f.root.join("folder.md")).unwrap();
+        let error = f
+            .vault
+            .read_if_there("chat:a", &args("folder.md"))
+            .unwrap_err();
+        assert_ne!(error, MISSING_NOTE);
+        assert!(
+            error.contains("Expected a regular Markdown file"),
+            "{error}"
+        );
+        // A path the vault refuses outright is a refusal too.
+        assert!(f
+            .vault
+            .read_if_there("chat:a", &args("../escape.md"))
             .is_err());
     }
 }

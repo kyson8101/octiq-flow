@@ -2028,30 +2028,29 @@ pub fn memory_read(
     // should be loaded: its Lessons and its NEWEST entries, never the first
     // 200 lines of an append-only log (`memory_lessons`).
     let read = match start_line {
-        Some(line) => vault.call(
+        Some(line) => vault.read_if_there(
             actor,
-            "read",
             &serde_json::json!({ "path": path, "startLine": line }),
         ),
-        None => crate::memory_lessons::read_all(vault, actor, path).map(|(text, page)| {
-            let mut note = crate::memory_lessons::view_fields(&crate::memory_lessons::view(&text));
-            for key in ["path", "revision", "totalLines"] {
-                note[key] = page.get(key).cloned().unwrap_or_default();
-            }
-            note
+        None => crate::memory_lessons::read_all_if_there(vault, actor, path).map(|read| {
+            read.map(|(text, page)| {
+                let mut note =
+                    crate::memory_lessons::view_fields(&crate::memory_lessons::view(&text));
+                for key in ["path", "revision", "totalLines"] {
+                    note[key] = page.get(key).cloned().unwrap_or_default();
+                }
+                note
+            })
         }),
     };
-    match read {
-        Ok(mut note) => {
+    match read? {
+        Some(mut note) => {
             note["agent"] = target.name.clone().into();
             Ok(note)
         }
-        Err(error) if error.contains("No such file") || error.contains("not found") => {
-            Ok(serde_json::json!({
-                "agent": target.name, "path": path, "content": "", "empty": true,
-            }))
-        }
-        Err(error) => Err(error),
+        None => Ok(serde_json::json!({
+            "agent": target.name, "path": path, "content": "", "empty": true,
+        })),
     }
 }
 
