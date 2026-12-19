@@ -222,6 +222,25 @@ Moved verbatim from AGENTS.md on 2026-11-24.
   batch's questions arriving one event at a time, a delivered question
   after `question-expired` and after a reload, and a press repeated where a
   button was about to be. Test the lifecycle, not only the press.
+- **A proposal that waits on the person's Allow writes nothing before it.**
+  Checking that the propose path makes no write call is not enough: check
+  every helper it calls too. `ensure_memory` relabels a note's header, so a
+  memory archive and a Lessons proposal that called it before the card
+  changed the note even when the person pressed Deny (weekly review,
+  2026-12-18). Resolve what the card needs by reading only; create or relabel
+  after the Allow. The test is the Deny: the bytes are identical while the
+  card is up and after it.
+
+- **A host-internal record used as proof is not the agent's to read.** A
+  vault receipt can gate a step for a chat that did not make it (a retry from
+  another chat resting on the receipt of the original write). The host
+  checks it in full, then tells the agent only what it proves, such as
+  `{status, path, revision}`. It never passes on another chat's actor, id,
+  request hash, root or time; the `vault_receipt` door refuses those too.
+  Test the internal check and what the agent receives separately: the
+  first review of the archive tool passed the gate and still leaked the
+  receipt (weekly review, 2026-12-18).
+
 - **A matrix of orders is not a matrix of combinations.** Three findings
   passed every order of arrival and failed the first mix of two facts
   (review 3b): two cards waiting where the orders had one, and one answered
