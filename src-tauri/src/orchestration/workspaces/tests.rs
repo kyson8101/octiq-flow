@@ -4165,6 +4165,11 @@ fn a_chat_keeps_one_worktree_in_another_repository_across_its_runs() {
 
 #[test]
 fn a_moved_chat_takes_its_runs_along_and_only_when_no_worker_is_at_work() {
+    // Its own profile: the chat index is shared by the whole test binary, and
+    // another test's `setup` rewrites the "master" row (project "project")
+    // while this one needs it to be in "shop".
+    let profile = crate::test_dir::TestDir::new("moved-chat-profile");
+    let _pin = crate::profile::started_in(&profile.0);
     let repo = Repo::new();
     let (store, _, _) = setup(&repo, WorkspaceMode::Direct);
     crate::chat_index::upsert(
