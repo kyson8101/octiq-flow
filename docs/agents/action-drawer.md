@@ -81,9 +81,11 @@ checkout are handled once. A missing level, model, folder or project is refused
 with "Open the chat to answer."; nothing is defaulted, not even to read. A
 lowering whose write failed still holds (`chat_index::access_ceiling`): picking
 that level again keeps it, and only a raise that took hold drops it. It is held
-in memory, so it does not outlive a restart. The row can be trusted for level,
-model and effort because no page save changes them: see *Only a choice changes
-what a chat runs as* in `docs/agents/access-and-safety-cards.md`.
+in memory, so it does not outlive a restart. The row can be trusted for level
+and effort because no page save changes them. The model is as the last page save
+left it, so a tab that has not heard of a newer model may have saved the earlier
+one back: an accepted limit. See *Only a choice changes a chat's level* in
+`docs/agents/access-and-safety-cards.md`.
 
 The page saves no index row on this path, so a change another tab makes between
 the host's read and the start cannot be written over by this one; the host's own

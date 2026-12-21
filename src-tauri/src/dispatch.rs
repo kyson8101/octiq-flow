@@ -791,7 +791,7 @@ pub fn dispatch(svc: &Services, cmd: &str, args: Value) -> Result<Value, String>
         | "chat_start_queued"
         | "chat_interrupt"
         | "chat_set_access"
-        | "chat_choose_runtime"
+        | "chat_choose_effort"
         | "chat_stop"
         | "chat_retarget"
         | "chat_switch_runtime"
@@ -1201,19 +1201,10 @@ pub fn dispatch(svc: &Services, cmd: &str, args: Value) -> Result<Value, String>
             Some(level) => json!({ "outdated": crate::orchestration::access_id(level) }),
             None => Value::Null,
         }),
-        "chat_choose_runtime" => crate::agent_chat::chat_choose_runtime(
+        "chat_choose_effort" => unit(crate::agent_chat::chat_choose_effort(
             arg(&args, "key")?,
-            arg(&args, "modelId")?,
-            arg(&args, "seenModelId")?,
             arg(&args, "effort")?,
-            arg(&args, "seenEffort")?,
-        )
-        .map(|held| match held {
-            Some(row) => json!({ "outdated": {
-                "modelId": row.model_id, "effort": row.effort, "sessionId": row.session_id,
-            } }),
-            None => Value::Null,
-        }),
+        )),
         "chat_stop" => unit(crate::agent_chat::chat_stop_impl(
             &svc.chats,
             arg(&args, "key")?,

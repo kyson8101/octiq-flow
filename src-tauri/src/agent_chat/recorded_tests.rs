@@ -329,12 +329,20 @@ impl World {
         )
     }
 
-    fn choose_runtime(&self, chat: &Chat, over: Value) -> Result<Value, String> {
-        let mut args = json!({ "key": chat.key });
-        for (field, value) in over.as_object().unwrap() {
-            args[field] = value.clone();
-        }
-        dispatch(&self.svc, "chat_choose_runtime", args)
+    /// The person picking an effort.
+    fn choose_effort(&self, chat: &Chat, effort: &str) {
+        let args = json!({ "key": chat.key, "effort": effort });
+        dispatch(&self.svc, "chat_choose_effort", args).unwrap();
+    }
+
+    /// The model and effort the next turn from the drawer starts at.
+    #[track_caller]
+    fn starts_as(&self, chat: &Chat) -> (String, String) {
+        self.say(chat, json!({})).unwrap();
+        let start = self.started(chat).unwrap();
+        self.end(chat);
+        let text = |value: Option<String>| value.unwrap_or_else(|| "-".into());
+        (text(start.model), text(start.effort))
     }
 
     /// The level the next turn from the drawer starts at.
@@ -366,18 +374,93 @@ fn an_old_save_after_a_lowering_leaves_the_level_lowered() {
 }
 
 #[test]
-fn a_save_never_changes_the_recorded_settings() {
+fn a_save_never_changes_the_recorded_level_or_effort() {
     let w = World::new();
     let chat = w.chat(json!({}));
-    let other = json!({ "access": "full", "modelId": "claude:opus", "effort": "max" });
-    let kept = ("read".into(), "claude:sonnet".into(), "low".into());
+    let other = json!({ "access": "full", "effort": "max" });
     for keeps in [true, false] {
         w.save(w.row(&chat), other.clone(), keeps);
-        assert_eq!(w.recorded(&chat), kept, "keeps {keeps}");
+        assert_eq!(w.recorded(&chat).0, "read", "keeps {keeps}");
+        assert_eq!(w.recorded(&chat).2, "low", "keeps {keeps}");
     }
-    let none = json!({ "access": null, "modelId": null, "effort": null });
-    w.save(w.row(&chat), none, false);
-    assert_eq!(w.recorded(&chat), kept);
+    w.save(
+        w.row(&chat),
+        json!({ "access": null, "effort": null }),
+        false,
+    );
+    assert_eq!(w.recorded(&chat).0, "read");
+    assert_eq!(w.recorded(&chat).2, "low");
+}
+
+/// A model the agent reports after a typed `/model`, and one put back after a
+/// failed switch, reach the row by a save and by nothing else.
+#[test]
+fn a_save_records_the_model_and_the_next_start_takes_it() {
+    let w = World::new();
+    let chat = w.chat(json!({}));
+    w.save(w.row(&chat), json!({ "modelId": "claude:opus" }), true);
+    assert_eq!(w.recorded(&chat).1, "claude:opus");
+    assert_eq!(w.starts_as(&chat).0, "opus");
+    w.save(w.row(&chat), json!({ "modelId": "claude:sonnet" }), true);
+    assert_eq!(w.recorded(&chat).1, "claude:sonnet");
+    assert_eq!(w.starts_as(&chat).0, "sonnet");
+}
+
+/// A session belongs to its provider: the one a save brings travels with its
+/// model, and a forgotten one is not replaced by another provider's.
+#[test]
+fn a_save_never_pairs_a_model_with_another_providers_session() {
+    let w = World::new();
+    let chat = w.chat(json!({}));
+    let switched = json!({ "modelId": "codex:gpt-6.1-sol", "sessionId": null });
+    w.save(w.row(&chat), switched, true);
+    assert_eq!(w.row(&chat)["sessionId"], Value::Null);
+
+    let chat = w.chat(json!({}));
+    let before = w.row(&chat);
+    crate::chat_index::forget_sessions(&chat.key, vec!["s-old".into()]).unwrap();
+    for (model, held) in [
+        ("claude:opus", json!("s-new")),
+        ("codex:gpt-6.1-sol", Value::Null),
+    ] {
+        let mut row = before.clone();
+        row["sessionId"] = json!("s-new");
+        w.save(row, json!({}), true);
+        assert_eq!(w.row(&chat)["sessionId"], "s-new");
+        let stale = json!({ "modelId": model, "sessionId": "s-old" });
+        w.save(before.clone(), stale, true);
+        assert_eq!(w.recorded(&chat).1, model);
+        assert_eq!(w.row(&chat)["sessionId"], held, "{model}");
+    }
+}
+
+#[test]
+fn a_chosen_effort_is_recorded_and_outlives_saves_from_other_tabs() {
+    let w = World::new();
+    let chat = w.chat(json!({}));
+    let stale = w.row(&chat);
+    w.choose_effort(&chat, "high");
+    w.save(stale, json!({ "title": "Stale" }), true);
+    assert_eq!(w.recorded(&chat).2, "high");
+    assert_eq!(w.starts_as(&chat).1, "high");
+    // The last choice made is the one held.
+    w.choose_effort(&chat, "medium");
+    assert_eq!(w.starts_as(&chat).1, "medium");
+    assert_eq!(w.recorded(&chat).1, "claude:sonnet");
+    assert_eq!(w.row(&chat)["sessionId"], "s-1");
+}
+
+/// A chat not listed yet has nothing to choose against: its first save
+/// records what was picked.
+#[test]
+fn an_effort_chosen_before_the_first_save_writes_no_row() {
+    let w = World::new();
+    let chat = Chat {
+        key: "chat:not-listed".into(),
+        id: "not-listed".into(),
+    };
+    w.choose_effort(&chat, "high");
+    assert!(crate::chat_index::find(&chat.id).unwrap().is_none());
 }
 
 /// An older page has no other way to record what the person lowered.
@@ -419,28 +502,6 @@ fn a_save_keeps_an_owed_lowering() {
     let read = settings(&w.svc.chats, &w.svc.workspaces, &chat.key).unwrap();
     crate::chat_index::forget_lowering(&chat.id);
     assert_eq!(read.access, Access::Read);
-}
-
-/// A session belongs to its provider, so it cannot come back with a model the
-/// row no longer has.
-#[test]
-fn a_save_from_before_a_provider_change_keeps_the_hosts_session() {
-    let w = World::new();
-    let chat = w.chat(json!({}));
-    let before = w.row(&chat);
-    crate::chat_index::upsert(
-        serde_json::from_value({
-            let mut row = before.clone();
-            row["modelId"] = json!("codex:gpt-6.1-sol");
-            row["sessionId"] = json!("codex-session");
-            row
-        })
-        .unwrap(),
-    )
-    .unwrap();
-    w.save(before, json!({ "title": "Stale" }), true);
-    assert_eq!(w.recorded(&chat).1, "codex:gpt-6.1-sol");
-    assert_eq!(w.row(&chat)["sessionId"], "codex-session");
 }
 
 #[test]
@@ -536,37 +597,6 @@ fn a_raise_that_cannot_be_recorded_changes_nothing() {
     assert_eq!(w.recorded(&chat).0, "read");
 }
 
-#[test]
-fn a_model_and_effort_choice_is_recorded_and_an_outdated_one_refused() {
-    let w = World::new();
-    let chat = w.chat(json!({}));
-    w.choose_runtime(&chat, json!({ "effort": "high", "seenEffort": "low" }))
-        .unwrap();
-    assert_eq!(w.recorded(&chat).2, "high");
-    let answer = w
-        .choose_runtime(&chat, json!({ "effort": "max", "seenEffort": "low" }))
-        .unwrap();
-    assert_eq!(
-        answer,
-        json!({ "outdated": { "modelId": "claude:sonnet", "effort": "high", "sessionId": "s-1" } })
-    );
-    assert_eq!(w.recorded(&chat).2, "high");
-    w.choose_runtime(
-        &chat,
-        json!({ "modelId": "claude:opus", "seenModelId": "claude:sonnet" }),
-    )
-    .unwrap();
-    assert_eq!(w.recorded(&chat).1, "claude:opus");
-    assert_eq!(w.row(&chat)["sessionId"], "s-1");
-    w.choose_runtime(
-        &chat,
-        json!({ "modelId": "codex:gpt-6.1-sol", "seenModelId": "claude:opus" }),
-    )
-    .unwrap();
-    assert_eq!(w.recorded(&chat).1, "codex:gpt-6.1-sol");
-    assert_eq!(w.row(&chat)["sessionId"], Value::Null);
-}
-
 /// A host's own note of a runtime change is not the person picking a level.
 #[test]
 fn a_runtime_change_never_raises_the_recorded_level() {
@@ -596,4 +626,29 @@ fn a_runtime_change_never_raises_the_recorded_level() {
     .unwrap();
     assert_eq!(w.recorded(&chat).0, "read");
     assert_eq!(w.recorded(&chat).1, "claude:opus");
+}
+
+/// The host's move to another provider cannot bring a session it was told to
+/// forget, nor keep the old provider's beside the new model.
+#[test]
+fn a_move_with_a_forgotten_session_leaves_no_session_of_the_old_provider() {
+    let w = World::new();
+    let chat = w.chat(json!({}));
+    crate::chat_index::forget_sessions(&chat.key, vec!["gone".into()]).unwrap();
+    let mut row = w.row(&chat);
+    row["sessionId"] = json!("s-2");
+    w.save(row, json!({}), true);
+    let to = |model: &str| {
+        crate::chat_index::set_runtime(
+            &chat.id,
+            model.into(),
+            None,
+            Access::Read,
+            Some("gone".into()),
+        )
+        .unwrap();
+        w.row(&chat)["sessionId"].clone()
+    };
+    assert_eq!(to("claude:opus"), "s-2");
+    assert_eq!(to("codex:gpt-6.1-sol"), Value::Null);
 }

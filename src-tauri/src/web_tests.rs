@@ -3110,7 +3110,7 @@ const PERSON_ONLY: &[&str] = &[
     // An agent asks for a higher level on a card; only the person's page
     // changes the level or settles the card.
     "chat_set_access",
-    "chat_choose_runtime",
+    "chat_choose_effort",
     "access_request_answer",
     "orchestration_workspace_cleanup_request_pending",
     "orchestration_workspace_cleanup_request_answer",

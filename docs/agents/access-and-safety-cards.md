@@ -51,43 +51,55 @@ opened as read-only discussions are lifted to their agent's registered level
 once, at startup; that pass, its limits and what is still open are in
 `docs/agents-mode.md`.
 
-### Only a choice changes what a chat runs as
+### Only a choice changes a chat's level
 
-**A chat's recorded access level, model and effort change only by the person's
-own choice, made by someone who had seen what it replaces.** A save for a
-title, a pin, a read mark, the transcript or activity never changes them. Two
-reviews found the same hole: a tab that had not heard of a lowering saved the
-row for a rename, the level went back up, and the next turn sent to the chat
-started at it (`chat_start_recorded` reads the row).
+**A chat's recorded access level changes only by the person's own choice, made
+by someone who had seen what it replaces.** A save for a title, a pin, a read
+mark, the transcript or activity never changes it. Two reviews found the same
+hole: a tab that had not heard of a lowering saved the row for a rename, the
+level went back up, and the next turn sent to the chat started at it
+(`chat_start_recorded` reads the row).
 
 - **The choice is its own command.** The picker, the access card and a switch
-  send `chat_set_access` with `seen`, the level the control showed, and
-  `chat_choose_runtime` with `seenModelId` / `seenEffort`. Both are sent for a
-  stopped chat as for a running one, and both are person-only.
-- **A lowering is taken from anyone** and never waits on the write. **A raise,
-  and any change of model or effort, is taken only if `seen` is what the row
-  holds**; otherwise nothing is written and the answer is `{ outdated }`, the
-  values held. The page shows them, says why, and keeps an access card up
-  (`lib/settingsChoice`, `lib/accessRaise.CHANGED_ELSEWHERE`). A choice made
-  after that counts.
+  send `chat_set_access` with `seen`, the level the control showed. It is sent
+  for a stopped chat as for a running one, and is person-only.
+- **A lowering is taken from anyone** and never waits on the write. **A raise is
+  taken only if `seen` is what the row holds**; otherwise nothing is written and
+  the answer is `{ outdated }`, the level held. The page shows it, says why, and
+  keeps an access card up (`lib/settingsChoice`,
+  `lib/accessRaise.CHANGED_ELSEWHERE`). A choice made after that counts.
 - **A refused choice is put back.** An access card's raise that the agent
   refuses is recorded back at the level shown before (`raiseAccessFor`), and a
-  stopped chat's refused choice puts the picker back (`changeAccess`).
-- **A page's save keeps the row's values** (`chat_index_save` with
-  `keepsSettings: true`, `chat_index::keep_settings`). It records only what a
-  row does not hold yet, such as a new chat's first save. A save from a page
-  older than this (no `keepsSettings`) may lower the level and never raises
-  it. The host's own writers use `chat_index::upsert`, which is not filtered.
+  stopped chat's refused choice puts the picker back (`changeAccess`). If the
+  call that records it back fails too, the page shows the raised level and says
+  the chat may be recorded at it (`lib/accessRaise.MAY_STAND_RAISED`).
+- **A page's save keeps the row's level** (`chat_index_save` with
+  `keepsSettings: true`, `chat_index::keep_settings`). It records one only where
+  the row holds none, such as a new chat's first save. A save from a page older
+  than this (no `keepsSettings`) may lower the level and never raises it. The
+  host's own writers use `chat_index::upsert`, which is not filtered.
 - **An owed lowering stays owed** until it is written, a raise takes hold, or
   a choice that had seen it replaces it. An old save no longer drops it, and
   the first page save that lands pays it.
 - A comparison of what was seen, not a version number, so nothing new is kept
   on disk and it holds after a restart.
 
-Two limits. A level, model or effort typed as a command into the chat itself
-(`/model`) is followed by the picker but is not written to the row, so a turn
-sent from off screen starts with the last one chosen on a control. A page older
-than this cannot record a new model or effort for a row that already has one.
+**The model is saved by the page**, not by a choice command. It has writers that
+are not a press on a picker: the agent reporting a typed `/model`, and the
+rollback after a failed switch. A pick is also saved at once (`changeModel`), so
+a turn started from off screen takes it. The row never pairs one provider's
+model with another provider's session.
+
+**The effort is recorded by `chat_choose_effort`** and a page's save keeps the
+row's effort, so an older row or another tab does not put a choice back. The
+last choice wins. Against an older server the page saves the row with the effort
+instead.
+
+Accepted limits. A level or effort typed as a command into the chat itself is
+followed by the picker but is not written to the row. A tab that has not heard
+of a newer model may save the earlier one back. A page older than this cannot
+record a new effort for a row that already has one. On an older server, a tab
+that has not heard of an effort choice may save the earlier effort back.
 
 ### One safety card, one turn
 

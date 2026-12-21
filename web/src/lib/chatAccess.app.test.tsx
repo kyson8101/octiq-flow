@@ -76,7 +76,7 @@ vi.mock("react", async (original) =>
 
 import App from "../App";
 import { Composer } from "../components/Composer";
-import { CHANGED_ELSEWHERE, CHOSEN_ELSEWHERE } from "./accessRaise";
+import { CHANGED_ELSEWHERE, MAY_STAND_RAISED } from "./accessRaise";
 import { MODELS } from "./agentProviders";
 import { elements } from "./__fixtures__/pressTree";
 import { mount } from "./__fixtures__/runHooks";
@@ -160,15 +160,45 @@ describe("a saved chat keeps its own access level", () => {
   });
 });
 
-// A level, model or effort chosen in one tab outlives this tab's copy of it:
-// the page says each choice with what it showed, and shows what the host holds.
-describe("what a chat runs as is chosen, never saved over", () => {
+// A level chosen in one tab outlives this tab's copy of it: the page says each
+// choice with what it showed, and shows what the host holds. The model is saved
+// with the chat; the effort is said as a choice.
+describe("what a chat runs as", () => {
   let app: ReturnType<typeof mount> | undefined;
   afterEach(() => {
     app?.unmount();
     delete host.answers.chat_set_access;
-    delete host.answers.chat_choose_runtime;
+    delete host.answers.chat_choose_effort;
+    delete host.answers.chat_retarget;
   });
+
+  const key = `chat:${saved.id}`;
+  /** What the page last asked the index to hold for the chat. */
+  const row = () => host.calls
+    .filter((call) => call.cmd.startsWith("chat_index_save"))
+    .flatMap((call) => call.args.entries ?? call.args.metas ?? [call.args.meta])
+    .filter((meta) => meta?.id === saved.id)
+    .at(-1);
+  const written = async (opened: Awaited<ReturnType<typeof openSaved>>) => {
+    await opened.app.settle();
+    await new Promise((resolve) => setTimeout(resolve, 900));
+    await opened.app.settle();
+  };
+  const say = async (opened: Awaited<ReturnType<typeof openSaved>>, text: string) => {
+    (await opened.composer()).onSend(text, []);
+    await written(opened);
+  };
+  /** The agent's process ends, and the next message starts one: answers what
+   *  that start was asked for. */
+  const nextStart = async (opened: Awaited<ReturnType<typeof openSaved>>) => {
+    host.emit("chat-status", { key, kind: "exit", text: "", code: 0 });
+    await opened.app.settle();
+    const before = of("chat_start").length;
+    await say(opened, "and on we go");
+    expect(of("chat_start").length).toBe(before + 1);
+    return of("chat_start").at(-1)!;
+  };
+  const sonnet = MODELS.find((model) => model.id === "claude:sonnet")!;
 
   /** The host says the chat's row now reads like this. */
   const listed = (row: Record<string, unknown>) =>
@@ -251,25 +281,85 @@ describe("what a chat runs as is chosen, never saved over", () => {
     expect(of("chat_stop")).toEqual([]);
   });
 
-  it("says an effort and a model as choices, with what was shown", async () => {
-    const opened = await openAt({ access: "read", effort: "high" });
-    (await opened.composer()).onEffort("low");
-    await opened.app.settle();
-    const sonnet = MODELS.find((model) => model.id === "claude:sonnet")!;
-    (await opened.composer()).onChoice(sonnet);
-    await opened.app.settle();
-    expect(of("chat_choose_runtime")).toEqual([
-      { key: `chat:${saved.id}`, modelId: null, seenModelId: null, effort: "low", seenEffort: "high" },
-      { key: `chat:${saved.id}`, modelId: "claude:sonnet", seenModelId: "claude:opus", effort: null, seenEffort: null },
-    ]);
+  it("saves a model the agent reports after a typed /model, and starts with it", async () => {
+    const opened = await openAt({ access: "read" });
+    await say(opened, "/model sonnet");
+    const events = [
+      { type: "system", subtype: "init", model: "claude-sonnet-5-5", session_id: "s-1" },
+      { type: "assistant", message: { id: "m-1", role: "assistant", content: [{ type: "text", text: "Model set" }] } },
+      { type: "result", subtype: "success", is_error: false },
+    ];
+    events.forEach((event, at) => host.emit("chat-event", { key, seq: at + 1, event }));
+    await written(opened);
+    expect((await opened.composer()).choice.id).toBe("claude:sonnet");
+    expect(row()).toMatchObject({ modelId: "claude:sonnet" });
+    expect(await nextStart(opened)).toMatchObject({ model: sonnet.flag });
   });
 
-  it("shows what the host holds when a choice of effort was outdated", async () => {
+  it("saves a picked model at once, before any word is sent", async () => {
+    const opened = await openAt({ access: "read" });
+    (await opened.composer()).onChoice(sonnet);
+    await opened.app.settle();
+    expect((await opened.composer()).choice.id).toBe("claude:sonnet");
+    expect(row()).toMatchObject({ modelId: "claude:sonnet", access: "read" });
+    expect(of("chat_start")).toEqual([]);
+  });
+
+  it("saves the model put back after a switch that failed", async () => {
+    const opened = await openAt({ access: "read" });
+    await say(opened, "hello");
+    let fail = () => {};
+    host.answers.chat_retarget = () => new Promise((_, reject) => { fail = () => reject(new Error("could not stop the agent")); });
+    (await opened.composer()).onChoice(sonnet);
+    await opened.app.settle();
+    expect(row()).toMatchObject({ modelId: "claude:sonnet" });
+    // A word held behind the switch is what hears that it failed.
+    await say(opened, "while it stops");
+    fail();
+    await written(opened);
+    expect((await opened.composer()).choice.id).toBe("claude:opus");
+    expect(row()).toMatchObject({ modelId: "claude:opus" });
+    expect(await nextStart(opened)).toMatchObject({ model: MODELS.find((model) => model.id === "claude:opus")!.flag });
+  });
+
+  it("says a chosen effort, which no older row takes back off the picker", async () => {
     const opened = await openAt({ access: "read", effort: "high" });
-    host.answers.chat_choose_runtime = () => ({ outdated: { modelId: "claude:opus", effort: "medium", sessionId: null } });
     (await opened.composer()).onEffort("low");
     await opened.app.settle();
-    expect((await opened.composer()).effort).toBe("medium");
-    expect((await notices(opened)).join(" ")).toContain(CHOSEN_ELSEWHERE);
+    expect(of("chat_choose_effort")).toEqual([{ key, effort: "low" }]);
+    listed({ access: "read", effort: "high" });
+    expect((await opened.composer()).effort).toBe("low");
+    await say(opened, "hello");
+    expect(row()).toMatchObject({ effort: "low" });
+    expect(of("chat_start").at(-1)).toMatchObject({ effort: "low" });
+  });
+
+  it("keeps a chosen effort against a backend without the command, and saves it", async () => {
+    const opened = await openAt({ access: "read", effort: "high" });
+    host.answers.chat_choose_effort = () => { throw new Error("'chat_choose_effort' is not available on this backend"); };
+    (await opened.composer()).onEffort("low");
+    await written(opened);
+    expect((await opened.composer()).effort).toBe("low");
+    expect(row()).toMatchObject({ effort: "low", access: "read", modelId: "claude:opus" });
+    listed({ access: "read", effort: "low" });
+    await say(opened, "hello");
+    expect(of("chat_start").at(-1)).toMatchObject({ effort: "low" });
+    expect((await notices(opened)).join(" ")).not.toContain("Could not record");
+  });
+
+  it("says the level may stand raised when putting it back fails too", async () => {
+    const opened = await openAt({ access: "read" });
+    const card = { id: "ask-3", chatKey: key, agent: "claude", current: "read", requested: "auto", reason: "write the draft", takes: "now", wait: true };
+    host.answers.chat_set_access = (args) => {
+      throw new Error(args.access === "auto" ? "Antigravity takes a new access level between turns." : "the socket closed");
+    };
+    const found = elements(await opened.app.settle()).find((element) => (element.props as any)?.onAccessAnswer);
+    await expect((found!.props as any).onAccessAnswer(card, "raise")).rejects.toThrow(MAY_STAND_RAISED);
+    expect(of("access_request_answer")).toEqual([]);
+    expect((await opened.composer()).access).toBe("auto");
+    expect((await notices(opened)).join(" ")).toContain(MAY_STAND_RAISED);
+    // A row that still says read is news to the page again.
+    listed({ access: "read" });
+    expect((await opened.composer()).access).toBe("read");
   });
 });

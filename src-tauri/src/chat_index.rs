@@ -525,14 +525,21 @@ fn provider_of(model: Option<&str>) -> Option<&str> {
         .map(|(provider, _)| provider)
 }
 
-/// What a chat is recorded to run as changes only by the person's own choice
-/// (`choose_access`, `choose_runtime`), made by someone who had seen what it
-/// replaces. A page's save carries whatever its tab last held, which may
-/// predate a lowering or a change of model made elsewhere, so it records
-/// only what the row does not hold yet.
+/// Whether two model ids are known to be of different providers, so a session
+/// of one must not be recorded beside the other.
+fn other_provider(a: Option<&str>, b: Option<&str>) -> bool {
+    matches!((provider_of(a), provider_of(b)), (Some(a), Some(b)) if a != b)
+}
+
+/// A recorded level and effort change only by the person's own choice
+/// (`choose_access`, `choose_effort`). A page's save carries whatever its tab
+/// last held, which may predate a change made elsewhere, so it records them
+/// only where the row has none. The model and its session are the save's: the
+/// page is also how a model the agent reports, or one put back after a failed
+/// switch, reaches the row.
 ///
-/// A page from before the choice commands cannot say what it saw: its save
-/// may still lower the level, and never raises it.
+/// A page from before the choice commands may still lower the level with a
+/// save, and never raises it.
 fn keep_settings(row: &ChatMeta, save: &mut ChatMeta, keeps_settings: bool) {
     let sent = level_of(save.access.as_deref());
     let held = level_of(row.access.as_deref());
@@ -546,18 +553,6 @@ fn keep_settings(row: &ChatMeta, save: &mut ChatMeta, keeps_settings: bool) {
         if rank(owed) < rank(level) {
             save.access = Some(crate::orchestration::access_id(owed).to_string());
         }
-    }
-    // A session belongs to the provider that announced it.
-    if let (Some(sent), Some(held)) = (
-        provider_of(save.model_id.as_deref()),
-        provider_of(row.model_id.as_deref()),
-    ) {
-        if sent != held {
-            save.session_id = row.session_id.clone();
-        }
-    }
-    if row.model_id.is_some() {
-        save.model_id = row.model_id.clone();
     }
     if row.effort.is_some() {
         save.effort = row.effort.clone();
@@ -584,11 +579,13 @@ fn save(mut meta: ChatMeta, page: Option<bool>) -> Result<(), String> {
             .get(&key)
             .is_some_and(|ids| ids.contains(id))
     }) {
-        // Keep a newer provider-owned identity when a stale tab saves an old one.
+        // Keep a newer provider-owned identity when a stale tab saves an old
+        // one, never beside another provider's model.
         meta.session_id = index
             .chats
             .iter()
             .find(|row| row.id == meta.id)
+            .filter(|row| !other_provider(row.model_id.as_deref(), meta.model_id.as_deref()))
             .and_then(|row| row.session_id.clone());
     }
     // The browser cannot create or adopt a reserved lead identity.
@@ -999,54 +996,20 @@ pub(crate) fn choose_access(
     Ok(LevelChoice::Taken { was })
 }
 
-/// The person's choice of model and effort, each with what its page had seen.
-#[derive(Debug, Default, Clone)]
-pub(crate) struct RuntimeChoice {
-    pub(crate) model_id: Option<String>,
-    pub(crate) seen_model_id: Option<String>,
-    pub(crate) effort: Option<String>,
-    pub(crate) seen_effort: Option<String>,
-}
-
-impl RuntimeChoice {
-    /// `row` with the choice made. A change of provider drops the session.
-    pub(crate) fn apply(&self, row: &mut ChatMeta) {
-        if let Some(model) = &self.model_id {
-            if let Some(held) = provider_of(row.model_id.as_deref()) {
-                if provider_of(Some(model)) != Some(held) {
-                    row.session_id = None;
-                }
-            }
-            row.model_id = Some(model.clone());
-        }
-        if let Some(effort) = &self.effort {
-            row.effort = Some(effort.clone());
-        }
-    }
-
-    /// Whether everything chosen replaces what its page had seen.
-    fn had_seen(&self, row: &ChatMeta) -> bool {
-        let seen = |chosen: &Option<String>, seen: &Option<String>, held: &Option<String>| {
-            chosen.is_none() || held.is_none() || held == seen || held == chosen
-        };
-        seen(&self.model_id, &self.seen_model_id, &row.model_id)
-            && seen(&self.effort, &self.seen_effort, &row.effort)
-    }
-}
-
-/// Record the person's choice of model and effort. `Some` is the row as it
-/// is held, for a page that had not seen it: nothing was written.
-pub(crate) fn choose_runtime(id: &str, choice: &RuntimeChoice) -> Result<Option<ChatMeta>, String> {
+/// Record the person's choice of effort. The last choice made is the one held.
+/// `false` for a chat not listed, whose first save records it.
+pub(crate) fn choose_effort(id: &str, effort: &str) -> Result<bool, String> {
     let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut index = read_checked().map_err(|_| "the chat index could not be read".to_string())?;
-    let Some(chat) = index.chats.iter_mut().find(|chat| chat.id == id) else {
-        return Ok(None);
+    let Some(chat) = index
+        .chats
+        .iter_mut()
+        .find(|chat| chat.id == id && chat.deleted_at.is_none())
+    else {
+        return Ok(false);
     };
-    if !choice.had_seen(chat) {
-        return Ok(Some(chat.clone()));
-    }
-    choice.apply(chat);
-    write(&index).map(|()| None)
+    chat.effort = Some(effort.to_string());
+    write(&index).map(|()| true)
 }
 
 /// Record the runtime the host moved a chat to (a failover, a switch). The
@@ -1076,6 +1039,7 @@ pub(crate) fn set_runtime(
     else {
         return Ok(None);
     };
+    let changes_provider = other_provider(chat.model_id.as_deref(), Some(&model_id));
     chat.model_id = Some(model_id);
     if effort.is_some() {
         chat.effort = effort;
@@ -1087,6 +1051,8 @@ pub(crate) fn set_runtime(
     // own, and neither the page nor a restart reuses a forgotten one.
     if !forgotten {
         chat.session_id = session_id;
+    } else if changes_provider {
+        chat.session_id = None;
     }
     let held = level_of(chat.access.as_deref()).unwrap_or(access);
     write(&index)?;

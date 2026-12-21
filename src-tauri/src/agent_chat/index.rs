@@ -454,34 +454,21 @@ pub fn chat_index_save_from_page(
     Ok(())
 }
 
-/// The person's choice of a chat's model or effort, outside a running
-/// switch. `Some` is what the row holds, for a page that had not seen it:
-/// nothing was changed.
-pub fn chat_choose_runtime(
-    key: String,
-    model_id: Option<String>,
-    seen_model_id: Option<String>,
-    effort: Option<String>,
-    seen_effort: Option<String>,
-) -> Result<Option<crate::chat_index::ChatMeta>, String> {
+/// The person's choice of a chat's effort, which a page's save does not
+/// change once one is recorded. A chat not listed yet records it with its
+/// first save.
+pub fn chat_choose_effort(key: String, effort: String) -> Result<(), String> {
     let Some(id) = key.strip_prefix("chat:") else {
-        return Ok(None);
-    };
-    let choice = crate::chat_index::RuntimeChoice {
-        model_id,
-        seen_model_id,
-        effort,
-        seen_effort,
+        return Ok(());
     };
     if let Some(mut proposed) = crate::chat_index::find(id)? {
-        choice.apply(&mut proposed);
+        proposed.effort = Some(effort.clone());
         registered_runtime::audit_index_change(&proposed)?;
     }
-    let held = crate::chat_index::choose_runtime(id, &choice)?;
-    if held.is_none() {
+    if crate::chat_index::choose_effort(id, &effort)? {
         announce_index_change(id, false);
     }
-    Ok(held)
+    Ok(())
 }
 
 pub fn chat_set_agent_title(

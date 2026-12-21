@@ -10,31 +10,31 @@ const host = (answer: (cmd: string) => unknown = () => null) => {
 describe("what a choice says it saw", () => {
   it("is the level heard when the control showed a narrower one for this provider", async () => {
     const { sent, settings } = host();
-    settings.hear("c", { access: "auto" });
+    settings.hear("c", "auto");
     await settings.chooseAccess("c", "chat:c", "pi", "edits", "full");
     expect(sent[0]).toMatchObject({ seen: "auto" });
   });
 
   it("is what the control showed when that is not what was last heard", async () => {
     const { sent, settings } = host();
-    settings.hear("c", { access: "read" });
+    settings.hear("c", "read");
     await settings.chooseAccess("c", "chat:c", "claude", "full", "full");
     expect(sent[0]).toMatchObject({ seen: "full" });
   });
 
   it("is the choice before it, not the row, for two choices in a row", async () => {
     const { sent, settings } = host();
-    settings.hear("c", { modelId: "claude:opus" });
-    const first = settings.chooseRuntime("c", "chat:c", { modelId: "claude:sonnet" }, { modelId: "claude:opus", effort: "high" });
-    const second = settings.chooseRuntime("c", "chat:c", { modelId: "claude:haiku" }, { modelId: "claude:sonnet", effort: "high" });
+    settings.hear("c", "full");
+    const first = settings.chooseAccess("c", "chat:c", "claude", "full", "edits");
+    const second = settings.chooseAccess("c", "chat:c", "claude", "edits", "read");
     await Promise.all([first, second]);
-    expect(sent[1]).toMatchObject({ seenModelId: "claude:sonnet" });
+    expect(sent[1]).toMatchObject({ seen: "edits" });
   });
 
   it("goes back after a raise that could not be recorded", async () => {
     let fail = true;
     const { sent, settings } = host(() => { if (fail) throw new Error(`${NOT_RAISED}away`); return null; });
-    settings.hear("c", { access: "read" });
+    settings.hear("c", "read");
     await expect(settings.chooseAccess("c", "chat:c", "claude", "read", "full")).rejects.toThrow();
     fail = false;
     await settings.chooseAccess("c", "chat:c", "pi", "read", "full");
@@ -43,20 +43,15 @@ describe("what a choice says it saw", () => {
 });
 
 describe("what a row changes on the page", () => {
-  it("is only what changed there, and not the field being chosen", async () => {
+  it("is only a level that changed there, and not while one is being chosen", async () => {
     let release = () => {};
     const settings = createChatSettings(() => new Promise((resolve) => { release = () => resolve(null); }));
-    expect(settings.hear("c", { access: "full", effort: "high" })).toEqual({ access: "full", effort: "high" });
-    expect(settings.hear("c", { access: "full", effort: "high" })).toBeNull();
+    expect(settings.hear("c", "full")).toBe("full");
+    expect(settings.hear("c", "full")).toBeNull();
     const choosing = settings.chooseAccess("c", "chat:c", "claude", "full", "read");
-    expect(settings.hear("c", { access: "edits", effort: "low" })).toEqual({ effort: "low" });
+    expect(settings.hear("c", "edits")).toBeNull();
     release();
     await choosing;
-    expect(settings.hear("c", { access: "edits" })).toEqual({ access: "edits" });
-  });
-
-  it("says nothing for a backend from before the command", async () => {
-    const { settings } = host(() => { throw new Error("'chat_choose_runtime' is not available on this backend"); });
-    await expect(settings.chooseRuntime("c", "chat:c", { effort: "low" }, { modelId: "claude:opus", effort: "high" })).resolves.toBeNull();
+    expect(settings.hear("c", "edits")).toBe("edits");
   });
 });

@@ -70,6 +70,7 @@ import {
   markChatRead,
   removeIndexEntry,
   saveIndexEntry,
+  entryFromConversation,
   saveIndexEntries,
   setChatDone,
   type DeletedIndexEntry,
@@ -248,8 +249,8 @@ import { ReadOnlyBadge } from "./components/ReadOnlyBadge";
 import { useChatRequests } from "./lib/useChatRequests";
 import { requestConversation } from "./lib/pendingRequests";
 import { accessCovers, leastOffered, type AccessRequest } from "./lib/accessRequest";
-import { cardAfterRefusal, CHOSEN_ELSEWHERE, outdatedRaise, pickerAfterRefusal } from "./lib/accessRaise";
-import { createChatSettings, type ChatSettings } from "./lib/settingsChoice";
+import { cardAfterRefusal, mayStandRaised, outdatedRaise, pickerAfterRefusal, raiseNotRecorded } from "./lib/accessRaise";
+import { createChatSettings } from "./lib/settingsChoice";
 import type { AnswerAccess } from "./components/AccessRequestCard";
 import {
   provesLiveTurn,
@@ -1252,41 +1253,21 @@ export default function App() {
   // An unavailable CLI never changes a conversation's provider. The composer
   // shows availability; only the host's durable fallback policy may switch it.
 
-  /** Show what the host holds for a chat wherever this page holds its own
-   *  copy: what it sends with, the row, and the pickers when the chat is the
-   *  one on screen. */
-  const showHeld = useCallback((id: string, held: ChatSettings) => {
+  /** Show the level the host holds for a chat wherever this page holds its own
+   *  copy: what it sends with, the row, and the picker when the chat is the one
+   *  on screen. */
+  const showHeld = useCallback((id: string, held: AccessLevel) => {
     const info = meta.current[id];
-    const model = held.modelId ? modelFromId(held.modelId) : undefined;
-    const agent = (model ?? modelFromId(info?.modelId ?? null))?.agent;
-    const level = held.access && agent ? accessFor(agent, held.access) : held.access;
-    const effort = held.effort && agent ? effortFor(agent, held.effort) : held.effort;
-    if (info) {
-      meta.current[id] = {
-        ...info,
-        ...(model && { modelId: model.id }),
-        ...(level && { access: level }),
-        ...(effort && { effort }),
-      };
-    }
+    const agent = modelFromId(info?.modelId ?? null)?.agent;
+    const level = agent ? accessFor(agent, held) : held;
+    if (info) meta.current[id] = { ...info, access: level };
     setConversations((list) => {
-      const row = list.find((c) => c.id === id);
-      const same = !row || ((!model || row.modelId === model.id)
-        && (!held.access || row.permission === held.access) && (!held.effort || row.effort === held.effort));
-      if (same) return list;
-      const next = list.map((c) => c.id !== id ? c : {
-        ...c,
-        ...(model && { modelId: model.id }),
-        ...(held.access && { permission: held.access }),
-        ...(held.effort && { effort: held.effort }),
-      });
+      if (!list.some((c) => c.id === id && c.permission !== held)) return list;
+      const next = list.map((c) => c.id === id ? { ...c, permission: held } : c);
       saveConversations(next);
       return next;
     });
-    if (visibleRef.current !== id) return;
-    if (model) setChoice(model);
-    if (level) setAccess(level);
-    if (effort) setEffort(effort);
+    if (visibleRef.current === id) setAccess(level);
   }, []);
 
   // The chat list lives on the server, so a chat started on the phone shows up
@@ -1396,14 +1377,10 @@ export default function App() {
         // local tombstone was filtered above; this clears only server-side
         // restores observed by a browser that did not initiate the delete.
         for (const row of remote) gone.current.delete(row.id);
-        // A level, model or effort changed elsewhere is shown here too.
+        // A level changed elsewhere is shown here too.
         for (const row of remote) {
-          const changed = chatSettings.hear(row.id, {
-            access: row.access as AccessLevel | undefined,
-            modelId: row.modelId ?? undefined,
-            effort: row.effort as Effort | undefined,
-          });
-          if (changed && meta.current[row.id]) showHeld(row.id, changed);
+          const level = chatSettings.hear(row.id, row.access as AccessLevel | undefined);
+          if (level && meta.current[row.id]) showHeld(row.id, level);
         }
         for (const c of conversationsRef.current) {
           // A local delete has already committed, but its sidebar row gets a
@@ -1544,12 +1521,39 @@ export default function App() {
    *  written, so the page shows the level held and says why. */
   const refuseRaise = useCallback((id: string, held: AccessLevel) => {
     delete wantedAccess.current[id];
-    showHeld(id, { access: held });
+    showHeld(id, held);
     const agent = modelFromId(meta.current[id]?.modelId ?? null)?.agent ?? "claude";
     // The refused level was remembered as the next chat's before the answer.
     if (visibleRef.current === id) remember(ACCESS_KEY, accessFor(agent, held));
     patch(id, (s) => ({ ...s, notices: [...s.notices, outdatedRaise(providerAccessLabel(agent, held))].slice(-8) }));
   }, [patch, showHeld]);
+
+  /** Record the effort the person chose on the chat's row, which is what a turn
+   *  started away from this screen takes. No row's effort is put back into the
+   *  picker on screen, so an older one never undoes the choice. */
+  const recordEffort = useCallback((id: string, effort: Effort) => {
+    setConversations((list) => {
+      if (!list.some((c) => c.id === id && c.effort !== effort)) return list;
+      const next = list.map((c) => c.id === id ? { ...c, effort } : c);
+      saveConversations(next);
+      return next;
+    });
+    bridge.invoke("chat_choose_effort", { key: keyFor(id), effort }).catch((err) => {
+      const why = String((err as Error)?.message ?? err);
+      // A backend from before the command takes it with a save of the row.
+      if (why.includes("is not available on this backend")) {
+        const row = conversationsRef.current.find((c) => c.id === id);
+        const info = meta.current[id];
+        if (row) {
+          saveIndexEntry(entryFromConversation({
+            ...row, effort, modelId: info?.modelId ?? row.modelId, permission: info?.access ?? row.permission,
+          }));
+        }
+        return;
+      }
+      patch(id, (s) => ({ ...s, notices: [...s.notices, `Could not record the effort: ${why}`].slice(-8) }));
+    });
+  }, [patch]);
 
   /** Words taken back out of the queue, waiting to go back in the box.
    *
@@ -1886,7 +1890,7 @@ export default function App() {
     const effort = (payload.effort ?? "auto") as Effort;
     const access = payload.access ?? meta.current[id]?.access ?? "auto";
     if (meta.current[id]) meta.current[id] = { ...meta.current[id], modelId: next.id, effort, access };
-    chatSettings.hear(id, { modelId: next.id, effort: payload.effort as Effort | undefined, access: payload.access });
+    chatSettings.hear(id, payload.access);
     setConversations((list) => list.map((chat) => chat.id === id ? { ...chat, modelId: next.id, effort, permission: access, ...("sessionId" in payload ? { sessionId: payload.sessionId ?? undefined } : {}) } : chat));
     if (visibleRef.current === id) { setChoice(next); setEffort(effort); setAccess(access); }
   }, []);
@@ -1988,6 +1992,7 @@ export default function App() {
             cwd: c.cwd ?? null,
             modelId: c.modelId ?? null,
             access: c.permission ?? null,
+            effort: c.effort ?? null,
             createdAt: c.createdAt,
             updatedAt: c.updatedAt,
             pinned: c.pinned ?? false,
@@ -2733,6 +2738,7 @@ export default function App() {
           cwd: completed.cwd ?? null,
           modelId: completed.modelId ?? null,
           access: completed.permission ?? null,
+          effort: completed.effort ?? null,
           createdAt: completed.createdAt,
           updatedAt: completed.updatedAt,
           pinned: completed.pinned ?? false,
@@ -2834,7 +2840,7 @@ export default function App() {
       const sessionAccess = accessFor(session.agent, access);
       // A blank chat that is already listed takes these as its own.
       if (blank) {
-        void chatSettings.chooseRuntime(id, keyFor(id), { modelId: model.id, effort: kept }, { modelId: choice.id, effort }).catch(() => {});
+        recordEffort(id, kept);
         if (sessionAccess !== access) {
           void chatSettings.chooseAccess(id, keyFor(id), choice.agent, access, sessionAccess)
             .then((held) => { if (held) refuseRaise(id, held); })
@@ -2902,7 +2908,7 @@ export default function App() {
       setProjectsScreen(false);
     },
     // `chats` is read through its ref, for one length, at the moment this runs.
-    [workspaces, projectId, conversationId, access, effort, choice, patch, catchUpChat, flushChats, chatSettings, refuseRaise],
+    [workspaces, projectId, conversationId, access, effort, choice, patch, catchUpChat, flushChats, chatSettings, refuseRaise, recordEffort],
   );
 
   /** Put a conversation's transcript in front of the reader: seed what is
@@ -4232,31 +4238,27 @@ export default function App() {
             .then((held) => { if (held) refuseRaise(chosen, held); })
             .catch(() => {});
         }
-        void chatSettings.chooseRuntime(chosen, keyFor(chosen),
-          { modelId: c.id, effort: kept !== effort ? kept : undefined }, { modelId: previous.id, effort })
-          .then(async (held) => {
-            if (!held) return;
-            // The retarget below may still be in flight, and it clears the
-            // session this puts back.
-            await modelSwitches.current.get(chosen)?.catch(() => {});
-            pendingModelHandoffs.current.delete(chosen);
-            showHeld(chosen, held);
-            patch(chosen, (state) => ({
-              ...state,
-              sessionId: held.sessionId ?? undefined,
-              model: modelFromId(held.modelId ?? null)?.flag || undefined,
-              notices: [...state.notices, CHOSEN_ELSEWHERE].slice(-8),
-            }));
-            if (visibleRef.current === chosen && held.modelId) remember(CHOICE_KEY, held.modelId);
-          })
-          .catch((err) => patch(chosen, (state) => ({
-            ...state,
-            notices: [...state.notices, `Could not record the model: ${String((err as Error)?.message ?? err)}`].slice(-8),
-          })));
+        if (kept !== effort) recordEffort(chosen, kept);
       }
 
+      // The row is what a turn started away from this screen runs as, so a pick
+      // is saved now, not with the next words. A session goes with its provider.
+      const saveTarget = (model: ModelChoice, sessionId: string | undefined) => {
+        const row = conversationsRef.current.find((conversation) => conversation.id === conversationId);
+        const info = conversationId ? meta.current[conversationId] : undefined;
+        if (!row) return;
+        saveIndexEntry(entryFromConversation({
+          ...row, modelId: model.id, sessionId,
+          effort: info?.effort ?? row.effort, permission: info?.access ?? row.permission,
+        }));
+      };
+
       // An untouched chat simply starts with the new choice.
-      if (!conversationId || chat.messages.length === 0) return;
+      if (!conversationId || chat.messages.length === 0) {
+        const held = conversationsRef.current.find((conversation) => conversation.id === conversationId);
+        saveTarget(c, c.agent === previous.agent ? held?.sessionId : undefined);
+        return;
+      }
 
       const id = conversationId;
       const oldSessionId = chatsRef.current[id]?.sessionId ??
@@ -4288,6 +4290,7 @@ export default function App() {
       // Persist the application-level choice immediately. The provider's old
       // session id must never be resumed by a different model after a reload.
       setStoredTarget(c);
+      saveTarget(c, undefined);
       clearNativeSession();
 
       // Repeated choices while the same stop is in flight only change the
@@ -4315,8 +4318,13 @@ export default function App() {
           remember(ACCESS_KEY, access);
           setEffort(effort);
           remember(EFFORT_KEY, effort);
-          if (meta.current[id]) meta.current[id].modelId = previous.id;
+          if (meta.current[id]) {
+            meta.current[id].modelId = previous.id;
+            meta.current[id].effort = effort;
+          }
+          if (kept !== effort) recordEffort(id, effort);
           setStoredTarget(previous, oldSessionId);
+          saveTarget(previous, oldSessionId);
           patch(id, (state) => ({
             ...state,
             sessionId: oldSessionId,
@@ -4328,7 +4336,7 @@ export default function App() {
         .finally(() => modelSwitches.current.delete(id));
       modelSwitches.current.set(id, stop);
     },
-    [chat.messages.length, effort, access, choice, conversationId, patch, chatSettings, showHeld, refuseRaise],
+    [chat.messages.length, effort, access, choice, conversationId, patch, chatSettings, refuseRaise, recordEffort],
   );
 
   /** Effort is fixed on the agent's command line, the same as permission mode.
@@ -4343,22 +4351,10 @@ export default function App() {
       // the agent, and was back to the old word after a reload. See
       // `lib/remember`.
       remember(EFFORT_KEY, e);
-      // This chat's own level from now on, saved with it like its access.
-      if (conversationId && meta.current[conversationId]) meta.current[conversationId].effort = e;
+      // This chat's own level from now on.
       if (conversationId) {
-        const id = conversationId;
-        const note = (text: string) => patch(id, (s) => ({ ...s, notices: [...s.notices, text].slice(-8) }));
-        void chatSettings.chooseRuntime(id, keyFor(id), { effort: e }, { modelId: choice.id, effort })
-          .then((held) => {
-            if (!held) return;
-            showHeld(id, held);
-            if (visibleRef.current === id && held.effort) remember(EFFORT_KEY, held.effort);
-            note(CHOSEN_ELSEWHERE);
-            // The running agent may have been given the refused level; the
-            // next message starts one on the level shown.
-            endSession(id);
-          })
-          .catch((err) => note(`Could not record the effort: ${String((err as Error)?.message ?? err)}`));
+        if (meta.current[conversationId]) meta.current[conversationId].effort = e;
+        recordEffort(conversationId, e);
       }
       const liveCommand = liveSettingCommand(choice.agent, "effort", e);
       if (liveCommand && tellSession(liveCommand)) return;
@@ -4367,7 +4363,7 @@ export default function App() {
       // under the new level.
       if (conversationId) endSession(conversationId);
     },
-    [conversationId, endSession, choice.agent, choice.id, effort, patch, tellSession, chatSettings, showHeld],
+    [conversationId, endSession, choice.agent, tellSession, recordEffort],
   );
 
   // The pickers' own entry points. In a registered agent's chat a pick is a
@@ -4698,8 +4694,20 @@ export default function App() {
           if (!why.includes("needs a fresh agent")) {
             // The host records a choice before it tells the agent. Nothing
             // was raised, so the record goes back to the level shown.
-            const back = await chatSettings.chooseAccess(id, keyFor(id), agent, p, shown).catch(() => null);
-            if (back) showHeld(id, { access: back });
+            let back: AccessLevel | null = null;
+            try {
+              back = await chatSettings.chooseAccess(id, keyFor(id), agent, p, shown);
+            } catch {
+              // A raise the host could not record left nothing higher behind.
+              if (!raiseNotRecorded(why)) {
+                chatSettings.hear(id, p);
+                showHeld(id, p);
+                const unsure = mayStandRaised(why, accessLabel(id, p));
+                patch(id, (s) => ({ ...s, notices: [...s.notices, unsure].slice(-8) }));
+                throw new Error(unsure);
+              }
+            }
+            if (back) showHeld(id, back);
             throw new Error(why);
           }
           restart = why;
@@ -4723,7 +4731,7 @@ export default function App() {
       }
       if (restart) restartForAccess(id, restart);
     },
-    [restartForAccess, turnHost, access, choice.agent, chatSettings, refuseRaise, showHeld, accessLabel],
+    [restartForAccess, turnHost, access, choice.agent, patch, chatSettings, refuseRaise, showHeld, accessLabel],
   );
 
   /** The person's answer to an access card. The host's card is settled only
