@@ -97,6 +97,17 @@ pub fn chat_set_access_impl(
     if raise {
         crate::profile::available().map_err(not_raised)?;
     }
+    // The row the host starts an off-screen turn from takes a lowering before
+    // anything else does; a level chosen since makes an owed one void.
+    if let Some(id) = key.strip_prefix("chat:") {
+        if crate::access_request::rank(access) < crate::access_request::rank(level) {
+            if let Err(why) = crate::chat_index::lower_access(id, access) {
+                crate::unsaved::say("the chat's access level", why);
+            }
+        } else {
+            crate::chat_index::forget_lowering(id);
+        }
+    }
     cancel_auto_resume(manager, &key, "cancelled when access changed");
     let session = {
         let sessions = manager.sessions.lock().map_err(|e| e.to_string())?;

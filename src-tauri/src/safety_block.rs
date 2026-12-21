@@ -75,6 +75,15 @@ pub struct BlockedAction {
     /// How the card was asked to close while its rule was being written.
     #[serde(skip_serializing)]
     close_after_write: Option<&'static str>,
+    /// The turn answering this card that is being sent right now, by its id
+    /// (empty for a turn without one). One card takes one turn: any other is
+    /// refused while this is set (`person_turn`).
+    #[serde(skip_serializing)]
+    answering: Option<String>,
+    /// A Codex card only: its project grant is saved (`grant_project`), so
+    /// however it closes, it closes as authorized.
+    #[serde(skip_serializing)]
+    granted: bool,
     /// A judged Claude refusal only: the exact rules "Always allow" writes,
     /// one per segment of the refused line it is safe to name
     /// (`claude_allow::derive_judged_rules`). Empty: no allow is offered.
@@ -567,6 +576,11 @@ fn claim_write(
         if block.writing {
             return Err("This card's allow rule is already being written.".to_string());
         }
+        // Its answer is on the way, from here or another tab: a lasting rule
+        // is not written for a turn that would then be refused.
+        if block.answering.is_some() {
+            return Err(format!("{BEING_ANSWERED} Nothing was written."));
+        }
         block.writing = true;
         Ok(block.clone())
     })
@@ -687,24 +701,29 @@ pub fn retry_outage(id: &str) -> Result<bool, String> {
     Ok(dismiss_as(id, decision))
 }
 
-/// How a pending card closes when a turn that names it is taken, or None
-/// when no turn answers it: an outage card closes as retried or as the allow
-/// it wrote; a judged card only as the allow it wrote — a turn naming a
-/// judged card before its rule exists answers nothing, and supersedes it.
+/// How a pending card closes when the turn that answers it is taken, or None
+/// when it is not pending: as the allow or the grant it saved, an outage card
+/// otherwise as retried, and any other as dismissed (the person chose to
+/// carry on another way).
 fn answered_as(id: &str) -> Option<&'static str> {
     with_pending(|pending| {
-        let block = pending.get(id)?;
-        if block.provider != "claude" {
-            return None;
-        }
-        match block.kind {
-            "outage" => Some(block.written.map_or("retried", |scope| scope.decision())),
-            "high-risk-action" if !block.rules.is_empty() => {
-                block.written.map(|scope| scope.decision())
-            }
-            _ => None,
-        }
+        pending.get(id).map(|block| {
+            saved_decision(block).unwrap_or(if block.kind == "outage" {
+                "retried"
+            } else {
+                "dismissed"
+            })
+        })
     })
+}
+
+/// The decision a card carries once something was saved for it: the rule or
+/// grant outlives the card, whatever closes it.
+fn saved_decision(block: &BlockedAction) -> Option<&'static str> {
+    block
+        .written
+        .map(|scope| scope.decision())
+        .or(block.granted.then_some("authorized_project"))
 }
 
 fn authorization_path() -> PathBuf {
@@ -754,16 +773,20 @@ fn save_authorization(path: &Path, block: &BlockedAction) -> Result<(), String> 
     Ok(())
 }
 
-/// Persist one narrowly scoped grant and remove its post-hoc decision card.
-/// Future Codex processes launched in the same project receive the grant in
-/// their developer instructions, including processes for brand-new chats.
-pub fn authorize_for_project(id: &str) -> Result<bool, String> {
+/// Persist one narrowly scoped grant and leave its card up for the turn that
+/// tells the agent (`person_turn` closes it as authorized). Future Codex
+/// processes launched in the same project receive the grant in their
+/// developer instructions, including processes for brand-new chats.
+pub fn grant_project(id: &str) -> Result<(), String> {
     let block = with_pending(|pending| pending.get(id).cloned())
         .ok_or("This safety request is no longer pending.")?;
     if block.provider != "codex" {
         // Claude's classifier does not read these instructions; a saved
         // grant would look like permission and change nothing.
         return Err("Only Codex safety reviews can be allowed for a whole project.".into());
+    }
+    if block.answering.is_some() {
+        return Err(BEING_ANSWERED.into());
     }
     // The answer IS the stored authorization, so one that cannot be stored
     // grants nothing and is not assumed later: the card stays up, to be
@@ -772,6 +795,18 @@ pub fn authorize_for_project(id: &str) -> Result<bool, String> {
     save_authorization(&authorization_path(), &block).map_err(|why| {
         format!("Nothing was allowed for the project, and the card is still open: {why}")
     })?;
+    with_pending(|pending| {
+        if let Some(block) = pending.get_mut(id) {
+            block.granted = true;
+        }
+    });
+    Ok(())
+}
+
+/// `grant_project` and take the card down at once: what a page from before
+/// the turn named its card still calls.
+pub fn authorize_for_project(id: &str) -> Result<bool, String> {
+    grant_project(id)?;
     Ok(dismiss_as(id, "authorized_project"))
 }
 
@@ -931,7 +966,7 @@ fn close_card(
         block.close_after_write.get_or_insert(decision);
         return Closing::AfterWrite;
     }
-    let decision = block.written.map_or(decision, |scope| scope.decision());
+    let decision = saved_decision(block).unwrap_or(decision);
     pending.remove(id);
     Closing::Now(decision)
 }
@@ -1094,6 +1129,8 @@ pub(crate) fn observe_claude_refusal(
         written: None,
         writing: false,
         close_after_write: None,
+        answering: None,
+        granted: false,
         rules,
         uncovered,
     })
@@ -1155,6 +1192,8 @@ fn publish_outage(chat_key: &str, reason: &str, message: String, refusal: Refusa
             written: None,
             writing: false,
             close_after_write: None,
+            answering: None,
+            granted: false,
             rules: Vec::new(),
             uncovered: Vec::new(),
         };
@@ -1249,27 +1288,83 @@ pub fn forget_chat(chat_key: &str) {
     });
 }
 
+/// A turn naming a card another turn has answered: nothing was sent. The
+/// page reads both sentences (`lib/safetyAnswer`).
+pub const ALREADY_ANSWERED: &str = "This safety card was already answered, so nothing was sent.";
+/// A turn naming a card whose answer is being sent right now.
+pub const BEING_ANSWERED: &str = "This safety card is already being answered, so nothing was sent.";
+/// The very turn that holds the card, sent again before it finished.
+const STILL_SENDING: &str = "This answer is still being sent.";
+
+/// The turn each answered card took, so the same turn sent again after a lost
+/// reply is told it was taken. In memory, as the cards are.
+static ANSWERED: Mutex<Option<HashMap<String, String>>> = Mutex::new(None);
+
+/// One turn's hold on a card, released however the send ends, a panic
+/// included. A card that was closed meanwhile has nothing to release.
+struct Claim(String);
+
+impl Drop for Claim {
+    fn drop(&mut self) {
+        with_pending(|pending| {
+            if let Some(block) = pending.get_mut(&self.0) {
+                block.answering = None;
+            }
+        });
+    }
+}
+
+/// Claim a card for one turn, in one step under the pending lock. `None`:
+/// this very turn already answered it, so there is nothing to send.
+fn claim_answer(card: &str, turn: &str) -> Result<Option<Claim>, String> {
+    with_pending(|pending| {
+        if let Some(block) = pending.get_mut(card) {
+            return match &block.answering {
+                Some(held) if !turn.is_empty() && held == turn => Err(STILL_SENDING.to_string()),
+                Some(_) => Err(BEING_ANSWERED.to_string()),
+                None => {
+                    block.answering = Some(turn.to_string());
+                    Ok(Some(Claim(card.to_string())))
+                }
+            };
+        }
+        let answered = ANSWERED.lock().unwrap_or_else(|e| e.into_inner());
+        let by = answered.as_ref().and_then(|taken| taken.get(card));
+        if !turn.is_empty() && by.is_some_and(|by| by == turn) {
+            Ok(None)
+        } else {
+            Err(ALREADY_ANSWERED.to_string())
+        }
+    })
+}
+
 /// Offer a turn the person sent to a chat (`send`), superseding that chat's
 /// unanswered cards as `forget_chat` does.
 ///
-/// `answering` names the card this turn answers: an outage card's retry, or
-/// the message telling the agent a judged card's allow rule now exists.
-/// Then nothing is superseded until the chat has TAKEN the turn: a send that
-/// fails — no process, a refused workspace, a start that never happens —
-/// leaves every card up and undecided, to be answered again. Once it is
-/// taken, the card is closed as its own decision (`answered_as`: retried,
-/// or the allow it wrote), and only the cards that were already up beside
-/// it are superseded; one the new turn raised in the meantime stays. Any
-/// other turn, or one naming a card no turn answers (`answered_as` is None),
-/// supersedes first, exactly as before.
-pub fn person_turn<T>(
+/// `answering` names the card this turn answers: a retry, an allowed rule, a
+/// safer approach, an authorised retry. One card takes one such turn
+/// (`claim_answer`): a second one, while the first is being sent or after the
+/// card is closed, is refused and `send` is not called. Nothing is superseded
+/// until the chat has TAKEN the turn: a send that fails — no process, a
+/// refused workspace, a start that never happens — leaves every card up and
+/// undecided, to be answered again. Once it is taken, the card is closed as
+/// its own decision (`answered_as`), and only the cards that were already up
+/// beside it in that chat are superseded; one the new turn raised in the
+/// meantime stays. A worker's card is answered through its main chat, so the
+/// card need not be in `chat_key`. Any other turn supersedes first.
+pub fn person_turn<T: Default>(
     chat_key: &str,
     answering: Option<&str>,
+    turn_id: Option<&str>,
     send: impl FnOnce() -> Result<T, String>,
 ) -> Result<T, String> {
-    let Some(card) = answering.filter(|id| answered_as(id).is_some()) else {
+    let Some(card) = answering else {
         forget_chat(chat_key);
         return send();
+    };
+    let turn = turn_id.unwrap_or_default();
+    let Some(_claim) = claim_answer(card, turn)? else {
+        return Ok(T::default());
     };
     let beside: Vec<String> = with_pending(|pending| {
         pending
@@ -1279,7 +1374,14 @@ pub fn person_turn<T>(
             .collect()
     });
     let taken = send()?;
-    // Another tab may have closed it since; the turn is taken either way.
+    if !turn.is_empty() {
+        ANSWERED
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get_or_insert_with(HashMap::new)
+            .insert(card.to_string(), turn.to_string());
+    }
+    // Another tab may have dismissed it since; the turn is taken either way.
     if let Some(decision) = answered_as(card) {
         dismiss_as(card, decision);
     }
@@ -1364,6 +1466,8 @@ fn publish(chat_key: &str, summary: String, detail: String) -> bool {
         written: None,
         writing: false,
         close_after_write: None,
+        answering: None,
+        granted: false,
         rules: Vec::new(),
         uncovered: Vec::new(),
     })

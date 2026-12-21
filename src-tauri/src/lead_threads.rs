@@ -133,58 +133,11 @@ fn open_checked(path: &Path, projects: &[Workspace], id: &str) -> Result<ChatMet
 pub(crate) fn saved_settings(
     meta: &ChatMeta,
 ) -> Result<crate::provider_failover::Settings, String> {
-    use crate::agent_chat::ChatAgent;
-    let (provider, model) = meta
-        .model_id
-        .as_deref()
-        .and_then(|id| id.split_once(':'))
-        .ok_or(
+    let id = meta.model_id.as_deref().ok_or(
         "The lead thread has no saved model settings. Open it in Chat before routing more work.",
     )?;
-    let agent: ChatAgent = serde_json::from_value(serde_json::json!(provider))
-        .map_err(|_| "The lead thread's saved provider is not supported.")?;
-    let model =
-        if model == "default" {
-            None
-        } else if let Some(encoded) = model.strip_prefix("model:") {
-            let query = format!("model={encoded}");
-            Some(
-                url::form_urlencoded::parse(query.as_bytes())
-                    .next()
-                    .ok_or("The lead thread's saved model could not be read.")?
-                    .1
-                    .into_owned(),
-            )
-        } else {
-            Some(match (agent, model) {
-                (ChatAgent::Claude, "opus" | "sonnet" | "haiku" | "fable") => model.to_owned(),
-                (ChatAgent::Claude, pinned)
-                    if pinned.starts_with("opus-")
-                        || pinned.starts_with("sonnet-")
-                        || pinned.starts_with("haiku-") =>
-                {
-                    format!("claude-{pinned}")
-                }
-                (ChatAgent::Codex | ChatAgent::Pi, "astra") => "gpt-6-astra".into(),
-                (ChatAgent::Codex | ChatAgent::Pi, "sol") => "gpt-5.6-sol".into(),
-                (ChatAgent::Codex | ChatAgent::Pi, "terra") => "gpt-5.6-terra".into(),
-                (ChatAgent::Codex | ChatAgent::Pi, "luna") => "gpt-5.6-luna".into(),
-                (ChatAgent::Antigravity, preset) if preset.starts_with("gemini-3-8-") => {
-                    preset.replacen("gemini-3-8-", "gemini-3.8-", 1)
-                }
-                (ChatAgent::Antigravity, preset) if preset.starts_with("gemini-3-1-") => {
-                    preset.replacen("gemini-3-1-", "gemini-3.1-", 1)
-                }
-                (
-                    ChatAgent::Antigravity,
-                    "claude-sonnet-4-6" | "claude-opus-4-6-thinking" | "gpt-oss-120b-medium",
-                ) => model.into(),
-                _ => return Err(
-                    "The lead thread's saved model could not be resolved. Resume it in Chat first."
-                        .into(),
-                ),
-            })
-        };
+    let (agent, model) = crate::orchestration::parse_model_id(id)
+        .ok_or("The lead thread's saved model could not be resolved. Resume it in Chat first.")?;
     let access = serde_json::from_value(serde_json::json!(meta
         .access
         .as_deref()

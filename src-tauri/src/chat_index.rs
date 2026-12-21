@@ -24,6 +24,9 @@ use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
 
+use crate::access_request::rank;
+use crate::agent_provider::Access;
+
 /// A deleted chat remains restorable for one day. The transcript is the
 /// valuable half; keeping its small index row beside it makes restore a single
 /// metadata change instead of a file move that can be interrupted halfway.
@@ -584,6 +587,9 @@ pub fn upsert(mut meta: ChatMeta) -> Result<(), String> {
             if meta.effort.is_none() {
                 meta.effort = existing.effort.clone();
             }
+            if meta.access != existing.access {
+                forget_lowering(&meta.id);
+            }
             // The plan is history: the first one recorded stands.
             let launch = existing
                 .launch
@@ -818,6 +824,52 @@ pub fn set_cwd(id: &str, cwd: &str) -> Result<bool, String> {
     }
     chat.cwd = Some(cwd.to_string());
     write(&index).map(|()| true)
+}
+
+/// Levels the person lowered that the row may not hold yet, by chat id. A
+/// start the host decides alone reads this first (`access_ceiling`), so a
+/// lowering holds whether or not its write landed.
+static LOWERED: Mutex<BTreeMap<String, Access>> = Mutex::new(BTreeMap::new());
+
+/// Write a lowering of a chat's level to its row, and never a raise. The page
+/// saves the level too, but later and only while the chat is on its screen; a
+/// chat the host starts from the row (`agent_chat::recorded`) must not find
+/// the level the person had just left.
+pub(crate) fn lower_access(id: &str, level: Access) -> Result<(), String> {
+    let lowered = || LOWERED.lock().unwrap_or_else(|e| e.into_inner());
+    lowered().insert(id.to_string(), level);
+    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut index = read_checked().map_err(|_| {
+        crate::profile::available()
+            .err()
+            .unwrap_or_else(|| "the chat index could not be read".to_string())
+    })?;
+    if let Some(chat) = index.chats.iter_mut().find(|chat| chat.id == id) {
+        let was = chat
+            .access
+            .as_deref()
+            .and_then(|was| serde_json::from_value::<Access>(serde_json::json!(was)).ok());
+        if was.is_none_or(|was| rank(level) < rank(was)) {
+            chat.access = Some(crate::orchestration::access_id(level).to_string());
+            write(&index)?;
+        }
+    }
+    lowered().remove(id);
+    Ok(())
+}
+
+/// A lowering of `id` whose write is still owed.
+pub(crate) fn access_ceiling(id: &str) -> Option<Access> {
+    LOWERED
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(id)
+        .copied()
+}
+
+/// The person has chosen a level since: an owed lowering no longer speaks.
+pub(crate) fn forget_lowering(id: &str) {
+    LOWERED.lock().unwrap_or_else(|e| e.into_inner()).remove(id);
 }
 
 /// The folder `id` runs in now, when `asked` is the one it was moved out of.

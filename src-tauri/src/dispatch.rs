@@ -219,6 +219,10 @@ fn peer_lead(
 enum FirstTurn {
     /// What the person typed, if anything.
     Person(Option<String>),
+    /// What the person typed to a chat that is not on their screen: the
+    /// settings are the host's own records, never the page's
+    /// (`agent_chat::recorded`).
+    Recorded(String),
     /// The host's wrap-up, for a completion of a chat with no process.
     WrapUp(String),
 }
@@ -269,6 +273,25 @@ fn start_chat(
             arg::<Option<std::collections::BTreeMap<String, String>>>(args, "env")?.as_ref(),
         );
     }
+    // The host's records, read again while nothing else can start this chat:
+    // what was read to find its folder may be older than a change to it.
+    let (_own, now);
+    let args = if matches!(first, FirstTurn::Recorded(_)) {
+        _own = svc.chats.hold_start(key)?;
+        let mut read = crate::agent_chat::recorded::settings(&svc.chats, &svc.workspaces, key)?;
+        if held.is_some() {
+            read.cwd = cwd.clone();
+        }
+        cwd = read.cwd.clone();
+        crate::lead_threads::validate_start(key, &cwd)?;
+        if let Some(resume) = &read.resume {
+            svc.chats.require_user_resume(resume)?;
+        }
+        now = read.args(arg::<Option<String>>(args, "safetyBlock")?.as_deref());
+        &now
+    } else {
+        args
+    };
     let (prompt, handoff, images, safety_block) = match first {
         FirstTurn::Person(prompt) => {
             (
@@ -282,6 +305,12 @@ fn start_chat(
                 arg(args, "safetyBlock")?,
             )
         }
+        FirstTurn::Recorded(text) => (
+            Some(refresh_lead_turn(svc, key, text)?),
+            None,
+            None,
+            arg(args, "safetyBlock")?,
+        ),
         // The host's own words: no evidence of the person's, no roster
         // brief, nothing attached.
         FirstTurn::WrapUp(text) => (Some(text), None, None, None),
@@ -754,6 +783,7 @@ pub fn dispatch(svc: &Services, cmd: &str, args: Value) -> Result<Value, String>
     // writer is blocked on profile I/O inside a ledger mutation.
     match cmd {
         "chat_start"
+        | "chat_start_recorded"
         | "chat_send"
         | "chat_cancel_auto_resume"
         | "chat_cancel_queued"
@@ -1028,6 +1058,29 @@ pub fn dispatch(svc: &Services, cmd: &str, args: Value) -> Result<Value, String>
                 &key,
                 &args,
                 FirstTurn::Person(prompt),
+                turn_id,
+            ))
+        }
+        // A turn to a chat that is not on the person's screen: the page names
+        // the chat and the words, the host says what it runs as. A name of its
+        // own, so an older host refuses it instead of running the page's
+        // settings.
+        "chat_start_recorded" => {
+            crate::profile::available()?;
+            let key: String = arg(&args, "key")?;
+            let turn_id = crate::agent_chat::fresh_turn_id(arg(&args, "turnId")?);
+            let words: String = arg(&args, "prompt")?;
+            crate::write_guard::person_typed(&turn_id, &words);
+            let read = crate::agent_chat::recorded::settings(&svc.chats, &svc.workspaces, &key)?;
+            if let Some(resume) = &read.resume {
+                svc.chats.require_user_resume(resume)?;
+            }
+            let args = read.args(arg::<Option<String>>(&args, "safetyBlock")?.as_deref());
+            unit(start_chat(
+                svc,
+                &key,
+                &args,
+                FirstTurn::Recorded(words),
                 turn_id,
             ))
         }
@@ -1494,6 +1547,12 @@ pub fn dispatch(svc: &Services, cmd: &str, args: Value) -> Result<Value, String>
         // card says why the refusal stands. It grants nothing and leaves the
         // card up.
         "safety_block_grant_exact" => Err(crate::safety_block::EXACT_GRANT_WITHDRAWN.to_string()),
+        // Save the project grant and keep the card: the turn that names it
+        // closes it. A host without this command keeps the card too.
+        "safety_block_grant_project" => {
+            let id: String = arg(&args, "id")?;
+            unit(crate::safety_block::grant_project(&id))
+        }
         "safety_block_authorize_project" => {
             let id: String = arg(&args, "id")?;
             Ok(json!(crate::safety_block::authorize_for_project(&id)?))
