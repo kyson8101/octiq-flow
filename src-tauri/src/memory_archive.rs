@@ -453,6 +453,19 @@ where
         })),
         once: true,
         answer_within_secs: Some(wait.as_secs()),
+        // The entries by date and words, not by line: saving refreshed
+        // Lessons moves them down without changing them.
+        basis: format!(
+            "{:?}",
+            (
+                &me.id,
+                &path,
+                chosen
+                    .iter()
+                    .map(|e| (&e.date, &e.text))
+                    .collect::<Vec<_>>()
+            )
+        ),
         ..Default::default()
     };
     approved(&ask(request).await, wait, &whose)?;

@@ -44,6 +44,11 @@ function input(orchestration = ledger(), over: Partial<PendingActionInput> = {})
 }
 
 describe("pending actions", () => {
+  it("lists a stored card as waiting on the person, and says it is stored", () => {
+    const actions = pendingActions(input(ledger(), { asks: { main: [{ id: "p1", durable: true }] } }));
+    expect(actions.map((a) => [a.key, a.durable])).toEqual([["permission:p1", true]]);
+  });
+
   it("rolls a worker's card up to the main chat row while keeping its task", () => {
     const actions = pendingActions(input(ledger(), { asks: { w1: [{ id: "p1" }] } }));
     expect(actions).toEqual([{

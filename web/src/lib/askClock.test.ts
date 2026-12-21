@@ -72,6 +72,10 @@ describe("askDeadline and askRemaining", () => {
     expect(askRemaining(now, 999_000)).toBeNull();
   });
 
+  it("have no clock for a stored card, which waits until it is answered", () => {
+    expect(askDeadline(ask({ durable: true, receivedAt: 10_000 }))).toBeNull();
+  });
+
   it("have nothing to say about a question nobody here saw arrive", () => {
     // Read back from `permission_pending` after a reload: its age is unknown,
     // and a clock started now would outlast the host's.

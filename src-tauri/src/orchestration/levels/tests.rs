@@ -883,3 +883,191 @@ fn a_task_handed_from_one_agent_to_another_shows_each_agents_own_attempts() {
     assert_eq!(only_bo.len(), 1);
     assert_eq!(only_bo[0].attempts, 1);
 }
+
+fn review_task(store: &OrchestrationStore, run: &Run) -> Task {
+    let task = assigned(store, run, "chat:master", ada(), None);
+    store
+        .mutate(|data| {
+            data.tasks.get_mut(&task.id).unwrap().kind = TaskKind::Review;
+            Ok(())
+        })
+        .unwrap();
+    task
+}
+
+fn judged(store: &OrchestrationStore, attempt: &Attempt, verdict: Verdict) {
+    store
+        .report_worker(
+            &attempt.worker_chat_key,
+            WorkerReport {
+                attempt_id: attempt.id.clone(),
+                outcome: WorkerOutcome::Completed,
+                summary: "checked".into(),
+                files_modified: Vec::new(),
+                verdict: Some(verdict),
+                criteria: Vec::new(),
+            },
+        )
+        .unwrap();
+}
+
+fn host_fails(store: &OrchestrationStore, attempt: &Attempt, kind: &str) {
+    store
+        .mutate(|data| {
+            let now = now_ms();
+            assert!(crate::orchestration::execution::fail(
+                data,
+                &attempt.id,
+                crate::orchestration::execution::ExecutionError {
+                    kind: kind.into(),
+                    message: "The host lost the worker".into(),
+                    at: now,
+                    retryable: false,
+                },
+                now,
+            ));
+            Ok(())
+        })
+        .unwrap();
+}
+
+fn only_ada(store: &OrchestrationStore, since: i64) -> Vec<TaskFact> {
+    store.week_facts(since, &["agent_ada".to_owned()]).unwrap()
+}
+
+#[test]
+fn every_review_round_keeps_its_own_verdict_in_order() {
+    let store = OrchestrationStore::default();
+    let run = run(&store);
+    let task = review_task(&store, &run);
+    for (round, verdict) in [Verdict::Fail, Verdict::Fail, Verdict::Pass]
+        .into_iter()
+        .enumerate()
+    {
+        if round > 0 {
+            reopen(&store, &task);
+        }
+        let attempt = start(&store, "chat:master", &task);
+        judged(&store, &attempt, verdict);
+    }
+    let facts = only_ada(&store, 0);
+    assert_eq!(
+        facts[0].verdicts,
+        vec![
+            (1, Some(Verdict::Fail)),
+            (2, Some(Verdict::Fail)),
+            (3, Some(Verdict::Pass))
+        ]
+    );
+    assert_eq!((facts[0].attempts, facts[0].fix_rounds), (3, 2));
+    assert!(facts[0].failed.is_empty());
+}
+
+#[test]
+fn a_failed_attempt_keeps_its_class_after_the_task_succeeds_and_is_no_fix_round() {
+    let store = OrchestrationStore::default();
+    let run = run(&store);
+    let task = assigned(&store, &run, "chat:master", ada(), None);
+    let _open = assigned(&store, &run, "chat:master", ada(), None);
+    let first = start(&store, "chat:master", &task);
+    host_fails(&store, &first, "disconnected");
+    let second = start(&store, "chat:master", &task);
+    // An error the worker got past is not why it later failed the task.
+    store
+        .mutate(|data| {
+            let attempt = data.attempts.get_mut(&second.id).unwrap();
+            attempt.execution.latest_error =
+                Some(crate::orchestration::execution::ExecutionError {
+                    kind: "capacity".into(),
+                    message: "Busy for a moment".into(),
+                    at: now_ms(),
+                    retryable: true,
+                });
+            Ok(())
+        })
+        .unwrap();
+    settle(&store, &second, WorkerOutcome::Failed);
+    let third = start(&store, "chat:master", &task);
+    settle(&store, &third, WorkerOutcome::Completed);
+    let facts = only_ada(&store, 0);
+    assert_eq!(
+        facts[0].failed,
+        vec![(1, "disconnected"), (2, "reported by the worker")]
+    );
+    assert_eq!((facts[0].attempts, facts[0].fix_rounds), (3, 0));
+    assert_eq!(facts[0].failure, None);
+}
+
+#[test]
+fn a_fix_round_belongs_to_the_agent_that_ran_it() {
+    let store = OrchestrationStore::default();
+    let run = run(&store);
+    let task = review_task(&store, &run);
+    let first = start(&store, "chat:master", &task);
+    judged(&store, &first, Verdict::Fail);
+    reopen(&store, &task);
+    let second = start(&store, "chat:master", &task);
+    judged(&store, &second, Verdict::Pass);
+    store
+        .mutate(|data| {
+            data.attempts.get_mut(&second.id).unwrap().assignee = Some(bo());
+            Ok(())
+        })
+        .unwrap();
+    let facts = store
+        .week_facts(0, &["agent_ada".to_owned(), "agent_bo".to_owned()])
+        .unwrap();
+    let of = |id: &str| facts.iter().find(|f| f.agent_id == id).unwrap();
+    assert_eq!(of("agent_ada").fix_rounds, 0);
+    assert_eq!(of("agent_ada").verdicts, vec![(1, Some(Verdict::Fail))]);
+    assert_eq!(of("agent_bo").fix_rounds, 1);
+    assert_eq!(of("agent_bo").verdicts, vec![(2, Some(Verdict::Pass))]);
+}
+
+#[test]
+fn an_attempt_from_before_verdicts_were_kept_stays_not_recorded() {
+    let root = crate::test_dir::TestDir::new("verdicts");
+    let file = root.join("orchestrations.json");
+    let store = OrchestrationStore::load(file.clone());
+    let run = run(&store);
+    let task = review_task(&store, &run);
+    let _open = assigned(&store, &run, "chat:master", ada(), None);
+    let first = start(&store, "chat:master", &task);
+    judged(&store, &first, Verdict::Pass);
+    drop(store);
+    let mut raw: serde_json::Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    let stored = raw["attempts"][&first.id].as_object_mut().unwrap();
+    assert!(stored.remove("verdict").is_some(), "it was stored");
+    fs::write(&file, serde_json::to_vec(&raw).unwrap()).unwrap();
+
+    let facts = only_ada(&OrchestrationStore::load(file), 0);
+    assert_eq!(facts[0].verdicts, vec![(1, None)]);
+}
+
+#[test]
+fn the_window_picks_the_task_and_the_history_stays_whole() {
+    let store = OrchestrationStore::default();
+    let run = run(&store);
+    let task = assigned(&store, &run, "chat:master", ada(), None);
+    let _open = assigned(&store, &run, "chat:master", ada(), None);
+    let first = start(&store, "chat:master", &task);
+    settle(&store, &first, WorkerOutcome::Failed);
+    let second = start(&store, "chat:master", &task);
+    settle(&store, &second, WorkerOutcome::Completed);
+    store
+        .mutate(|data| {
+            for (id, at) in [(&first.id, 10), (&second.id, 1_000)] {
+                let attempt = data.attempts.get_mut(id).unwrap();
+                attempt.created_at = at;
+                attempt.updated_at = at;
+            }
+            Ok(())
+        })
+        .unwrap();
+    // The newer attempt is exactly at the edge of the window.
+    let facts = only_ada(&store, 1_000);
+    assert_eq!((facts[0].attempts, facts[0].in_window), (2, 1));
+    assert_eq!(facts[0].failed, vec![(1, "reported by the worker")]);
+    // One millisecond past it, the task is not listed at all.
+    assert!(only_ada(&store, 1_001).is_empty());
+}

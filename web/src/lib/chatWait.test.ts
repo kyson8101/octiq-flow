@@ -16,6 +16,10 @@ describe("which chats wait on the person", () => {
     expect(WAIT_WORDS).toMatchObject({ answer: "Waiting for your answer", approval: "Waiting for your approval" });
   });
 
+  it("is not parked on a stored card: no turn of it is waiting", () => {
+    expect(waitingChats([card({ key: "permission:p1", kind: "permission", durable: true })]).has("main")).toBe(false);
+  });
+
   it("is parked on a full safety card, and not on a refusal the agent carried on past", () => {
     const safety = card({ key: "safety:s1", kind: "safety" });
     expect(waitingChats([safety]).get("main")).toBe("answer");

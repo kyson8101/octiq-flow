@@ -106,6 +106,11 @@ struct LeadState {
     last_week: Option<String>,
     #[serde(default)]
     chat_id: Option<String>,
+    /// Every chat opened for a review of this lead. A proposal made in one,
+    /// in any later turn too, is kept until the person answers it
+    /// (`review_proposals`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    review_chats: Vec<String>,
     #[serde(default)]
     last_run_at: Option<i64>,
     #[serde(default)]
@@ -165,6 +170,23 @@ fn update<R>(path: &Path, change: impl FnOnce(&mut Store) -> R) -> Result<R, Str
     let out = change(&mut store);
     save(path, &store)?;
     Ok(out)
+}
+
+/// The lead whose weekly review `chat_key` is: a chat this host opened for
+/// one, by its own record and nothing an agent says.
+pub fn review_lead(path: &Path, chat_key: &str) -> Result<Option<String>, String> {
+    let Some(id) = chat_key.strip_prefix("chat:") else {
+        return Ok(None);
+    };
+    Ok(read(path)?
+        .leads
+        .into_iter()
+        .find(|(_, state)| {
+            state.review_chats.iter().any(|chat| chat == id)
+                || state.chat_id.as_deref() == Some(id)
+                || state.intent.as_ref().is_some_and(|i| i.chat_id == id)
+        })
+        .map(|(lead, _)| lead))
 }
 
 // ---------------------------------------------------------------- the clock
@@ -373,6 +395,52 @@ pub fn memory_facts(text: &str) -> MemoryFacts {
     }
 }
 
+/// The most attempts of one kind a task's line names; the earlier ones are
+/// counted.
+const MAX_ATTEMPTS_PER_LINE: usize = 6;
+
+/// `#1 fail, #2 pass`, the newest kept when there are too many.
+fn numbered(items: Vec<(u32, &str)>) -> String {
+    let older = items.len().saturating_sub(MAX_ATTEMPTS_PER_LINE);
+    let mut named: Vec<String> = items[older..]
+        .iter()
+        .map(|(number, what)| format!("#{number} {what}"))
+        .collect();
+    if older > 0 {
+        named.insert(0, format!("{older} earlier not listed"));
+    }
+    named.join(", ")
+}
+
+/// The verdicts in attempt order. Nothing for a task no verdict was ever due
+/// on or given for.
+fn verdicts_text(task: &TaskFact) -> String {
+    let due = task.kind.requires_verdict();
+    if task.verdicts.is_empty() || (!due && task.verdicts.iter().all(|(_, v)| v.is_none())) {
+        return String::new();
+    }
+    let items = task
+        .verdicts
+        .iter()
+        .map(|&(number, verdict)| {
+            let word = match verdict {
+                Some(crate::orchestration::Verdict::Pass) => "pass",
+                Some(crate::orchestration::Verdict::Fail) => "fail",
+                None => "not recorded",
+            };
+            (number, word)
+        })
+        .collect();
+    format!(", verdicts {}", numbered(items))
+}
+
+fn failed_text(failed: &[(u32, &str)]) -> String {
+    if failed.is_empty() {
+        return String::new();
+    }
+    format!(", failed attempts {}", numbered(failed.to_vec()))
+}
+
 fn agent_section(agent: &AgentFacts, tasks: &[&TaskFact], today: &str) -> String {
     let indent = "  ".repeat(agent.depth);
     let mut out = format!(
@@ -413,19 +481,20 @@ fn agent_section(agent: &AgentFacts, tasks: &[&TaskFact], today: &str) -> String
     }
     out.push_str(&format!("{indent}Tasks this week: {}\n", tasks.len()));
     for task in tasks.iter().take(MAX_TASKS_PER_AGENT) {
-        let verdict = match task.verdict {
-            Some(crate::orchestration::Verdict::Pass) => ", verdict pass",
-            Some(crate::orchestration::Verdict::Fail) => ", verdict fail",
-            None => "",
+        let window = if task.in_window < task.attempts {
+            format!(" ({} in this window)", task.in_window)
+        } else {
+            String::new()
         };
         out.push_str(&format!(
-            "{indent}- \"{}\" [{}, {:?}{}] retries {}, attempts {}, {}{}{} (run {})\n",
+            "{indent}- \"{}\" [{}, {:?}] attempts {}{window}, fix rounds {}{}{}, {}{}{} (run {})\n",
             task.title.replace('\n', " "),
             format!("{:?}", task.status).to_lowercase(),
             task.kind,
-            verdict,
-            task.retries_used,
             task.attempts,
+            task.fix_rounds,
+            verdicts_text(task),
+            failed_text(&task.failed),
             task.failure.map_or("no failure", |f| f),
             if task.accepted {
                 ", accepted"
@@ -541,7 +610,8 @@ What to do:\n\
 4. Propose archiving entries a refreshed Lessons has absorbed with vault_agent_memory_archive. Entries from the last 14 days are never archived. Archiving never deletes: the entries move to a note beside the memory.\n\
 5. Propose a skill with skill_propose only for a reusable procedure that more than one task needed.\n\
 6. A lesson that holds for every agent in a project belongs in the project's AGENTS.md: put it in your report as a proposed change for the person to accept.\n\n\
-Every write waits for the person's Allow card. Follow the person's reply-language preference. If a week had no work, say so briefly and stop."
+Every write waits for the person's Allow card. The person may not be here, so in this chat a proposal answers at once with status `pending`: nothing has changed yet, the card stays until they answer it, and the answer arrives here as a new message. Do not propose it again and do not wait for it; finish your report. Propose an archive that depends on refreshed Lessons only after the answer says those Lessons were saved.\n\n\
+Follow the person's reply-language preference. If a week had no work, say so briefly and stop."
     )
 }
 
@@ -737,6 +807,7 @@ fn drive(
             chat_id,
             at: now.ms,
         };
+        state.review_chats.push(intent.chat_id.clone());
         state.intent = Some(intent.clone());
         Some(Plan::Go(intent))
     })?;

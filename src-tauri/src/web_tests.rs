@@ -406,6 +406,9 @@ async fn test_server_handing_over(
             orchestrations: store,
             ptys: Arc::new(crate::pty::PtyManager::default()),
             handovers,
+            proposals: std::sync::Arc::new(crate::review_proposals::Proposals::at(
+                crate::profile::profile_dir(),
+            )),
         },
     };
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

@@ -233,6 +233,7 @@ where
         })),
         once: true,
         answer_within_secs: Some(wait.as_secs()),
+        basis: format!("{:?}", (&file, &file_text, &old)),
         ..Default::default()
     };
     approved(

@@ -405,6 +405,7 @@ where
         })),
         once: true,
         answer_within_secs: Some(wait.as_secs()),
+        basis: format!("{:?}", (&me.id, &path, &before, &lessons)),
         ..Default::default()
     };
     approved(&ask(request).await, wait, &whose)?;

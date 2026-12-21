@@ -2193,10 +2193,22 @@ a team agent that reports to nobody. The chat runs as that lead (the same
 
 - **The digest is the host's.** The first turn carries, for each agent in the
   lead's subtree (two levels): the Lessons' `Reviewed:` date, the entry count
-  and newest entry date, and the last seven days' tasks with outcome, verdict,
-  retries, attempts and failure class. They come from the ledger
-  (`OrchestrationStore::week_facts`) and the vault, never from what an agent
-  said. A digest is capped (`MAX_DIGEST_CHARS`) and says which agents it cut.
+  and newest entry date, and the tasks it worked on in the last seven days.
+  They come from the ledger (`OrchestrationStore::week_facts`) and the vault,
+  never from what an agent said (the task title is the one exception). A digest
+  is capped (`MAX_DIGEST_CHARS`) and says which agents it cut.
+- **A task's history, not its last state.** The window picks which tasks and
+  agents are listed: an agent is listed for a task when one of its own
+  attempts started or changed inside the seven days. That line then covers all
+  of its attempts of the task, the older ones too, and says how many were in
+  the window. It gives: each completed attempt's verdict in attempt order; the
+  fix rounds (an attempt started straight after a completed one, a reopen; a
+  retry after a failure is not one); and each failed attempt with its number
+  and one of the host's fixed classes. The newest `MAX_ATTEMPTS_PER_LINE` of
+  each are named and the earlier ones counted. `Attempt.verdict` is written by
+  `settle_attempt`, the one place a report settles an attempt; an attempt
+  settled before that reads `not recorded`. `retries_used` is not history (a
+  good finish resets it) and is not printed.
 - **Never twice for a lead and week.** The week key is the Monday's date. The
   host saves an intent (chat id and a stable turn id) **before** creating
   anything, so a crash between intent and chat resumes the same chat, and a
@@ -2210,6 +2222,30 @@ a team agent that reports to nobody. The chat runs as that lead (the same
 - The review prompt tells the lead to read its subtree's memories, write a
   per-agent report, and propose Lessons (with `Reviewed: <date>`), archives and
   skills. It does not create an orchestration run.
+- **Its cards wait until the person answers** (`review_proposals.rs`). Nobody
+  is watching when a scheduled review runs, so in a chat the host opened as a
+  review (`weekly_review::review_lead`, the host's own record, never an
+  argument) a Lessons, archive, skill or roster/team change is not asked about
+  inside the tool call. The call returns `status: pending` with a proposal id,
+  and the proposal is stored in `<profile dir>/review-proposals.json` with the
+  card's full content and the state of its target. It is shown again after a
+  reload or a restart, and has no time limit. The same proposal again is the
+  same card; a different one for the same target is its own card. Every other
+  chat keeps the card it always had.
+  - Only the person's socket answers or lists them (`permission_decide`,
+    `permission_pending`). Nothing is written before an Allow. An Allow runs
+    the stored call, after checking every check of the ordinary call against
+    the state then: target unchanged, lead still there and still over it,
+    vault writable. Any difference refuses, with the reason.
+  - The answer is saved as `applying` before the write and `answered` after
+    it. A stop between the two loads as **unconfirmed** and is never run
+    again. An Allow that cannot be saved applies nothing; a Deny stands and
+    its record is owed (`settle_owed`).
+  - The outcome reaches the lead's chat once, as a host turn, waking an idle
+    one. A trashed chat keeps its cards; a purged one loses them. Completing a
+    chat is refused while it has a card to answer.
+  - A stored card does not count the chat as parked (`lib/chatWait`): no turn
+    of it is waiting.
 - State lives in `<profile dir>/weekly-review.json`; commands are
   `weekly_review_state`, `weekly_review_set` and `weekly_review_run_now`.
 

@@ -76,6 +76,7 @@ mod question_media;
 mod question_store;
 mod record_storage;
 mod record_trim;
+mod review_proposals;
 mod safety_block;
 mod scheduling;
 mod shutdown;
