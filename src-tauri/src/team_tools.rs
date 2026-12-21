@@ -1050,7 +1050,14 @@ where
             "{:?}",
             (&change.draft, change.before.as_ref().map(|b| b.updated_at))
         ),
-        targets: change.before.iter().map(|b| b.id.clone()).collect(),
+        // The agent changed, and the manager it is put under: a stored card
+        // holds both to the lead's subtree until the save.
+        targets: change
+            .before
+            .iter()
+            .map(|b| b.id.clone())
+            .chain(change.draft.reports_to.clone())
+            .collect(),
         ..Default::default()
     };
     approved(&ask(request).await, wait)?;

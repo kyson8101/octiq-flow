@@ -385,6 +385,9 @@ where
         .memory_note
         .clone()
         .ok_or_else(|| invalid(format!("{} has no memory note yet.", me.name)))?;
+    // The card waits on the person: what it was read from is where it is
+    // written, or nowhere (`Vault::pinned`).
+    let vault = &vault.pinned()?;
     // Nothing is written before the person allows it: a note that is not
     // there yet reads as empty, and is made only after the Allow.
     let text = match read_all_if_there(vault, actor, &path)? {
@@ -405,7 +408,7 @@ where
         })),
         once: true,
         answer_within_secs: Some(wait.as_secs()),
-        basis: format!("{:?}", (&me.id, &path, &before, &lessons)),
+        basis: format!("{:?}", (vault.root(), &me.id, &path, &before, &lessons)),
         ..Default::default()
     };
     approved(&ask(request).await, wait, &whose)?;

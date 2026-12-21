@@ -218,6 +218,18 @@ fn short(id: String) -> String {
     id[..id.len().min(128)].to_owned()
 }
 
+const COPIED_THEN_CHANGED: &str = "The entries are in the archive note, then the vault folder was changed, so they are also still in the memory note. Propose again from the folder that is connected.";
+
+/// A vault failure once the archive note holds the entries: a folder changed
+/// from here on is not a call that wrote nothing, and is never said as one.
+fn after_copy(error: String) -> Refusal {
+    if error == crate::memory_vault::VAULT_CHANGED {
+        Refusal::new(ReasonClass::Other, COPIED_THEN_CHANGED)
+    } else {
+        error.into()
+    }
+}
+
 /// Put `chosen` in the archive note, reading it first so a retry adds only
 /// what it does not hold, and confirm it holds them all. `Ok` only then.
 fn archive(
@@ -292,8 +304,10 @@ fn archive(
             return Err(unconfirmed("archive", &receipt));
         }
     }
+    #[cfg(test)]
+    crate::test_hook::reach("archive.copied");
     // The archive as it is now must hold every entry, verbatim.
-    let (text, page) = read_all(vault, actor, path)?;
+    let (text, page) = read_all(vault, actor, path).map_err(after_copy)?;
     let lines: Vec<&str> = text.lines().collect();
     let now = counts(&entries_of(&lines));
     if owed
@@ -312,7 +326,10 @@ fn archive(
         // (reconciled now if it was left pending) before anything leaves the
         // memory note.
         let revision = page.get("revision").and_then(Value::as_str).unwrap_or("");
-        receipt = match vault.receipt_for_content(path, revision)? {
+        receipt = match vault
+            .receipt_for_content(path, revision)
+            .map_err(after_copy)?
+        {
             Some(earlier) if saved(&earlier) => earlier,
             Some(earlier) => return Err(unconfirmed("earlier archive", &earlier)),
             None => {
@@ -434,6 +451,9 @@ where
         .memory_note
         .clone()
         .ok_or_else(|| invalid(format!("{} has no memory note yet.", me.name)))?;
+    // The card waits on the person: what it was read from is where it is
+    // written, or nowhere (`Vault::pinned`).
+    let vault = &vault.pinned()?;
     // Read only: nothing is written before the person allows it, and the
     // header of a renamed agent's note is never relabelled by an archive.
     let (text, _) = read_all_if_there(vault, actor, &path)?.ok_or_else(|| {
@@ -458,6 +478,7 @@ where
         basis: format!(
             "{:?}",
             (
+                vault.root(),
                 &me.id,
                 &path,
                 chosen
@@ -493,7 +514,7 @@ where
     // that moved meanwhile is read again; one whose entries changed refuses.
     let mut removed = Value::Null;
     for attempt in 0..3 {
-        let (text, page) = read_all(vault, actor, &path)?;
+        let (text, page) = read_all(vault, actor, &path).map_err(after_copy)?;
         let lines: Vec<&str> = text.lines().collect();
         let Some(found) = locate(&lines, &chosen) else {
             // Already gone: an earlier try of this call removed them.
@@ -536,7 +557,7 @@ where
             }
             Ok(done) => return Err(unconfirmed("removal", &done)),
             Err(error) if error.contains("Revision conflict") && attempt < 2 => continue,
-            Err(error) => return Err(error.into()),
+            Err(error) => return Err(after_copy(error)),
         }
     }
     if removed.is_null() {

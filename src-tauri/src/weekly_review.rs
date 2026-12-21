@@ -189,6 +189,15 @@ pub fn review_lead(path: &Path, chat_key: &str) -> Result<Option<String>, String
         .map(|(lead, _)| lead))
 }
 
+/// Each lead's latest review chat, as a chat id.
+pub fn latest_review_chats(path: &Path) -> Result<Vec<String>, String> {
+    Ok(read(path)?
+        .leads
+        .into_values()
+        .filter_map(|state| state.chat_id.or(state.intent.map(|i| i.chat_id)))
+        .collect())
+}
+
 // ---------------------------------------------------------------- the clock
 
 /// Days since 1970-01-01 of the local civil day `now` is on.

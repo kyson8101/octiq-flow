@@ -1055,7 +1055,7 @@ pub fn dispatch(svc: &Services, cmd: &str, args: Value) -> Result<Value, String>
             crate::profile::available()?;
             let key: String = arg(&args, "chatKey")?;
             // A completed chat leaves the list, and its cards with it.
-            let waiting = svc.proposals.waiting_in(&key);
+            let waiting = svc.proposals.waiting_in(&key)?;
             if waiting > 0 {
                 return Err(format!(
                     "This chat has {waiting} proposal card(s) waiting for your answer. Answer them first."
@@ -1395,7 +1395,9 @@ pub fn dispatch(svc: &Services, cmd: &str, args: Value) -> Result<Value, String>
         "chat_index_restore" => to_value(crate::agent_chat::chat_index_restore(arg(&args, "id")?)),
         "chat_forget" => {
             let key: String = arg(&args, "key")?;
-            crate::agent_chat::chat_forget_impl(&svc.chats, key)?;
+            svc.proposals.clearing(&key, || {
+                crate::agent_chat::chat_forget_impl(&svc.chats, key.clone())
+            })?;
             Ok(Value::Null)
         }
         "media_comments_list" => {

@@ -6703,8 +6703,11 @@ fn chat_send_with_user_turn(
 /// What became of a host turn `wake_chat` tried to hand over.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Woken {
-    /// The agent has it, or it waits in the host's queue for it.
+    /// The agent has it: written to it, or the prompt it was started with.
     Handed,
+    /// It waits: in the host's queue, or already in the chat's record from an
+    /// earlier try.
+    Queued,
     /// It never will: the chat is no longer listed.
     Gone,
     /// Not now, and why: to be tried again.
@@ -6734,7 +6737,8 @@ pub(crate) fn wake_chat(
         None,
         Some(turn_id.to_string()),
     ) {
-        Ok(_) => return Ok(Woken::Handed),
+        Ok(Sent::Written) => return Ok(Woken::Handed),
+        Ok(Sent::Queued | Sent::Already) => return Ok(Woken::Queued),
         Err(why) if why == "no such chat" => {}
         Err(why) => return Ok(Woken::Later(why)),
     }
@@ -6837,6 +6841,41 @@ pub(crate) fn host_turns(
     prefix: &str,
     here: Option<&str>,
 ) -> Result<std::collections::BTreeMap<String, HostTurn>, String> {
+    host_turn_records(manager, key, prefix, here)?
+        .into_iter()
+        .map(|(id, turn)| -> Result<_, String> {
+            let fate = match turn {
+                TurnRecord::Handed => HostTurn::Handed,
+                TurnRecord::TakenBack | TurnRecord::Lost => HostTurn::Gone,
+                TurnRecord::EnvelopeOnly => {
+                    return Err(format!("Host turn {id} has only an envelope; its handover is uncertain. It has not been marked told or sent again. Check the conversation before retrying."));
+                }
+            };
+            Ok((id, fate))
+        })
+        .collect()
+}
+
+/// What `host_turns` reads, before it is folded into told or not told: for
+/// the one caller whose message may be repeated (`review_proposals`), which
+/// has to tell these apart.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TurnRecord {
+    Handed,
+    /// The person took it back from the queue, or dismissed it.
+    TakenBack,
+    /// Marked not sent, or queued by a queue that no longer holds it.
+    Lost,
+    /// The turn was written down and nothing says what came of it.
+    EnvelopeOnly,
+}
+
+pub(crate) fn host_turn_records(
+    manager: &ChatManager,
+    key: &str,
+    prefix: &str,
+    here: Option<&str>,
+) -> Result<std::collections::BTreeMap<String, TurnRecord>, String> {
     #[derive(Default)]
     struct Seen {
         received: bool,
@@ -6903,29 +6942,27 @@ pub(crate) fn host_turns(
     }
     Ok(seen
         .into_iter()
-        .map(|(id, turn)| -> Result<_, String> {
+        .map(|(id, turn)| {
+            let lost = !turn.received
+                && match turn.delivery.as_deref() {
+                    Some("failed") => true,
+                    Some("queued") => !waits(&id),
+                    _ => false,
+                };
             // An envelope precedes the write. It is not a transport receipt:
             // the failed-write line may itself have failed to append.
-            if !turn.taken_back && !turn.received && turn.delivery.is_none()
-                && !waits(&id)
-            {
-                return Err(format!("Host turn {id} has only an envelope; its handover is uncertain. It has not been marked told or sent again. Check the conversation before retrying."));
-            }
-            let gone = turn.taken_back
-                || (!turn.received
-                    && match turn.delivery.as_deref() {
-                        Some("failed") => true,
-                        Some("queued") => !waits(&id),
-                        _ => false,
-                    });
-            let fate = if gone {
-                HostTurn::Gone
+            let record = if turn.taken_back {
+                TurnRecord::TakenBack
+            } else if !turn.received && turn.delivery.is_none() && !waits(&id) {
+                TurnRecord::EnvelopeOnly
+            } else if lost {
+                TurnRecord::Lost
             } else {
-                HostTurn::Handed
+                TurnRecord::Handed
             };
-            Ok((id, fate))
+            (id, record)
         })
-        .collect::<Result<_, _>>()?)
+        .collect())
 }
 
 /// Send one turn. A chat with no process while another thread's start of it

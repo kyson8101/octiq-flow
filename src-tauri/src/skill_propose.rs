@@ -17,6 +17,7 @@
 //! - The home folder is asked of `paths::home_dir()`, never `HOME`.
 use std::future::Future;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -134,6 +135,21 @@ fn invalid(error: impl Into<String>) -> Refusal {
     Refusal::new(ReasonClass::Validation, error.into())
 }
 
+/// Held from the last compare through the publish, so two Allows at the same
+/// instant cannot both pass the compare. It orders this process's writes only:
+/// an editor or another program that writes between the compare and the publish
+/// is still not seen (feedback 7640db4e).
+static PUBLISH: Mutex<()> = Mutex::new(());
+
+/// How a write refused at the last compare ends.
+const CHANGED_WHILE_UP: &str =
+    " changed while the card was up, so nothing was written. Propose again from what is there now.";
+
+/// Whether `message` is that refusal: a stored proposal calls it stale.
+pub(crate) fn changed_while_up(message: &str) -> bool {
+    message.ends_with(CHANGED_WHILE_UP)
+}
+
 /// What is at `file` now: its text, or `None` when there is no such file.
 fn current(file: &Path) -> Result<Option<String>, Refusal> {
     match std::fs::read_to_string(file) {
@@ -243,15 +259,15 @@ where
     )?;
 
     // The person approved what was on the card: if the folder moved on, stop.
+    let _publish = PUBLISH.lock().unwrap_or_else(|held| held.into_inner());
     if current(&file)? != old {
         return Err(Refusal::new(
             ReasonClass::Other,
-            format!(
-                "The skill {} changed while the card was up, so nothing was written. Propose again from what is there now.",
-                proposal.name
-            ),
+            format!("The skill {}{CHANGED_WHILE_UP}", proposal.name),
         ));
     }
+    #[cfg(test)]
+    crate::test_hook::reach("skill.compared");
     place(&file, &file_text, old.is_some()).map_err(|e| {
         Refusal::new(
             ReasonClass::Other,

@@ -184,4 +184,3 @@ waits until it is answered, past a reload and a restart. So it has no
 countdown (`lib/askClock`), offers no **Always**, does not count its chat as
 parked (`lib/chatWait.parks`), and stays on the page, with the reason, when
 the answer could not be taken. An ordinary card is unchanged.
-

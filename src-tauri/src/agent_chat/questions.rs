@@ -144,6 +144,17 @@ pub(crate) fn turn_is_queued(manager: &ChatManager, key: &str, turn_id: &str) ->
     })
 }
 
+/// Whether the turn `turn_id` has not been handed over yet: it waits in
+/// `key`'s queue, or a queue of this chat is being carried into its next
+/// process.
+pub(crate) fn turn_is_pending(manager: &ChatManager, key: &str, turn_id: &str) -> bool {
+    manager
+        .handoffs
+        .lock()
+        .is_ok_and(|carried| carried.contains(key))
+        || turn_is_queued(manager, key, turn_id)
+}
+
 impl ChatManager {
     /// Whether this server has settings for `key` to start it again from.
     pub(crate) fn has_run(&self, key: &str) -> bool {

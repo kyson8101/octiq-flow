@@ -2237,13 +2237,36 @@ a team agent that reports to nobody. The chat runs as that lead (the same
     the stored call, after checking every check of the ordinary call against
     the state then: target unchanged, lead still there and still over it,
     vault writable. Any difference refuses, with the reason.
+  - What is checked is checked again where it is written. A Lessons or archive
+    card writes only to the vault folder it was read from: a vault connected
+    elsewhere since is stale, and nothing is written. A roster or team change
+    re-checks, inside the roster lock that saves, that the proposing agent is
+    still a lead and still over every target. A Lessons or archive of a
+    subordinate has no lock across the vault, so a roster move that lands
+    after that check counts as after the Allow. A skill is compared and
+    published under one process-wide lock, so two cards for one skill never
+    overwrite each other; an editor outside OctiqFlow can still write between
+    the last comparison and the publish.
   - The answer is saved as `applying` before the write and `answered` after
     it. A stop between the two loads as **unconfirmed** and is never run
     again. An Allow that cannot be saved applies nothing; a Deny stands and
-    its record is owed (`settle_owed`).
-  - The outcome reaches the lead's chat once, as a host turn, waking an idle
-    one. A trashed chat keeps its cards; a purged one loses them. Completing a
-    chat is refused while it has a card to answer.
+    its record is owed (`settle_owed`). Two answers to one card take one.
+  - The outcome reaches the lead's chat as a host turn, waking an idle one. It
+    is told once in normal running. A stop inside the send can tell it twice:
+    the message is sent again under a new turn id, saved first, and says it
+    may repeat an earlier one. Nothing is applied twice.
+  - A written message settles the card's record in the same pass. A queued one
+    is kept until it leaves the queue: taken back, or thrown away with
+    `/clear`, is settled; Stop keeps the queue; a queue dropped with a stopped
+    chat, a failed write or a restart is sent again. `/clear` and Stop leave
+    waiting cards and outcomes not yet sent.
+  - A trashed chat keeps its cards but takes no answer until it is restored. A
+    purged chat's cards are removed and apply nothing. Completing a chat is
+    refused while it has a card to answer.
+  - A `review-proposals.json` that cannot be read is never read as no cards
+    and never written over. It is said once in each lead's latest review chat,
+    and completing a chat that may have cards there is refused. Ordinary cards
+    still work.
   - A stored card does not count the chat as parked (`lib/chatWait`): no turn
     of it is waiting.
 - State lives in `<profile dir>/weekly-review.json`; commands are

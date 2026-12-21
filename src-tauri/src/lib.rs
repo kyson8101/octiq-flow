@@ -85,6 +85,8 @@ mod team;
 mod team_tools;
 #[cfg(test)]
 mod test_dir;
+#[cfg(test)]
+mod test_hook;
 mod transcript;
 mod turn_delivery;
 mod unsaved;

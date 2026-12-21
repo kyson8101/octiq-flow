@@ -25,10 +25,25 @@
 //! - `Applying` saved, then a crash before, during or after the write:
 //!   loaded as **unconfirmed** and said so to the lead, never run again;
 //! - answered, not yet delivered: delivered after the restart;
-//! - delivered, the record not yet removed: the chat's record holds the turn
-//!   id (`host_turns`), so it is removed and not sent again;
+//! - inside the send (the chat's record may hold the message and nothing
+//!   about it), or written and the record not yet removed: the outcome is
+//!   sent again where the chat's record cannot show it was had;
 //! - a Deny whose save failed, then a restart: the card is back, and nothing
 //!   was written either way.
+//!
+//! **Telling the outcome.** It is information only and names its proposal, so
+//! it is told once in normal running and possibly repeated after a crash
+//! inside the send, never lost. A message written to the agent settles the
+//! record in the same pass. One that waits in the queue keeps its record
+//! until it leaves:
+//! - the person takes it back from the queue: settled, not sent again;
+//! - `/clear`: the queue is thrown away and the message with it, settled;
+//! - Stop keeps the queue, so it keeps waiting;
+//! - a chat stopped by the host (delete to the trash, a changed setting), a
+//!   failed write or a restart drops the queue: sent again;
+//! - a purged chat: the record goes with it.
+//! An outcome not yet sent, and a card still waiting, stay through `/clear`
+//! and Stop.
 //!
 //! Only the person's socket answers (`permission_decide`). No agent hook
 //! answers or lists a proposal, and workers and room seats are refused before
@@ -37,6 +52,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::future::Future;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -44,7 +60,7 @@ use futures_util::FutureExt;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::agent_chat::{HostTurn, QuestionOrigin, Woken};
+use crate::agent_chat::{QuestionOrigin, TurnRecord, Woken};
 use crate::dispatch::Services;
 use crate::outcome::{ReasonClass, Refusal};
 use crate::permission::{Answer, Asked, Decision, Request};
@@ -168,6 +184,17 @@ impl Record {
         )
     }
 
+    /// The turn id its outcome is told under, once it has one.
+    fn turn(&self) -> Option<String> {
+        let State::Answered {
+            answered_at, send, ..
+        } = &self.state
+        else {
+            return None;
+        };
+        Some(format!("{TURN}{}-{answered_at}-{send}", self.id))
+    }
+
     fn label(&self) -> &str {
         self.tool_name
             .strip_prefix("mcp__octiq__")
@@ -185,7 +212,7 @@ struct Inner {
 
 #[derive(Default)]
 struct Delivering {
-    /// Turns this process handed over.
+    /// Turns this process queued and has not seen leave the queue.
     handed: HashSet<String>,
     after: HashMap<String, Instant>,
 }
@@ -196,6 +223,8 @@ pub struct Proposals {
     path: PathBuf,
     inner: Mutex<Inner>,
     delivering: Mutex<Delivering>,
+    /// The person has been told the store cannot be read, until it can.
+    told_unreadable: AtomicBool,
 }
 
 impl Proposals {
@@ -205,6 +234,7 @@ impl Proposals {
             path: profile.join(FILE),
             inner: Mutex::default(),
             delivering: Mutex::default(),
+            told_unreadable: AtomicBool::new(false),
         }
     }
 
@@ -313,15 +343,64 @@ impl Proposals {
     }
 
     /// How many of `chat_key`'s proposals the person still has to answer. A
-    /// store that cannot be read answers none.
-    pub fn waiting_in(&self, chat_key: &str) -> usize {
-        self.lock().map_or(0, |inner| {
-            inner
+    /// store that cannot be read is an error, never none, for a chat that
+    /// may have cards in it: one opened for a review.
+    pub fn waiting_in(&self, chat_key: &str) -> Result<usize, String> {
+        match self.lock() {
+            Ok(inner) => Ok(inner
                 .records
                 .iter()
                 .filter(|r| r.chat_key == chat_key && matches!(r.state, State::Waiting))
-                .count()
-        })
+                .count()),
+            Err(why) => match crate::weekly_review::review_lead(&self.reviews(), chat_key) {
+                Ok(None) => Ok(0),
+                _ => Err(format!(
+                    "This chat may have proposal cards waiting for your answer. {why}"
+                )),
+            },
+        }
+    }
+
+    /// The chat a waiting card belongs to.
+    fn chat_of(&self, id: &str) -> Result<Option<String>, String> {
+        Ok(self
+            .lock()?
+            .records
+            .iter()
+            .find(|r| r.id == id && matches!(r.state, State::Waiting))
+            .map(|r| r.chat_id().to_string()))
+    }
+
+    /// Say in each lead's latest review chat that the store cannot be read:
+    /// its cards are missing from the page, which would otherwise look like
+    /// there are none. Said once, until it can be read again.
+    fn say_unreadable(&self, why: &str) {
+        if self.told_unreadable.load(Ordering::Relaxed) {
+            return;
+        }
+        let chats = match crate::weekly_review::latest_review_chats(&self.reviews()) {
+            Ok(chats) => chats,
+            Err(error) => return eprintln!("[proposals] {why}; {error}"),
+        };
+        self.told_unreadable.store(true, Ordering::Relaxed);
+        eprintln!("[proposals] {why}");
+        let message = format!(
+            "OctiqFlow cannot read the proposal cards of the weekly review, so they are not shown here. {why}. The file was left as it is."
+        );
+        for id in chats {
+            if let Ok(true) = crate::chat_index::listed(&id) {
+                // The notice an interrupted job uses: a plain sentence from
+                // the host, which every page already shows.
+                crate::agent_chat::record_chat_event(
+                    &format!("chat:{id}"),
+                    json!({
+                        "type": "octiq_job_interrupted",
+                        "job_ids": [],
+                        "message": message,
+                    }),
+                );
+            }
+        }
     }
 
     /// Take the person's answer. Only a waiting proposal can move, so the
@@ -368,19 +447,59 @@ impl Proposals {
     fn remove(&self, id: &str) {
         let Ok(mut inner) = self.lock() else { return };
         inner.records.retain(|r| r.id != id);
-        // Behind on failure, and written again: after a restart the chat's
-        // record still says it was told.
-        let _ = self.save(&mut inner);
+        // Gone from memory either way, so it is not told again by this
+        // process. A save that failed is owed (`settle`).
+        if let Err(error) = self.save(&mut inner) {
+            crate::unsaved::say("the delivered proposal", error);
+        }
     }
 
-    fn resend(&self, id: &str) {
-        let Ok(mut inner) = self.lock() else { return };
-        if let Some(record) = inner.records.iter_mut().find(|r| r.id == id) {
-            if let State::Answered { send, .. } = &mut record.state {
-                *send += 1;
+    /// Give an answered proposal its next `send` generation: a turn id the
+    /// chat's record does not hold. Saved before anything is sent under it.
+    fn resend(&self, id: &str) -> Result<(), String> {
+        let mut inner = self.lock()?;
+        let Some(at) = inner.records.iter().position(|r| r.id == id) else {
+            return Ok(());
+        };
+        let State::Answered { send, .. } = &mut inner.records[at].state else {
+            return Ok(());
+        };
+        *send += 1;
+        if let Err(error) = self.save(&mut inner) {
+            if let State::Answered { send, .. } = &mut inner.records[at].state {
+                *send -= 1;
+            }
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    /// Run `clear`, the `/clear` of `chat_key`. An outcome this process had
+    /// queued in that chat is thrown away with the queue and counts as told;
+    /// one not yet sent is still owed, and a card still waiting stays. No
+    /// delivery pass runs in between, so the dropped message is never read
+    /// there as lost and sent again.
+    pub fn clearing(
+        &self,
+        chat_key: &str,
+        clear: impl FnOnce() -> Result<(), String>,
+    ) -> Result<(), String> {
+        let mut delivering = self.delivering.lock().map_err(|e| e.to_string())?;
+        clear()?;
+        let records = match self.lock() {
+            Ok(inner) => inner.records.clone(),
+            // Nothing is queued from a store that was never read.
+            Err(_) => return Ok(()),
+        };
+        for record in records.iter().filter(|r| r.chat_key == chat_key) {
+            if record
+                .turn()
+                .is_some_and(|turn| delivering.handed.remove(&turn))
+            {
+                self.remove(&record.id);
             }
         }
-        let _ = self.save(&mut inner);
+        Ok(())
     }
 }
 
@@ -561,10 +680,13 @@ pub(crate) async fn propose(
     args: Value,
 ) -> Result<Value, Refusal> {
     let today = LocalNow::system().date();
-    // A review record that cannot be read leaves the ordinary card.
+    // A review record that cannot be read leaves the ordinary card, which
+    // writes nothing without an Allow either.
     let lead = crate::weekly_review::review_lead(&svc.proposals.reviews(), chat_key)
-        .ok()
-        .flatten();
+        .unwrap_or_else(|error| {
+            eprintln!("[proposals] {chat_key}: {error}");
+            None
+        });
     match lead {
         Some(lead) => raise(svc, lead, chat_key, action, args, today).await,
         None => run(svc, chat_key, action, args, &today, crate::permission::ask).await,
@@ -643,6 +765,23 @@ pub(crate) fn decide(svc: &Services, id: &str, decision: Decision) -> Result<boo
     if decision == Decision::Abstain {
         return Ok(false);
     }
+    let Some(chat_id) = svc.proposals.chat_of(id)? else {
+        return Ok(false);
+    };
+    #[cfg(test)]
+    crate::test_hook::reach("decide.read");
+    // Asked next to taking the answer: a card outlives the page that drew it,
+    // and its chat may be gone since. The errors are what the card says.
+    let unknown = |why: String| format!("Nothing was applied: {why}.");
+    if !crate::chat_index::has_row(&chat_id).map_err(unknown)? {
+        // No `permission-expired` here: the page it was pressed on keeps the
+        // card long enough to say why.
+        svc.proposals.remove(id);
+        return Err("The chat this card belongs to was permanently deleted, so nothing was applied. The card is removed.".into());
+    }
+    if !crate::chat_index::listed(&chat_id).map_err(unknown)? {
+        return Err("The chat this card belongs to is in the trash, so nothing was applied. Restore the chat to answer.".into());
+    }
     let Some(record) = svc.proposals.take(id, decision)? else {
         return Ok(false);
     };
@@ -662,18 +801,18 @@ fn apply(svc: &Services, record: &Record) -> (Outcome, String) {
             format!("Approved, but refused as stale, so nothing was written. {why}"),
         )
     };
-    let lead = crate::team::identity(&svc.handovers.team, &record.chat_key, None);
-    let members = match lead {
-        Ok((me, members)) if me.id == record.lead_id && me.reports_to.is_none() => members,
-        Ok(_) => return stale("This chat's agent is no longer the lead that proposed it.".into()),
-        Err(error) => return stale(format!("The lead that proposed it is not there: {error}")),
+    let authority = crate::team::Authority {
+        chat_key: record.chat_key.clone(),
+        lead_id: record.lead_id.clone(),
+        under_lead: record.under_lead.clone(),
     };
-    if record
-        .under_lead
-        .iter()
-        .any(|target| !crate::team::in_subtree(&members, &record.lead_id, target))
-    {
-        return stale("An agent it changes is no longer under the lead that proposed it.".into());
+    // Asked here for every action, and again by each roster write in the
+    // `LOCK` section that saves (`team::under`). A skill, Lessons or an
+    // archive is written outside the roster: a roster move that lands between
+    // this check and that write counts as after the person's Allow, and no
+    // lock is held across the vault or the skills folder for it.
+    if let Err(why) = crate::team::authority_holds(&svc.handovers.team, &authority) {
+        return stale(why);
     }
 
     // Whether the card was reached, and whether it came out the same.
@@ -685,6 +824,8 @@ fn apply(svc: &Services, record: &Record) -> (Outcome, String) {
         if let Ok(mut same) = same.lock() {
             *same = Some(matches);
         }
+        #[cfg(test)]
+        crate::test_hook::reach("apply.compared");
         std::future::ready(Answer {
             decision: if matches { "allow" } else { "deny" },
             reason: String::new(),
@@ -692,22 +833,31 @@ fn apply(svc: &Services, record: &Record) -> (Outcome, String) {
     };
     // Its only await is the answer above, which is ready, so it finishes in
     // one poll on the thread that answered.
-    let result = run(
-        svc,
-        &record.chat_key,
-        record.action,
-        record.args.clone(),
-        &record.today,
-        ask,
-    )
-    .now_or_never();
+    let (result, unauthorised) = crate::team::under(authority, || {
+        run(
+            svc,
+            &record.chat_key,
+            record.action,
+            record.args.clone(),
+            &record.today,
+            ask,
+        )
+        .now_or_never()
+    });
     let same = same.lock().ok().and_then(|same| *same);
     match result {
         Some(Ok(value)) => (Outcome::Saved, saved_text(value)),
+        _ if unauthorised.is_some() => stale(unauthorised.unwrap_or_default().into()),
         _ if same == Some(false) => stale(
             "What the card showed has changed since it was proposed. Read what is there now and propose again.".into(),
         ),
-        Some(Err(refusal)) if same.is_none() => stale(refusal.message),
+        Some(Err(refusal))
+            if same.is_none()
+                || refusal.message == crate::memory_vault::VAULT_CHANGED
+                || crate::skill_propose::changed_while_up(&refusal.message) =>
+        {
+            stale(refusal.message)
+        }
         Some(Err(refusal)) => (
             Outcome::Failed,
             format!("Approved, but it did not complete: {}", refusal.message),
@@ -734,20 +884,25 @@ fn saved_text(mut value: Value) -> String {
     text
 }
 
-/// Tell each lead how its answered proposals ended, once each, and drop the
-/// proposals of chats that are gone for good. Run every few seconds.
+/// Tell each lead how its answered proposals ended, and drop the proposals of
+/// chats that are gone for good. Run every few seconds.
 pub(crate) fn deliver(svc: &Services) {
+    // Held over the whole pass, and taken before the records are read:
+    // `cleared` cannot then run between what is read here and what is sent.
+    let Ok(mut delivering) = svc.proposals.delivering.lock() else {
+        return;
+    };
     let records = match svc.proposals.lock() {
         Ok(inner) => inner.records.clone(),
-        Err(_) => return,
+        Err(why) => return svc.proposals.say_unreadable(&why),
     };
+    svc.proposals
+        .told_unreadable
+        .store(false, Ordering::Relaxed);
     if records.is_empty() {
         return;
     }
     let Ok(listed) = crate::chat_index::listed_ids() else {
-        return;
-    };
-    let Ok(mut delivering) = svc.proposals.delivering.lock() else {
         return;
     };
     for record in records {
@@ -762,16 +917,9 @@ pub(crate) fn deliver(svc: &Services) {
             }
             continue;
         }
-        let State::Answered {
-            text,
-            answered_at,
-            send,
-            ..
-        } = &record.state
-        else {
+        let Some(turn) = record.turn() else {
             continue;
         };
-        let turn = format!("{TURN}{}-{answered_at}-{send}", record.id);
         if delivering
             .after
             .get(&record.id)
@@ -779,51 +927,74 @@ pub(crate) fn deliver(svc: &Services) {
         {
             continue;
         }
-        let here = delivering.handed.contains(&turn).then_some(turn.as_str());
-        let fate = match crate::agent_chat::host_turns(&svc.chats, &record.chat_key, &turn, here) {
-            Ok(turns) => turns.get(&turn).copied(),
-            // Uncertain is never "not told".
-            Err(error) => {
-                eprintln!("[proposals] {}: {error}", record.id);
-                delivering
-                    .after
-                    .insert(record.id.clone(), Instant::now() + RETRY_DELIVERY);
-                continue;
-            }
-        };
-        match fate {
-            // Still queued behind a running turn: kept until it leaves.
-            Some(HostTurn::Handed)
-                if crate::agent_chat::turn_is_queued(&svc.chats, &record.chat_key, &turn) => {}
-            Some(HostTurn::Handed) => svc.proposals.remove(&record.id),
-            // Taken back by the person here: told once. Gone without this
-            // process having sent it: a queue a stopped server held.
-            Some(HostTurn::Gone) if delivering.handed.contains(&turn) => {
-                svc.proposals.remove(&record.id)
-            }
-            Some(HostTurn::Gone) => svc.proposals.resend(&record.id),
-            None => {
-                let message = format!(
-                    "[OctiqFlow] The person's answer to your proposal {} ({}):\n{text}",
-                    record.id,
-                    record.label()
-                );
-                match hand_over(svc, &record, &turn, &message) {
-                    Ok(Woken::Handed) => {
-                        delivering.handed.insert(turn);
-                    }
-                    Ok(Woken::Gone) => svc.proposals.remove(&record.id),
-                    Ok(Woken::Later(why)) | Err(why) => {
-                        eprintln!("[proposals] {} not delivered yet: {why}", record.id);
-                        delivering
-                            .after
-                            .insert(record.id.clone(), Instant::now() + RETRY_DELIVERY);
-                    }
-                }
-            }
+        if let Err(why) = tell(svc, &mut delivering, &record, &turn) {
+            eprintln!("[proposals] {} not delivered yet: {why}", record.id);
+            delivering
+                .after
+                .insert(record.id.clone(), Instant::now() + RETRY_DELIVERY);
         }
     }
 }
+
+/// One answered proposal's turn in a pass. An error is tried again later.
+fn tell(
+    svc: &Services,
+    delivering: &mut Delivering,
+    record: &Record,
+    turn: &str,
+) -> Result<(), String> {
+    let queued_here = delivering.handed.contains(turn);
+    let here = queued_here.then_some(turn);
+    let fate = crate::agent_chat::host_turn_records(&svc.chats, &record.chat_key, turn, here)?
+        .get(turn)
+        .copied();
+    match fate {
+        // Still behind a running turn: kept until it leaves the queue.
+        Some(TurnRecord::Handed)
+            if crate::agent_chat::turn_is_pending(&svc.chats, &record.chat_key, turn) => {}
+        // It left the queue for the agent, or the person took it back.
+        Some(TurnRecord::Handed | TurnRecord::TakenBack) => svc.proposals.remove(&record.id),
+        // Dropped with a queue or a failed write, or a crash inside the send
+        // left the envelope alone: the agent may not have it, so it is sent
+        // again under a new id.
+        Some(TurnRecord::Lost | TurnRecord::EnvelopeOnly) => {
+            svc.proposals.resend(&record.id)?;
+            delivering.handed.remove(turn);
+            // A queue this process just lost is not filled again at once.
+            if queued_here {
+                return Err("the queued message was dropped before the agent had it".into());
+            }
+        }
+        None => match hand_over(svc, record, turn, &told_as(record))? {
+            // Written: settled in this pass. The chat's record is not asked
+            // again, so `/clear` cannot bring the message back.
+            Woken::Handed => svc.proposals.remove(&record.id),
+            Woken::Queued => {
+                delivering.handed.insert(turn.to_string());
+            }
+            Woken::Gone => svc.proposals.remove(&record.id),
+            Woken::Later(why) => return Err(why),
+        },
+    }
+    Ok(())
+}
+
+/// What the lead's chat is told about an answered proposal.
+fn told_as(record: &Record) -> String {
+    let State::Answered { text, send, .. } = &record.state else {
+        return String::new();
+    };
+    let again = if *send > 0 { REPEATED } else { "" };
+    format!(
+        "[OctiqFlow] The person's answer to your proposal {} ({}):\n{text}{again}",
+        record.id,
+        record.label()
+    )
+}
+
+/// Added to a message sent again, which the lead may already have read.
+const REPEATED: &str =
+    "\n(This may repeat an earlier message about the same proposal. Nothing was applied twice.)";
 
 /// Wake the lead's chat with `message`: the host's ordinary path, and for a
 /// chat this server has not run, from the settings saved with the proposal.
@@ -832,7 +1003,14 @@ fn hand_over(svc: &Services, record: &Record, turn: &str, message: &str) -> Resu
     match (&woken, &record.origin) {
         (Woken::Later(_), Some(origin)) if !svc.chats.has_run(&record.chat_key) => {
             crate::agent_chat::resume_saved(svc.chats.clone(), origin, message.into(), turn.into())
-                .map(|()| Woken::Handed)
+                .map(|()| {
+                    // It waits instead when the chat was started meanwhile.
+                    if crate::agent_chat::turn_is_queued(&svc.chats, &record.chat_key, turn) {
+                        Woken::Queued
+                    } else {
+                        Woken::Handed
+                    }
+                })
         }
         _ => Ok(woken),
     }
