@@ -6,6 +6,7 @@ import type { PendingAction } from "../lib/pendingActions";
 import { DrawerCardBody, DrawerRow, WaitingEntry, type CardAbout, type DrawerHandlers } from "./ActionDrawer";
 import { ChatRequests } from "./ChatRequests";
 import { ChatRunDecisionCards } from "./ChatRunDecisionCards";
+import { LooseBatch } from "./InlineQuestions";
 import { WorkerRequests } from "./WorkerRequests";
 
 vi.mock("react", async (original) =>
@@ -56,6 +57,19 @@ describe("a card in the drawer", () => {
     await relayed.props.onContinue("try again");
     expect(h.continueTurn).toHaveBeenCalledWith("main",
       expect.stringMatching(/^For your worker chat worker:\n\ntry again\n/), undefined);
+  });
+
+  it("of a cleanup or a question batch reports to the card's own chat", () => {
+    const h = handlers();
+    const cleanup = childOf(body({ kind: "cleanup", chatId: "main", card: { id: "c1" } as never }, action(), h).tree, ChatRequests);
+    expect(cleanup.props.cleanupRequests).toEqual([{ id: "c1" }]);
+    expect(cleanup.props.onCleanupAnswer).toBe(h.cleanupAnswer);
+    expect(cleanup.props.onCleanupDismiss).toBe(h.cleanupDismiss);
+    const batch = { key: "b1", questions: [] } as never;
+    const questions = childOf(body({ kind: "questions", chatId: "worker", batch }, action(), h).tree, LooseBatch);
+    expect(questions.props.batch).toBe(batch);
+    questions.props.onDone(["q1"]);
+    expect(h.questionsDone).toHaveBeenCalledWith("worker", ["q1"]);
   });
 
   it("keeps itself and says why when its turn did not go", async () => {

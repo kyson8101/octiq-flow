@@ -34,6 +34,13 @@ describe("the card that answers a listed action", () => {
     expect(kinds).toEqual(["access", "safety", "cleanup", "handover"]);
   });
 
+  it("is the whole question batch, for a question and for an answer not delivered", () => {
+    for (const key of ["question:b1", "delivery:b1"]) {
+      const card = drawerCard(action(key), SOURCES);
+      expect(card?.kind === "questions" && card.batch.questions.map((item) => item.id)).toEqual(["q1", "q2"]);
+    }
+  });
+
   it("is absent, never another card, when the page does not hold it", () => {
     expect(drawerCard(action("access:gone"), SOURCES)).toBeNull();
     expect(drawerCard(action("safety:s1", { cardMissing: true }), SOURCES)).toBeNull();
