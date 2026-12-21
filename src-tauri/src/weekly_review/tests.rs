@@ -552,6 +552,32 @@ fn run_now_counts_as_the_weeks_review() {
     assert_eq!(fake.starts.lock().unwrap().len(), 2);
 }
 
+/// A card from last week's review chat, or a later turn in it, is still a
+/// review's: the host remembers every chat it opened, not only the newest.
+#[test]
+fn an_earlier_weeks_review_chat_is_still_a_review_after_the_week_rolls_over() {
+    let (fake, ada, _bo, _) = world();
+    seen_earlier(&fake, &[&ada]);
+    tick(&fake, &fake.store(), monday()).unwrap();
+    tick(&fake, &fake.store(), at(2026, 12, 21, 9, 0)).unwrap();
+    let keys: Vec<String> = fake
+        .starts
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|s| s.key.clone())
+        .collect();
+    assert_eq!(keys.len(), 2);
+    for key in &keys {
+        assert_eq!(
+            review_lead(&fake.store(), key).unwrap(),
+            Some(ada.id.clone()),
+            "{key}"
+        );
+    }
+    assert_eq!(review_lead(&fake.store(), "chat:another").unwrap(), None);
+}
+
 #[test]
 fn run_now_refuses_an_agent_that_is_not_a_lead() {
     let (fake, _ada, _bo, cy) = world();
