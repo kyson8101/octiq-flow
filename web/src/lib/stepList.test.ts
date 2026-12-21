@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import recorded from "./__fixtures__/task-list.jsonl?raw";
 import { emptyChat, reduceChat, type Block, type ChatState, type Message } from "./chat";
 import { readCodexEvent } from "./codexEvents";
-import { stepsOf, taskLists, turnSteps } from "./stepList";
+import { cardInTurn, followingSteps, stepsOf, taskLists, turnSteps } from "./stepList";
 import { groupRows, type Tool } from "./toolGroups";
 
 const call = (id: string, name: string, args: unknown, state: Tool["state"] = "done"): Tool =>
@@ -110,5 +110,77 @@ describe("Claude's task list", () => {
   it("keeps a fence written after the card out of the call", () => {
     const blocks: Block[] = [create("c1", "1", "Read"), { kind: "text", text: "```\nnote\n```" }];
     expect(groupRows(blocks, (tool) => tool.id === "c1").map((row) => row.kind)).toEqual(["block", "block"]);
+  });
+});
+
+describe("the card that follows the bottom", () => {
+  const list = (id: string, ...states: string[]) => call(id, "TodoWrite", {
+    todos: states.map((status, i) => ({ content: `Step ${i + 1}`, status })),
+  });
+  const open = (id: string) => list(id, "completed", "in_progress");
+  const closed = (id: string) => list(id, "completed", "completed");
+  const follows = (messages: Message[]) => followingSteps(messages, taskLists(messages))?.id;
+  const inTurn = (messages: Message[], at: number) =>
+    cardInTurn(messages[at].blocks, taskLists(messages), messages[at].speaker)?.id;
+  const later = turn("later", { kind: "text", text: "A worker reported." });
+
+  it("is the newest unfinished list, whatever follows it, and is not drawn at its call", () => {
+    const messages = [turn("m1", open("a")), { ...later, id: "u", role: "user" as const }, later];
+    expect(follows(messages)).toBe("a");
+    expect(inTurn(messages, 0)).toBeUndefined();
+  });
+
+  it("is replaced by a newer list, and the older unfinished one is not drawn", () => {
+    const messages = [turn("m1", open("a")), turn("m2", open("b")), later];
+    expect(follows(messages)).toBe("b");
+    expect(inTurn(messages, 0)).toBeUndefined();
+    expect(inTurn(messages, 1)).toBeUndefined();
+  });
+
+  it("stands at the turn that finished it, and an older list never comes back", () => {
+    const messages = [turn("m1", open("a")), turn("m2", closed("b")), later];
+    expect(follows(messages)).toBeUndefined();
+    expect(inTurn(messages, 0)).toBeUndefined();
+    expect(inTurn(messages, 1)).toBe("b");
+  });
+
+  it("follows again when a later list reopens the work, leaving the finished card where it was", () => {
+    const messages = [turn("m1", closed("a")), turn("m2", open("b"))];
+    expect(follows(messages)).toBe("b");
+    expect(inTurn(messages, 0)).toBe("a");
+  });
+
+  it("is gone when its last item is deleted or the list is written empty", () => {
+    const deleted = [turn("m1", create("c1", "1", "Read")), turn("m2", update("u1", "1", "deleted"))];
+    expect(follows(deleted)).toBeUndefined();
+    expect(inTurn(deleted, 0)).toBeUndefined();
+    const emptied = [turn("m1", open("a")), turn("m2", list("b"))];
+    expect(follows(emptied)).toBeUndefined();
+    expect(inTurn(emptied, 0)).toBeUndefined();
+  });
+
+  it("keeps its place over a call that wrote no list", () => {
+    const messages = [
+      turn("m1", open("a")),
+      turn("m2", call("s", "mcp__octiq__task_status", { objective: "x" }), call("x", "TodoWrite", { todos: [{}] }),
+        { ...list("e"), state: "error" }, call("y", "Bash", { command: "ls" })),
+    ];
+    expect(follows(messages)).toBe("a");
+  });
+
+  it("is the main conversation's, not a subagent's or another seat's", () => {
+    const messages = [
+      turn("m1", open("a")),
+      { ...turn("m2", open("sub")), parent: "toolu_agent" },
+      { ...turn("m3", open("seat")), speaker: { id: "s", name: "Seat", agent: "claude" } },
+    ];
+    expect(follows(messages)).toBe("a");
+    // A seat's own turn is outside the rule.
+    expect(inTurn(messages, 2)).toBe("seat");
+  });
+
+  it("leaves every card at its call in a past window", () => {
+    const messages = [turn("m1", open("a"))];
+    expect(cardInTurn(messages[0].blocks, taskLists(messages), undefined, true)?.id).toBe("a");
   });
 });

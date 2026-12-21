@@ -5621,6 +5621,9 @@ export default function App() {
                       // is over, whatever the record says. The strip above the
                       // prompt box is what says so.
                       busy={chat.busy && !cutOff}
+                      // As the live row has it (`liveOn`): no step spins
+                      // while the chat waits.
+                      waiting={waitingHere}
                       stoppedAt={chat.stoppedAt}
                       compactingSince={chat.compactingSince}
                       conversationId={conversationId ?? undefined}

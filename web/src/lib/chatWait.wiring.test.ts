@@ -232,7 +232,7 @@ describe("a surface that says a chat waits", () => {
     // Every `waiting` the app hands on is one of the two readings of
     // `chatWaits`: what the chat on screen waits for, or whether a chat is
     // in it.
-    expect(waitingProps(app).sort()).toEqual(["chatWaits", "chatWaits.get(besideId) ?? null", "waitingHere", "waitingHere"]);
+    expect(waitingProps(app).sort()).toEqual(["chatWaits", "chatWaits.get(besideId) ?? null", "waitingHere", "waitingHere", "waitingHere"]);
     expect(rawReaders(app)).toEqual([]);
   });
 
