@@ -1811,15 +1811,15 @@ fn plain_with_history(prefix: &str) -> String {
 
 /// The prompt a browser's start of `key` would launch with, nothing started;
 /// the start's refusal when it did not get as far as launching.
-fn launched_with(
-    w: &World,
+fn start_plan(
+    manager: &Arc<ChatManager>,
     key: &str,
     handoff: Option<&str>,
     resume: Option<&str>,
-) -> Result<String, String> {
+) -> Result<crate::agent_chat::start_seam::Plan, String> {
     let _ = crate::agent_chat::start_seam::take();
     let started = chat_start_user_impl(
-        w.manager.clone(),
+        manager.clone(),
         key.into(),
         NO_SPAWN.into(),
         ChatAgent::Codex,
@@ -1836,10 +1836,92 @@ fn launched_with(
         Some("turn-now".into()),
     );
     let refused = started.expect_err("nothing may be started");
-    match crate::agent_chat::start_seam::take() {
-        Some(plan) => Ok(plan.prompt.expect("a start with words")),
-        None => Err(refused),
-    }
+    crate::agent_chat::start_seam::take().ok_or(refused)
+}
+
+/// The words `start_plan` would launch with.
+fn launched_with(
+    w: &World,
+    key: &str,
+    handoff: Option<&str>,
+    resume: Option<&str>,
+) -> Result<String, String> {
+    start_plan(&w.manager, key, handoff, resume)
+        .map(|plan| plan.prompt.expect("a start with words"))
+}
+
+/// A record whose Claude turns announced `session`.
+fn announced_by_claude(session: &str) -> String {
+    let key = plain_with_history("plain-");
+    record_chat_event(
+        &key,
+        json!({ "type": "system", "subtype": "init", "session_id": session,
+            "model": "claude-opus-5-5" }),
+    );
+    key
+}
+
+/// A page reloaded after a change of provider reads the old provider's
+/// session out of the record and names it.
+#[test]
+fn a_session_only_another_provider_announced_is_dropped_and_the_history_goes_along() {
+    let w = World::new();
+    let key = announced_by_claude("claude-session-1");
+    let plan = start_plan(&w.manager, &key, None, Some("claude-session-1")).unwrap();
+    assert_eq!(plan.resume, None);
+    let prompt = plan.prompt.unwrap();
+    assert!(prompt.starts_with(HANDOFF_PREFIX), "{prompt}");
+    assert_eq!(prompt.matches("remember 37").count(), 1, "{prompt}");
+    assert_eq!(
+        w.manager.start_context(&key).unwrap().session_id,
+        None,
+        "the pair is not kept either"
+    );
+    // A handoff the page brought is used as it is.
+    let brought = announced_by_claude("claude-session-2");
+    let plan = start_plan(
+        &w.manager,
+        &brought,
+        Some("page history"),
+        Some("claude-session-2"),
+    )
+    .unwrap();
+    assert_eq!(plan.resume, None);
+    let prompt = plan.prompt.unwrap();
+    assert!(prompt.contains("page history"), "{prompt}");
+    assert!(!prompt.contains("remember 37"), "{prompt}");
+    // The record says it, so a server restart changes nothing.
+    let after = announced_by_claude("claude-session-3");
+    let restarted = crate::dispatch::Services::at_profile().chats.clone();
+    let plan = start_plan(&restarted, &after, None, Some("claude-session-3")).unwrap();
+    assert_eq!(plan.resume, None);
+    assert!(plan.prompt.unwrap().contains("remember 37"));
+}
+
+#[test]
+fn a_session_the_record_does_not_give_to_another_provider_is_resumed() {
+    let w = World::new();
+    let resumed = |key: &str, session: &str| {
+        let plan = start_plan(&w.manager, key, None, Some(session)).unwrap();
+        assert_eq!(plan.resume.as_deref(), Some(session), "{key}");
+        assert_eq!(plan.prompt.as_deref(), Some("what was the number"), "{key}");
+    };
+    // Picked from the history list, imported, or from an older record.
+    resumed(&announced_by_claude("claude-session-1"), "codex-elsewhere");
+    // This provider's own, whatever model the chat is on now.
+    let own = plain_with_history("plain-");
+    record_chat_event(
+        &own,
+        json!({ "type": "thread.started", "thread_id": "codex-session-1" }),
+    );
+    resumed(&own, "codex-session-1");
+    // An id both providers announced is this provider's to try.
+    let both = announced_by_claude("shared-session");
+    record_chat_event(
+        &both,
+        json!({ "type": "thread.started", "thread_id": "shared-session" }),
+    );
+    resumed(&both, "shared-session");
 }
 
 #[test]

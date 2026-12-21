@@ -125,6 +125,9 @@ pub(crate) fn settings(
         _ => row.session_id.clone(),
     };
     let resume = crate::chat_index::usable_session(key, resume)?;
+    // Nor can one the record says only another provider announced.
+    let resume =
+        resume.filter(|id| registered || !super::runtime_switch::foreign_session(key, agent, id));
     // A change of provider also leaves no last start and no session (the
     // retarget drops both). A live process takes the words as they are, and a
     // registered chat's start hands over its history itself.

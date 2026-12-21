@@ -104,6 +104,13 @@ used as it is. A record that cannot be read, or whose last line is too large to
 hand over, is refused in words; nothing said yet carries nothing. Starts that do
 not go through there (queued turns, wakes, scheduled resumes) are not covered.
 
+**A session only another provider announced is no session.** A reloaded page
+reads the old provider's session out of the record and names it beside the new
+model. When the chat's own record says only another provider announced that id
+(`runtime_switch::foreign_session`), the host's start drops it, so the history
+goes along, and a start from the row is refused as a changed model. An id the
+record does not know, or a record that cannot be read, is passed on as named.
+
 **A row never holds one provider's session beside another provider's model.**
 An agent that finishes while its chat's model is being changed still reports its
 session. Every row the page builds from live state goes through

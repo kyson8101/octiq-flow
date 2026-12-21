@@ -3471,16 +3471,18 @@ fn chat_start_with_user_turn(
     }
     // A plain chat has no other owner of its history: one that names no
     // session and brings no handoff is handed the host's own record, whatever
-    // page or device sent it. A worker, registered or lead chat keeps its own.
-    if !key.starts_with("chat:orch-")
-        && !registered_chat
-        && !crate::lead_threads::is_key(&key)
-        && resume.is_none()
-        && handoff
-            .as_deref()
-            .is_none_or(|history| history.trim().is_empty())
-    {
-        handoff = owed_history(&key, user_turn_id.as_deref())?;
+    // page or device sent it. A session only another provider announced can
+    // never be resumed, so it names none. A worker, registered or lead chat
+    // keeps its own.
+    if !key.starts_with("chat:orch-") && !registered_chat && !crate::lead_threads::is_key(&key) {
+        resume = resume.filter(|id| !runtime_switch::foreign_session(&key, agent, id));
+        if resume.is_none()
+            && handoff
+                .as_deref()
+                .is_none_or(|history| history.trim().is_empty())
+        {
+            handoff = owed_history(&key, user_turn_id.as_deref())?;
+        }
     }
     let visible_prompt = prompt.clone();
     let mut handed_over = false;

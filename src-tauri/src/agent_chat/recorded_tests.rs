@@ -315,6 +315,20 @@ fn a_chat_with_no_history_or_with_its_session_still_starts() {
     w.end(&kept);
 }
 
+/// A row written before the provider was changed can still name the old
+/// provider's session.
+#[test]
+fn a_row_session_another_provider_announced_is_not_resumed() {
+    let w = World::new();
+    let chat = w.chat(json!({ "modelId": "codex:default", "sessionId": "claude-s" }));
+    record_chat_event(
+        &chat.key,
+        json!({ "type": "system", "subtype": "init", "session_id": "claude-s" }),
+    );
+    said(&chat, "remember 37");
+    w.refused(&chat, "model changed");
+}
+
 #[cfg(unix)]
 #[test]
 fn history_that_cannot_be_read_is_never_taken_as_none() {
