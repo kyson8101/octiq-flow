@@ -189,6 +189,28 @@ fn a_lowering_that_could_not_be_written_still_holds() {
     crate::chat_index::forget_lowering(&chat.id);
 }
 
+/// Picking the lowered level again must not drop the write that is owed.
+#[cfg(unix)]
+#[test]
+fn a_level_picked_twice_keeps_an_owed_lowering() {
+    use std::os::unix::fs::PermissionsExt;
+    let w = World::new();
+    let chat = w.chat(json!({ "access": "full" }));
+    w.say(&chat, json!({})).unwrap();
+    let chats = crate::transcript::chats_dir().unwrap();
+    let mode = |mode| std::fs::set_permissions(&chats, std::fs::Permissions::from_mode(mode));
+    mode(0o500).unwrap();
+    for _ in 0..2 {
+        let _ =
+            crate::agent_chat::chat_set_access_impl(&w.svc.chats, chat.key.clone(), Access::Read);
+    }
+    let read = settings(&w.svc.chats, &w.svc.workspaces, &chat.key);
+    mode(0o700).unwrap();
+    w.end(&chat);
+    assert_eq!(read.unwrap().access, Access::Read);
+    crate::chat_index::forget_lowering(&chat.id);
+}
+
 #[test]
 fn a_lowering_is_written_to_the_row_and_never_raises_it() {
     let w = World::new();

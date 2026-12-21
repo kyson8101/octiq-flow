@@ -79,7 +79,9 @@ project and session from its records, then starts as `chat_start` does, so a
 registered agent's runtime, a moved folder, a forgotten session and a lead's
 checkout are handled once. A missing level, model, folder or project is refused
 with "Open the chat to answer."; nothing is defaulted, not even to read. A
-lowering whose write failed still holds (`chat_index::access_ceiling`).
+lowering whose write failed still holds (`chat_index::access_ceiling`): picking
+that level again keeps it, and only a raise that took hold drops it. It is held
+in memory, so it does not outlive a restart.
 
 The page saves no index row on this path, so a change another tab makes between
 the host's read and the start cannot be written over by this one; the host's own

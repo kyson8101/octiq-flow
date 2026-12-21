@@ -97,17 +97,21 @@ pub fn chat_set_access_impl(
     if raise {
         crate::profile::available().map_err(not_raised)?;
     }
-    // The row the host starts an off-screen turn from takes a lowering before
-    // anything else does; a level chosen since makes an owed one void.
-    if let Some(id) = key.strip_prefix("chat:") {
-        if crate::access_request::rank(access) < crate::access_request::rank(level) {
-            if let Err(why) = crate::chat_index::lower_access(id, access) {
-                crate::unsaved::say("the chat's access level", why);
-            }
-        } else {
-            crate::chat_index::forget_lowering(id);
+    // The row the host starts an off-screen turn from takes anything that is
+    // not a raise before anything else does, the same level picked again
+    // included: its write may still be owed. Only a raise that took hold
+    // makes an owed lowering void (`raised`).
+    let row = key.strip_prefix("chat:").map(str::to_string);
+    if let (false, Some(id)) = (raise, row.as_deref()) {
+        if let Err(why) = crate::chat_index::lower_access(id, access) {
+            crate::unsaved::say("the chat's access level", why);
         }
     }
+    let raised = || {
+        if let (true, Some(id)) = (raise, row.as_deref()) {
+            crate::chat_index::forget_lowering(id);
+        }
+    };
     cancel_auto_resume(manager, &key, "cancelled when access changed");
     let session = {
         let sessions = manager.sessions.lock().map_err(|e| e.to_string())?;
@@ -161,6 +165,7 @@ pub fn chat_set_access_impl(
         }
         record_access_for(&key, Some(access));
         manager.keep_access_for_resume(&key);
+        raised();
         return Ok(());
     }
     if let Some(payload) = payload {
@@ -186,6 +191,7 @@ pub fn chat_set_access_impl(
         manager.remember_start(&key, start);
     }
     manager.keep_access_for_resume(&key);
+    raised();
     if relaunch {
         drop(guard);
         end_process_when(manager, &key, Some(Duration::ZERO))?;
