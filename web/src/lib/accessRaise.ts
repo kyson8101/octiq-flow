@@ -37,13 +37,28 @@ export function pickerAfterRefusal(why: string): "nothing" | "put-back" | "resta
   return "restart";
 }
 
+/** How the page begins the refusal of a raise made on a level that had been
+ *  changed elsewhere: nothing was written, and the control now shows the level
+ *  held. */
+export const CHANGED_ELSEWHERE = "This chat was changed elsewhere";
+
+export function outdatedRaise(held: string): string {
+  return `${CHANGED_ELSEWHERE}, so its access level was not raised: it is at ${held}. Choose again to change it.`;
+}
+
+/** What the page says when a model or an effort was chosen over one that had
+ *  been changed elsewhere: nothing was written. */
+export const CHOSEN_ELSEWHERE =
+  `${CHANGED_ELSEWHERE}, so that choice was not saved: the pickers show what it runs as. Choose again to change it.`;
+
 /** What an access card does when its raise fails. `waits` is whether an agent
  *  is waiting on the card's answer.
  *  - `keep`: the card stays up with the reason, for another try. Always for a
- *    card nobody waits on, and always for a raise that could not be recorded:
- *    nothing was decided, so the agent is told nothing and goes on waiting.
+ *    card nobody waits on, and always for a raise that could not be recorded
+ *    or was made on an outdated level: nothing was decided, so the agent is
+ *    told nothing and goes on waiting.
  *  - `tell-agent`: the waiting agent is told the raise failed, and the card
  *    goes. */
 export function cardAfterRefusal(why: string, waits: boolean): "keep" | "tell-agent" {
-  return !waits || raiseNotRecorded(why) ? "keep" : "tell-agent";
+  return !waits || raiseNotRecorded(why) || why.startsWith(CHANGED_ELSEWHERE) ? "keep" : "tell-agent";
 }

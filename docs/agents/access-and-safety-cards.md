@@ -22,9 +22,9 @@ refusal asks on this same card, drawn from `ChatState.accessNeed`.
 
 **A raise is recorded before it is made, and one that cannot be recorded
 changes nothing.** `chat_set_access` asks which way the level moves
-(`access_request::rank`). A raise is written down first (the ledger's resume
-settings, for a chat a run knows) and refused while that cannot be done, in
-words that begin with `agent_chat::NOT_RAISED`; the agent is told nothing. The
+(`access_request::rank`). A raise is written down first (the chat's row, and
+the ledger's resume settings for a chat a run knows) and refused while that
+cannot be done, in words that begin with `agent_chat::NOT_RAISED`; the agent is told nothing. The
 page knows the refusal by those words (`lib/accessRaise`, whose test reads the
 host's constant): the card that asked stays up with the reason and is not
 answered, so a waiting agent goes on waiting, and the access picker goes back
@@ -39,7 +39,8 @@ the MCP server or the page opens, re-sends or switches a chat to read-only on
 the product's own initiative: a route's `purpose: "discuss"` is wording only.
 After that the chat keeps the level it has. The page sends the level it holds
 and works nothing out; no host rule raises a chat at a start, and there is no
-level event. Three ways of making an agent's chat follow its registration
+level event. (What a chat is *recorded* to run as is a separate matter: see *Only a
+choice changes what a chat runs as* below.) Three ways of making an agent's chat follow its registration
 afterwards were built, failed review and are not here: a rule on the page (it
 does not reliably know the roster or what is running when it must decide), a
 level event from the host to the page (an unordered frame overwrote a level
@@ -49,6 +50,44 @@ for an agent's chat whenever agents mode is off). Chats an earlier build
 opened as read-only discussions are lifted to their agent's registered level
 once, at startup; that pass, its limits and what is still open are in
 `docs/agents-mode.md`.
+
+### Only a choice changes what a chat runs as
+
+**A chat's recorded access level, model and effort change only by the person's
+own choice, made by someone who had seen what it replaces.** A save for a
+title, a pin, a read mark, the transcript or activity never changes them. Two
+reviews found the same hole: a tab that had not heard of a lowering saved the
+row for a rename, the level went back up, and the next turn sent to the chat
+started at it (`chat_start_recorded` reads the row).
+
+- **The choice is its own command.** The picker, the access card and a switch
+  send `chat_set_access` with `seen`, the level the control showed, and
+  `chat_choose_runtime` with `seenModelId` / `seenEffort`. Both are sent for a
+  stopped chat as for a running one, and both are person-only.
+- **A lowering is taken from anyone** and never waits on the write. **A raise,
+  and any change of model or effort, is taken only if `seen` is what the row
+  holds**; otherwise nothing is written and the answer is `{ outdated }`, the
+  values held. The page shows them, says why, and keeps an access card up
+  (`lib/settingsChoice`, `lib/accessRaise.CHANGED_ELSEWHERE`). A choice made
+  after that counts.
+- **A refused choice is put back.** An access card's raise that the agent
+  refuses is recorded back at the level shown before (`raiseAccessFor`), and a
+  stopped chat's refused choice puts the picker back (`changeAccess`).
+- **A page's save keeps the row's values** (`chat_index_save` with
+  `keepsSettings: true`, `chat_index::keep_settings`). It records only what a
+  row does not hold yet, such as a new chat's first save. A save from a page
+  older than this (no `keepsSettings`) may lower the level and never raises
+  it. The host's own writers use `chat_index::upsert`, which is not filtered.
+- **An owed lowering stays owed** until it is written, a raise takes hold, or
+  a choice that had seen it replaces it. An old save no longer drops it, and
+  the first page save that lands pays it.
+- A comparison of what was seen, not a version number, so nothing new is kept
+  on disk and it holds after a restart.
+
+Two limits. A level, model or effort typed as a command into the chat itself
+(`/model`) is followed by the picker but is not written to the row, so a turn
+sent from off screen starts with the last one chosen on a control. A page older
+than this cannot record a new model or effort for a row that already has one.
 
 ### One safety card, one turn
 
@@ -65,6 +104,9 @@ across tabs and pages:
   pending for an allow rule being written, with or without a `turnId`.
 - A send that fails, or panics, drops the claim and the card stays answerable.
   No chat lock is taken under the pending lock.
+- A card dismissed or superseded while its allow rule is being written stays
+  pending until the write is over, and takes no first answer in that time. A
+  turn it had already taken, repeated with its `turnId`, is still told so.
 - A page told "already answered" (`lib/safetyAnswer`) drops the card and leaves
   no unsent bubble behind.
 - Claims and the taken answers are held in memory, as the cards are.

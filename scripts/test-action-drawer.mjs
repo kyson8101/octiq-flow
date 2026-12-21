@@ -441,6 +441,7 @@ try {
       await wait("the access chat is raised", async () => (await invoke("chat_index_list")).find(row => row.id === "access-atlas")?.access === "full");
       await elsewhere.context().close();
 
+      await page.waitForTimeout(800); // the card above just left
       await ask.locator(".qa-submit").click();
       await wait("the question's agent heard", () => hooks("ask-borealis", "/hook/ask").length === 1);
       const answers = hooks("ask-borealis", "/hook/ask")[0].reply;
@@ -483,9 +484,36 @@ try {
       if (await chatGate.getByRole("button", { name: "Show details", exact: true }).count()) await chatGate.getByRole("button", { name: "Show details", exact: true }).click();
       await page.waitForTimeout(700);
       const askRow = async () => (await invoke("chat_index_list")).find(row => row.id === "main-ask");
+      // Another tab, opened while the chat was at full, that hears no change.
+      const oldWire = { sent: [], late: true };
+      const old = await open({ route: tapped(oldWire) });
+      await go(old, OPEN_CHAT);
+      if (width < 700) await old.getByRole("button", { name: "Show chats" }).click();
+      const oldRow = old.getByRole("button", { name: `Actions for ${chat("main-ask").title}`, exact: true });
+      await oldRow.waitFor({ state: "attached" });
+      const asItWas = await askRow();
+      assert.equal(asItWas.access, "full");
       mine.late = true;
-      await invoke("chat_index_save", { meta: { ...await askRow(), access: "read" } });
+      // The person lowers it elsewhere.
+      await invoke("chat_set_access", { key: "chat:main-ask", access: "read", seen: "full" });
       assert.equal((await askRow()).access, "read");
+      // The old tab renames it, which saves the row as that tab holds it.
+      await oldRow.scrollIntoViewIfNeeded();
+      await old.waitForTimeout(700); // the row's menu closes on a scroll
+      await oldRow.click();
+      await old.getByRole("menuitem", { name: "Rename chat" }).click();
+      const renamed = old.getByRole("textbox", { name: "Chat title" });
+      await renamed.fill("Renamed from an old tab");
+      await renamed.press("Enter");
+      await wait("the rename is saved", async () => (await askRow()).title === "Renamed from an old tab");
+      const stale = oldWire.sent.filter(frame => frame.cmd === "chat_index_save" && frame.args.meta.id === "main-ask");
+      assert.ok(stale.length && stale.every(frame => frame.args.meta.access === "full"), "the old tab still held full");
+      assert.equal((await askRow()).access, "read", "a rename does not raise the level back");
+      // And a page older than this one, whose saves say nothing about it.
+      await invoke("chat_index_save", { meta: asItWas });
+      assert.equal((await askRow()).access, "read", "nor does an older page's save");
+      await old.context().close();
+      step(`${width}: an old tab saved`);
       await chatGate.locator("input").fill("Wait for the next window");
       await chatGate.getByRole("button", { name: "Send to main chat", exact: true }).click();
       await wait("the answer started its chat", () => turns("main-ask").length === 1);

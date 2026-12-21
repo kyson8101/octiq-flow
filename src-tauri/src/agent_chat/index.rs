@@ -438,6 +438,52 @@ pub fn chat_index_save(meta: crate::chat_index::ChatMeta) -> Result<(), String> 
     Ok(())
 }
 
+/// `chat_index_save` as a page asks for it, which does not change what the
+/// chat is recorded to run as (`chat_index::save_from_page`).
+pub fn chat_index_save_from_page(
+    meta: crate::chat_index::ChatMeta,
+    keeps_settings: bool,
+) -> Result<(), String> {
+    let id = meta.id.clone();
+    registered_runtime::audit_index_change(&crate::chat_index::as_saved_from_page(
+        meta.clone(),
+        keeps_settings,
+    )?)?;
+    crate::chat_index::save_from_page(meta, keeps_settings)?;
+    announce_index_change(&id, false);
+    Ok(())
+}
+
+/// The person's choice of a chat's model or effort, outside a running
+/// switch. `Some` is what the row holds, for a page that had not seen it:
+/// nothing was changed.
+pub fn chat_choose_runtime(
+    key: String,
+    model_id: Option<String>,
+    seen_model_id: Option<String>,
+    effort: Option<String>,
+    seen_effort: Option<String>,
+) -> Result<Option<crate::chat_index::ChatMeta>, String> {
+    let Some(id) = key.strip_prefix("chat:") else {
+        return Ok(None);
+    };
+    let choice = crate::chat_index::RuntimeChoice {
+        model_id,
+        seen_model_id,
+        effort,
+        seen_effort,
+    };
+    if let Some(mut proposed) = crate::chat_index::find(id)? {
+        choice.apply(&mut proposed);
+        registered_runtime::audit_index_change(&proposed)?;
+    }
+    let held = crate::chat_index::choose_runtime(id, &choice)?;
+    if held.is_none() {
+        announce_index_change(id, false);
+    }
+    Ok(held)
+}
+
 pub fn chat_set_agent_title(
     chat_id: String,
     title: String,

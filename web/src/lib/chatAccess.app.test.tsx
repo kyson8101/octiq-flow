@@ -76,6 +76,8 @@ vi.mock("react", async (original) =>
 
 import App from "../App";
 import { Composer } from "../components/Composer";
+import { CHANGED_ELSEWHERE, CHOSEN_ELSEWHERE } from "./accessRaise";
+import { MODELS } from "./agentProviders";
 import { elements } from "./__fixtures__/pressTree";
 import { mount } from "./__fixtures__/runHooks";
 
@@ -155,5 +157,119 @@ describe("a saved chat keeps its own access level", () => {
     expect(of("chat_set_access")).toEqual([]);
     expect(savedLevels().length).toBeGreaterThan(0);
     expect(new Set(savedLevels())).toEqual(new Set(["read"]));
+  });
+});
+
+// A level, model or effort chosen in one tab outlives this tab's copy of it:
+// the page says each choice with what it showed, and shows what the host holds.
+describe("what a chat runs as is chosen, never saved over", () => {
+  let app: ReturnType<typeof mount> | undefined;
+  afterEach(() => {
+    app?.unmount();
+    delete host.answers.chat_set_access;
+    delete host.answers.chat_choose_runtime;
+  });
+
+  /** The host says the chat's row now reads like this. */
+  const listed = (row: Record<string, unknown>) =>
+    host.emit("chat-index-changed", { id: saved.id, gone: false, entry: { ...saved, ...row } });
+
+  async function openAt(row: Record<string, unknown>) {
+    const opened = await openSaved();
+    app = opened.app;
+    listed(row);
+    host.calls.length = 0;
+    return opened;
+  }
+
+  const notices = async (opened: Awaited<ReturnType<typeof openSaved>>) =>
+    elements(await opened.app.settle())
+      .flatMap((element) => (element.props as any)?.notices ?? (element.props as any)?.chat?.notices ?? []);
+
+  it("shows a level changed elsewhere and sends the next choice against it", async () => {
+    const opened = await openAt({ access: "full" });
+    expect((await opened.composer()).access).toBe("full");
+    listed({ access: "read" });
+    const composer = await opened.composer();
+    expect(composer.access).toBe("read");
+
+    composer.onAccess("full");
+    await opened.app.settle();
+    expect(of("chat_set_access")).toEqual([{ key: `chat:${saved.id}`, access: "full", seen: "read" }]);
+  });
+
+  it("shows the level held when a raise was refused as outdated", async () => {
+    const opened = await openAt({ access: "edits" });
+    host.answers.chat_set_access = () => ({ outdated: "read" });
+    (await opened.composer()).onAccess("full");
+    await opened.app.settle();
+    expect(of("chat_set_access")).toEqual([{ key: `chat:${saved.id}`, access: "full", seen: "edits" }]);
+    expect((await opened.composer()).access).toBe("read");
+    expect((await notices(opened)).join(" ")).toContain(CHANGED_ELSEWHERE);
+    expect(of("chat_stop")).toEqual([]);
+  });
+
+  it("keeps an access card whose raise was outdated, and tells the agent nothing", async () => {
+    const opened = await openAt({ access: "read" });
+    const card = { id: "ask-1", chatKey: `chat:${saved.id}`, agent: "claude", current: "read", requested: "auto", reason: "write the draft", takes: "now", wait: true };
+    const answerCard = async () => {
+      const found = elements(await opened.app.settle()).find((element) => (element.props as any)?.onAccessAnswer);
+      return (found!.props as any).onAccessAnswer(card, "raise") as Promise<void>;
+    };
+    host.answers.chat_set_access = () => ({ outdated: "read" });
+    await expect(answerCard()).rejects.toThrow(CHANGED_ELSEWHERE);
+    expect(of("access_request_answer")).toEqual([]);
+
+    delete host.answers.chat_set_access;
+    await answerCard();
+    expect(of("chat_set_access").at(-1)).toEqual({ key: `chat:${saved.id}`, access: "auto", seen: "read" });
+    expect(of("access_request_answer")).toMatchObject([{ id: "ask-1", decision: "raised" }]);
+    expect((await opened.composer()).access).toBe("auto");
+  });
+
+  it("puts the record back when the agent refuses a card's raise", async () => {
+    const opened = await openAt({ access: "read" });
+    const card = { id: "ask-2", chatKey: `chat:${saved.id}`, agent: "claude", current: "read", requested: "auto", reason: "write the draft", takes: "now", wait: true };
+    host.answers.chat_set_access = (args) => {
+      if (args.access === "auto") throw new Error("Antigravity takes a new access level between turns.");
+      return null;
+    };
+    const found = elements(await opened.app.settle()).find((element) => (element.props as any)?.onAccessAnswer);
+    await (found!.props as any).onAccessAnswer(card, "raise");
+    expect(of("chat_set_access").map((call) => call.access)).toEqual(["auto", "read"]);
+    expect(of("access_request_answer")).toMatchObject([{ id: "ask-2", decision: "failed" }]);
+    expect((await opened.composer()).access).toBe("read");
+  });
+
+  it("puts the picker back when a stopped chat's choice is refused", async () => {
+    const opened = await openAt({ access: "read" });
+    host.answers.chat_set_access = () => { throw new Error("A worker is writing in this folder."); };
+    (await opened.composer()).onAccess("full");
+    await opened.app.settle();
+    expect((await opened.composer()).access).toBe("read");
+    expect((await notices(opened)).join(" ")).toContain("A worker is writing");
+    expect(of("chat_stop")).toEqual([]);
+  });
+
+  it("says an effort and a model as choices, with what was shown", async () => {
+    const opened = await openAt({ access: "read", effort: "high" });
+    (await opened.composer()).onEffort("low");
+    await opened.app.settle();
+    const sonnet = MODELS.find((model) => model.id === "claude:sonnet")!;
+    (await opened.composer()).onChoice(sonnet);
+    await opened.app.settle();
+    expect(of("chat_choose_runtime")).toEqual([
+      { key: `chat:${saved.id}`, modelId: null, seenModelId: null, effort: "low", seenEffort: "high" },
+      { key: `chat:${saved.id}`, modelId: "claude:sonnet", seenModelId: "claude:opus", effort: null, seenEffort: null },
+    ]);
+  });
+
+  it("shows what the host holds when a choice of effort was outdated", async () => {
+    const opened = await openAt({ access: "read", effort: "high" });
+    host.answers.chat_choose_runtime = () => ({ outdated: { modelId: "claude:opus", effort: "medium", sessionId: null } });
+    (await opened.composer()).onEffort("low");
+    await opened.app.settle();
+    expect((await opened.composer()).effort).toBe("medium");
+    expect((await notices(opened)).join(" ")).toContain(CHOSEN_ELSEWHERE);
   });
 });

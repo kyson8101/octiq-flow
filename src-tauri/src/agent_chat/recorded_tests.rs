@@ -282,3 +282,318 @@ fn a_lead_thread_starts_only_in_its_recorded_checkout() {
     let error = w.say(&chat, json!({})).unwrap_err();
     assert!(error.contains("main checkout is missing"), "{error}");
 }
+
+// What a chat is recorded to run as changes only by the person's own choice.
+
+impl World {
+    /// The row as a page holds it until it next hears from the host.
+    fn row(&self, chat: &Chat) -> Value {
+        serde_json::to_value(crate::chat_index::find(&chat.id).unwrap().unwrap()).unwrap()
+    }
+
+    /// The level, model and effort the host has recorded.
+    fn recorded(&self, chat: &Chat) -> (String, String, String) {
+        let row = self.row(chat);
+        let text = |field: &str| row[field].as_str().unwrap_or("-").to_string();
+        (text("access"), text("modelId"), text("effort"))
+    }
+
+    /// A page's save of `row` with `over` on top. `keeps` is what a page that
+    /// leaves the settings to the host says; an older page says nothing.
+    fn save(&self, mut row: Value, over: Value, keeps: bool) {
+        for (field, value) in over.as_object().unwrap() {
+            row[field] = value.clone();
+        }
+        let mut args = json!({ "meta": row });
+        if keeps {
+            args["keepsSettings"] = json!(true);
+        }
+        dispatch(&self.svc, "chat_index_save", args).unwrap();
+    }
+
+    /// The person picking a level on a page that showed `seen`.
+    fn choose(&self, chat: &Chat, access: &str, seen: &str) -> Result<Value, String> {
+        dispatch(
+            &self.svc,
+            "chat_set_access",
+            json!({ "key": chat.key, "access": access, "seen": seen }),
+        )
+    }
+
+    /// The same as an older page sends it.
+    fn pick(&self, chat: &Chat, access: &str) -> Result<Value, String> {
+        dispatch(
+            &self.svc,
+            "chat_set_access",
+            json!({ "key": chat.key, "access": access }),
+        )
+    }
+
+    fn choose_runtime(&self, chat: &Chat, over: Value) -> Result<Value, String> {
+        let mut args = json!({ "key": chat.key });
+        for (field, value) in over.as_object().unwrap() {
+            args[field] = value.clone();
+        }
+        dispatch(&self.svc, "chat_choose_runtime", args)
+    }
+
+    /// The level the next turn from the drawer starts at.
+    #[track_caller]
+    fn starts_at(&self, chat: &Chat) -> Access {
+        self.say(chat, json!({})).unwrap();
+        let access = self.started(chat).unwrap().access.unwrap();
+        self.end(chat);
+        access
+    }
+}
+
+#[test]
+fn an_old_save_after_a_lowering_leaves_the_level_lowered() {
+    let w = World::new();
+    let chat = w.chat(json!({ "access": "full" }));
+    w.say(&chat, json!({})).unwrap();
+    let before = w.row(&chat);
+    w.pick(&chat, "read").unwrap();
+    w.end(&chat);
+    w.save(
+        before,
+        json!({ "title": "Renamed from a stale tab", "customTitle": true }),
+        false,
+    );
+    assert_eq!(w.row(&chat)["title"], "Renamed from a stale tab");
+    assert_eq!(w.recorded(&chat).0, "read");
+    assert_eq!(w.starts_at(&chat), Access::Read);
+}
+
+#[test]
+fn a_save_never_changes_the_recorded_settings() {
+    let w = World::new();
+    let chat = w.chat(json!({}));
+    let other = json!({ "access": "full", "modelId": "claude:opus", "effort": "max" });
+    let kept = ("read".into(), "claude:sonnet".into(), "low".into());
+    for keeps in [true, false] {
+        w.save(w.row(&chat), other.clone(), keeps);
+        assert_eq!(w.recorded(&chat), kept, "keeps {keeps}");
+    }
+    let none = json!({ "access": null, "modelId": null, "effort": null });
+    w.save(w.row(&chat), none, false);
+    assert_eq!(w.recorded(&chat), kept);
+}
+
+/// An older page has no other way to record what the person lowered.
+#[test]
+fn only_an_older_pages_save_may_lower() {
+    let w = World::new();
+    let chat = w.chat(json!({ "access": "full" }));
+    w.save(w.row(&chat), json!({ "access": "read" }), true);
+    assert_eq!(w.recorded(&chat).0, "full");
+    w.save(w.row(&chat), json!({ "access": "read" }), false);
+    assert_eq!(w.recorded(&chat).0, "read");
+}
+
+#[test]
+fn a_first_save_records_what_a_row_did_not_hold() {
+    let w = World::new();
+    let chat = w.chat(json!({ "access": null, "modelId": null, "effort": null }));
+    let first = json!({ "access": "full", "modelId": "claude:opus", "effort": "max" });
+    w.save(w.row(&chat), first, true);
+    assert_eq!(
+        w.recorded(&chat),
+        ("full".into(), "claude:opus".into(), "max".into())
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_save_keeps_an_owed_lowering() {
+    use std::os::unix::fs::PermissionsExt;
+    let w = World::new();
+    let chat = w.chat(json!({ "access": "full" }));
+    let chats = crate::transcript::chats_dir().unwrap();
+    let mode = |mode| std::fs::set_permissions(&chats, std::fs::Permissions::from_mode(mode));
+    mode(0o500).unwrap();
+    let written = crate::chat_index::lower_access(&chat.id, Access::Read);
+    mode(0o700).unwrap();
+    assert!(written.is_err(), "the write must have failed: {written:?}");
+    w.save(w.row(&chat), json!({ "access": "auto" }), false);
+    let read = settings(&w.svc.chats, &w.svc.workspaces, &chat.key).unwrap();
+    crate::chat_index::forget_lowering(&chat.id);
+    assert_eq!(read.access, Access::Read);
+}
+
+/// A session belongs to its provider, so it cannot come back with a model the
+/// row no longer has.
+#[test]
+fn a_save_from_before_a_provider_change_keeps_the_hosts_session() {
+    let w = World::new();
+    let chat = w.chat(json!({}));
+    let before = w.row(&chat);
+    crate::chat_index::upsert(
+        serde_json::from_value({
+            let mut row = before.clone();
+            row["modelId"] = json!("codex:gpt-6.1-sol");
+            row["sessionId"] = json!("codex-session");
+            row
+        })
+        .unwrap(),
+    )
+    .unwrap();
+    w.save(before, json!({ "title": "Stale" }), true);
+    assert_eq!(w.recorded(&chat).1, "codex:gpt-6.1-sol");
+    assert_eq!(w.row(&chat)["sessionId"], "codex-session");
+}
+
+#[test]
+fn a_choice_raises_a_stopped_chat_and_the_next_start_takes_it() {
+    let w = World::new();
+    let chat = w.chat(json!({}));
+    w.choose(&chat, "full", "read").unwrap();
+    assert_eq!(w.recorded(&chat).0, "full");
+    assert_eq!(w.starts_at(&chat), Access::Full);
+}
+
+#[test]
+fn a_raise_from_an_outdated_page_is_refused_until_it_has_seen_the_level() {
+    let w = World::new();
+    let chat = w.chat(json!({}));
+    let answer = w.choose(&chat, "full", "auto").unwrap();
+    assert_eq!(answer, json!({ "outdated": "read" }));
+    assert_eq!(w.recorded(&chat).0, "read");
+    assert_eq!(w.choose(&chat, "full", "read").unwrap(), Value::Null);
+    assert_eq!(w.recorded(&chat).0, "full");
+}
+
+#[test]
+fn a_lowering_from_an_outdated_page_applies() {
+    let w = World::new();
+    let chat = w.chat(json!({ "access": "full" }));
+    assert_eq!(w.choose(&chat, "read", "auto").unwrap(), Value::Null);
+    assert_eq!(w.recorded(&chat).0, "read");
+}
+
+#[test]
+fn a_lowering_on_a_stopped_chat_reaches_what_a_host_resume_reads() {
+    let w = World::new();
+    let chat = w.chat(json!({ "access": "full" }));
+    // Only a chat a run knows has a resume context on disk.
+    w.svc
+        .chats
+        .orchestrations
+        .create_run(
+            chat.key.clone(),
+            "test".into(),
+            "project".into(),
+            w.home.to_string_lossy().into_owned(),
+            Some(2),
+        )
+        .unwrap();
+    w.say(&chat, json!({})).unwrap();
+    w.end(&chat);
+    w.choose(&chat, "read", "full").unwrap();
+    assert_eq!(w.recorded(&chat).0, "read");
+    assert_eq!(w.started(&chat).unwrap().access, Some(Access::Read));
+    let saved = w.svc.chats.orchestrations.saved_resume_context(&chat.key);
+    assert_eq!(saved.unwrap().access_level(), Some(Access::Read));
+}
+
+#[test]
+fn a_raise_on_a_running_chat_is_recorded() {
+    let w = World::new();
+    let chat = w.chat(json!({}));
+    w.say(&chat, json!({})).unwrap();
+    w.choose(&chat, "auto", "read").unwrap();
+    assert_eq!(w.started(&chat).unwrap().access, Some(Access::Auto));
+    assert_eq!(w.recorded(&chat).0, "auto");
+    w.end(&chat);
+}
+
+/// The page answers this refusal with a restart, which starts from the record.
+#[test]
+fn full_refused_in_place_is_still_recorded() {
+    let w = World::new();
+    let chat = w.chat(json!({}));
+    w.say(&chat, json!({})).unwrap();
+    let error = w.choose(&chat, "full", "read").unwrap_err();
+    assert!(error.contains("needs a fresh agent"), "{error}");
+    assert_eq!(w.recorded(&chat).0, "full");
+    w.end(&chat);
+    assert_eq!(w.starts_at(&chat), Access::Full);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_raise_that_cannot_be_recorded_changes_nothing() {
+    use std::os::unix::fs::PermissionsExt;
+    let w = World::new();
+    let chat = w.chat(json!({}));
+    let chats = crate::transcript::chats_dir().unwrap();
+    let mode = |mode| std::fs::set_permissions(&chats, std::fs::Permissions::from_mode(mode));
+    mode(0o500).unwrap();
+    let answer = w.choose(&chat, "full", "read");
+    mode(0o700).unwrap();
+    let error = answer.unwrap_err();
+    assert!(error.starts_with(NOT_RAISED), "{error}");
+    assert_eq!(w.recorded(&chat).0, "read");
+}
+
+#[test]
+fn a_model_and_effort_choice_is_recorded_and_an_outdated_one_refused() {
+    let w = World::new();
+    let chat = w.chat(json!({}));
+    w.choose_runtime(&chat, json!({ "effort": "high", "seenEffort": "low" }))
+        .unwrap();
+    assert_eq!(w.recorded(&chat).2, "high");
+    let answer = w
+        .choose_runtime(&chat, json!({ "effort": "max", "seenEffort": "low" }))
+        .unwrap();
+    assert_eq!(
+        answer,
+        json!({ "outdated": { "modelId": "claude:sonnet", "effort": "high", "sessionId": "s-1" } })
+    );
+    assert_eq!(w.recorded(&chat).2, "high");
+    w.choose_runtime(
+        &chat,
+        json!({ "modelId": "claude:opus", "seenModelId": "claude:sonnet" }),
+    )
+    .unwrap();
+    assert_eq!(w.recorded(&chat).1, "claude:opus");
+    assert_eq!(w.row(&chat)["sessionId"], "s-1");
+    w.choose_runtime(
+        &chat,
+        json!({ "modelId": "codex:gpt-6.1-sol", "seenModelId": "claude:opus" }),
+    )
+    .unwrap();
+    assert_eq!(w.recorded(&chat).1, "codex:gpt-6.1-sol");
+    assert_eq!(w.row(&chat)["sessionId"], Value::Null);
+}
+
+/// A host's own note of a runtime change is not the person picking a level.
+#[test]
+fn a_runtime_change_never_raises_the_recorded_level() {
+    let w = World::new();
+    let chat = w.chat(json!({}));
+    let source = crate::provider_failover::Settings {
+        agent: ChatAgent::Claude,
+        model: Some("sonnet".into()),
+        effort: Some("low".into()),
+        access: Access::Full,
+    };
+    let target = crate::provider_failover::Settings {
+        model: Some("opus".into()),
+        ..source.clone()
+    };
+    provider_switch::announce_runtime_change_with(
+        &w.svc.chats,
+        &chat.key,
+        &source,
+        &target,
+        "octiq_provider_switched",
+        "switched",
+        None,
+        Value::Null,
+        Some(None),
+    )
+    .unwrap();
+    assert_eq!(w.recorded(&chat).0, "read");
+    assert_eq!(w.recorded(&chat).1, "claude:opus");
+}

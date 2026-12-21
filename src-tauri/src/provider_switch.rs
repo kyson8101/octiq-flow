@@ -133,27 +133,25 @@ pub(super) fn announce_runtime_change_with(
     }
     record_chat_event_synced(key, event)
         .ok_or("The runtime change could not be recorded. Inspect the chat before continuing.")?;
+    // The level recorded for the chat, which a move does not change.
+    let mut access = to.access;
     if let Some(id) = key.strip_prefix("chat:") {
-        if let Some(mut meta) = crate::chat_index::list()
-            .into_iter()
-            .find(|row| row.id == id)
-        {
-            meta.model_id = Some(crate::orchestration::model_id(
-                to.agent,
-                to.model.as_deref(),
-            ));
-            meta.effort = to.effort.clone();
-            meta.access = Some(to.access.as_env().into());
-            // An old provider's id is invalid on the new provider. Startup
-            // will supply its own id; neither the page nor a restart reuses it.
-            meta.session_id = session_id.clone();
-            crate::chat_index::upsert(meta)?;
+        let model = crate::orchestration::model_id(to.agent, to.model.as_deref());
+        let held = crate::chat_index::set_runtime(
+            id,
+            model,
+            to.effort.clone(),
+            to.access,
+            session_id.clone(),
+        )?;
+        if let Some(held) = held {
+            access = held;
             announce_index_change(id, false);
         }
     }
     crate::bus::emit(
         "chat-provider-switch",
-        json!({ "key": key, "agent": to.agent, "model": to.model, "effort": to.effort, "access": to.access, "sessionId": session_id,
+        json!({ "key": key, "agent": to.agent, "model": to.model, "effort": to.effort, "access": access, "sessionId": session_id,
             "home": runtime_switch::home_after(manager, key, to), "byPerson": extra["byPerson"].as_bool().unwrap_or(false) }),
     );
     Ok(())

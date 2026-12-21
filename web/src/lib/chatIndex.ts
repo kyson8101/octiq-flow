@@ -348,7 +348,7 @@ function send(pending: Pending): void {
   const id = pending.kind === "save" ? pending.entry.id : pending.id;
   const [command, payload] =
     pending.kind === "save"
-      ? (["chat_index_save", { meta: pending.entry }] as const)
+      ? (["chat_index_save", { meta: pending.entry, keepsSettings: true }] as const)
       : ([
           "chat_index_remove",
           {

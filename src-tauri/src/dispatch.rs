@@ -791,6 +791,7 @@ pub fn dispatch(svc: &Services, cmd: &str, args: Value) -> Result<Value, String>
         | "chat_start_queued"
         | "chat_interrupt"
         | "chat_set_access"
+        | "chat_choose_runtime"
         | "chat_stop"
         | "chat_retarget"
         | "chat_switch_runtime"
@@ -1182,11 +1183,37 @@ pub fn dispatch(svc: &Services, cmd: &str, args: Value) -> Result<Value, String>
             &svc.chats,
             arg(&args, "key")?,
         )),
-        "chat_set_access" => unit(crate::agent_chat::chat_set_access_impl(
+        // A page from before `seen` asks in the old form.
+        "chat_set_access" if args.get("seen").is_none() => {
+            unit(crate::agent_chat::chat_set_access_impl(
+                &svc.chats,
+                arg(&args, "key")?,
+                arg(&args, "access")?,
+            ))
+        }
+        "chat_set_access" => crate::agent_chat::chat_choose_access(
             &svc.chats,
             arg(&args, "key")?,
             arg(&args, "access")?,
-        )),
+            arg(&args, "seen")?,
+        )
+        .map(|held| match held {
+            Some(level) => json!({ "outdated": crate::orchestration::access_id(level) }),
+            None => Value::Null,
+        }),
+        "chat_choose_runtime" => crate::agent_chat::chat_choose_runtime(
+            arg(&args, "key")?,
+            arg(&args, "modelId")?,
+            arg(&args, "seenModelId")?,
+            arg(&args, "effort")?,
+            arg(&args, "seenEffort")?,
+        )
+        .map(|held| match held {
+            Some(row) => json!({ "outdated": {
+                "modelId": row.model_id, "effort": row.effort, "sessionId": row.session_id,
+            } }),
+            None => Value::Null,
+        }),
         "chat_stop" => unit(crate::agent_chat::chat_stop_impl(
             &svc.chats,
             arg(&args, "key")?,
@@ -1384,7 +1411,10 @@ pub fn dispatch(svc: &Services, cmd: &str, args: Value) -> Result<Value, String>
             arg(&args, "agent")?,
             arg(&args, "sessionId")?,
         )),
-        "chat_index_save" => unit(crate::agent_chat::chat_index_save(arg(&args, "meta")?)),
+        "chat_index_save" => unit(crate::agent_chat::chat_index_save_from_page(
+            arg(&args, "meta")?,
+            arg::<Option<bool>>(&args, "keepsSettings")?.unwrap_or(false),
+        )),
         "chat_set_agent_title" => to_value(crate::agent_chat::chat_set_agent_title(
             arg(&args, "chatId")?,
             arg(&args, "title")?,

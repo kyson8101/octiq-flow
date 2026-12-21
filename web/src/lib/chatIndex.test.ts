@@ -207,7 +207,7 @@ describe("marking a chat read", () => {
     expect(indexBacklog()).toBe(2);
     invoke.mockClear();
     await vi.advanceTimersByTimeAsync(20_000);
-    expect(invoke).toHaveBeenCalledWith("chat_index_save", { meta: entry("c1") });
+    expect(invoke).toHaveBeenCalledWith("chat_index_save", { meta: entry("c1"), keepsSettings: true });
     expect(invoke).toHaveBeenCalledWith("chat_mark_read", { id: "c1", at: 500 });
   });
 });
@@ -312,9 +312,9 @@ describe("backfilling browser-only chats", () => {
 
     expect(invoke).toHaveBeenCalledTimes(3);
     expect(invoke.mock.calls.map((call) => call[1])).toEqual([
-      { meta: entry("c1") },
-      { meta: entry("c2") },
-      { meta: entry("c3") },
+      { meta: entry("c1"), keepsSettings: true },
+      { meta: entry("c2"), keepsSettings: true },
+      { meta: entry("c3"), keepsSettings: true },
     ]);
   });
 });
