@@ -100,9 +100,10 @@ it over only while it remembers the pick, so a reload, another device or an
 older page sends neither a session nor a handoff. The host's ordinary start
 (`chat_start_with_user_turn`) then hands a plain chat its own record
 (`owed_history`), without the turn being sent. A handoff the page brought is
-used as it is. A record that cannot be read, or whose last line is too large to
-hand over, is refused in words; nothing said yet carries nothing. Starts that do
-not go through there (queued turns, wakes, scheduled resumes) are not covered.
+used as it is. A record that cannot be read is refused in words; its size never
+is ([provider failover](provider-failover.md), **The history handed over**).
+Nothing said yet carries nothing. Starts that do not go through there (queued
+turns, wakes, scheduled resumes) are not covered.
 
 **A session only another provider announced is no session.** A reloaded page
 reads the old provider's session out of the record and names it beside the new

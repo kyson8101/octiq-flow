@@ -1999,27 +1999,35 @@ fn a_start_that_owes_no_history_carries_none() {
     alone(&plain_with_history("lead-"), None);
 }
 
+/// What the provider is really given when the newest event is larger than a
+/// handoff holds.
 #[test]
-fn a_plain_chat_is_not_started_when_its_history_cannot_be_handed_over() {
+fn a_plain_start_after_a_huge_event_is_sent_with_the_older_history() {
     let w = World::new();
-    let large = plain_with_history("plain-");
+    let key = plain_with_history("plain-");
     record_chat_event(
-        &large,
-        json!({ "type": "assistant", "text": "x".repeat(200_000) }),
+        &key,
+        json!({ "type": "user", "message": { "role": "user", "content": [
+            { "type": "tool_result", "tool_use_id": "t-1", "content": "x".repeat(160_100) }] } }),
     );
-    let refused = launched_with(&w, &large, None, None).unwrap_err();
-    assert!(refused.contains("too large"), "{refused}");
-    assert!(refused.contains("/clear"), "{refused}");
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let unread = plain_with_history("plain-");
-        let path = crate::transcript::path_for(&unread).unwrap();
-        let mode = |mode| std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode));
-        mode(0o000).unwrap();
-        let answer = launched_with(&w, &unread, None, None);
-        mode(0o600).unwrap();
-        let refused = answer.unwrap_err();
-        assert!(refused.contains("history could not be read"), "{refused}");
-    }
+    let prompt = launched_with(&w, &key, None, None).unwrap();
+    assert!(prompt.starts_with(HANDOFF_PREFIX), "{prompt}");
+    assert_eq!(prompt.matches("remember 37").count(), 1);
+    assert_eq!(prompt.matches("what was the number").count(), 1);
+    assert!(prompt.len() < 161_000, "{}", prompt.len());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_plain_chat_is_not_started_when_its_history_cannot_be_read() {
+    use std::os::unix::fs::PermissionsExt;
+    let w = World::new();
+    let unread = plain_with_history("plain-");
+    let path = crate::transcript::path_for(&unread).unwrap();
+    let mode = |mode| std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode));
+    mode(0o000).unwrap();
+    let answer = launched_with(&w, &unread, None, None);
+    mode(0o600).unwrap();
+    let refused = answer.unwrap_err();
+    assert!(refused.contains("history could not be read"), "{refused}");
 }

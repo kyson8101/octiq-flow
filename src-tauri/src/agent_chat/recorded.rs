@@ -22,9 +22,9 @@ fn model_changed() -> String {
     format!("This chat's model changed since it last ran. {OPEN_IT}")
 }
 
-/// Whether the chat's own record holds anything. Asked of the record itself:
-/// `provider_history` keeps what fits a handoff, so one oversized newest line
-/// reads there as no history at all. An unreadable record is an error.
+/// Whether the chat's own record holds anything. Asked of the record itself,
+/// not of `provider_history`, which is a bounded copy for a handoff. An
+/// unreadable record is an error.
 fn has_history(key: &str) -> Result<bool, String> {
     let mut recorded = false;
     crate::transcript::walk(key, |_, _| recorded = true)
