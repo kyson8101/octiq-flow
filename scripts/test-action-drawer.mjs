@@ -32,7 +32,7 @@ function stub() {
   const log = entry => fs.appendFileSync(process.env.STUB_LOG, JSON.stringify({ chat, cwd: process.cwd(), ...entry }) + "\n");
   if (process.argv.includes("--version")) { console.log("stub 1.0.0"); return; }
   if (process.argv.includes("mcp") || process.argv.includes("models")) { console.log("[]"); return; }
-  log({ argv: process.argv.slice(2).filter(arg => arg.length < 80) });
+  log({ argv: process.argv.slice(2).filter(arg => arg.length < 80), access: process.env.OCTIQ_ACCESS });
   const out = event => console.log(JSON.stringify(event));
   const session = `stub-${process.pid}`;
   const post = async (path, body) => {
@@ -305,7 +305,24 @@ try {
       else { await around.getByRole("button", { name: "Hide sidebar" }).click(); await reachable("a hidden sidebar"); }
       await around.context().close();
       step(`${width}: pages walked`);
-      const page = await open();
+      // The socket of a tab, so a step can lose the host's change events or
+      // hold the sends that answer a safety card until both tabs have pressed.
+      const tapped = (wire) => page => page.routeWebSocket(/\/ws(\?|$)/, ws => {
+        const host = ws.connectToServer();
+        host.onMessage(message => {
+          const frame = JSON.parse(String(message));
+          if (wire.late && frame.t === "event" && frame.event === "chat-index-changed") return;
+          ws.send(message);
+        });
+        ws.onMessage(message => {
+          const frame = JSON.parse(String(message));
+          if (frame.t === "invoke") wire.sent.push({ cmd: frame.cmd, args: frame.args });
+          if (wire.together && frame.t === "invoke" && frame.args?.safetyBlock) wire.together(() => host.send(message));
+          else host.send(message);
+        });
+      });
+      const mine = { sent: [] }, theirWire = { sent: [] };
+      const page = await open({ route: tapped(mine) });
       await go(page, OPEN_CHAT);
       await wait("entry counts every card", async () => await count(page) === total);
       const openUrl = page.url();
@@ -337,7 +354,7 @@ try {
       assert.equal(await page.evaluate(() => document.activeElement?.classList.contains("waiting-entry")), true, "focus returns to the entry");
       assert.equal(page.url(), openUrl, "the page is where it was");
 
-      const watcher = await open();
+      const watcher = await open({ route: tapped(theirWire) });
       await go(watcher, OPEN_CHAT);
       await openDrawer(watcher);
 
@@ -431,26 +448,61 @@ try {
       assert.match(answers, /审计后发布/);
       await ask.waitFor({ state: "detached" });
 
-      // ── An outage retry: a turn to the card's own chat ───────────────────
+      // ── An outage retry pressed in two tabs at once: one turn ────────────
       const outage = rowFor(page, "outage-borealis");
       const before = turns("outage-borealis").length;
       const openBefore = turns(OPEN_CHAT.id).length;
-      await outage.getByRole("button", { name: "Retry once", exact: true }).click();
-      await wait("the retry reached its chat", () => turns("outage-borealis").length === before + 1);
-      assert.match(turns("outage-borealis").at(-1).user, /Retry it once/);
-      assert.equal(turns(OPEN_CHAT.id).length, openBefore, "nothing went to the open chat");
+      const retryIn = tab => rowFor(tab, "outage-borealis").getByRole("button", { name: "Retry once", exact: true });
+      await retryIn(watcher).waitFor();
+      await page.waitForTimeout(800); // the cards above have just left
+      // Neither send reaches the host until both tabs have pressed.
+      const held = [];
+      mine.together = theirWire.together = send => {
+        held.push(send);
+        if (held.length === 2) for (const each of held) each();
+      };
+      await Promise.all([retryIn(page).click(), retryIn(watcher).click()]);
+      await wait("both tabs sent their retry", () => held.length === 2);
+      await wait("the retry reached its chat", () => turns("outage-borealis").length >= before + 1);
       await outage.waitFor({ state: "detached" });
+      await rowFor(watcher, "outage-borealis").waitFor({ state: "detached" });
+      await page.waitForTimeout(1500);
+      mine.together = theirWire.together = undefined;
+      const retried = turns("outage-borealis").slice(before);
+      assert.equal(retried.length, 1, "one card, one provider turn");
+      assert.match(retried[0].user, /Retry it once/);
+      const retries = [...mine.sent, ...theirWire.sent].filter(frame => frame.args?.safetyBlock);
+      assert.equal(new Set(retries.map(frame => frame.args.turnId)).size, 2, "two different turns were asked for");
+      assert.equal(new Set(retries.map(frame => frame.args.safetyBlock)).size, 1, "both named one card");
+      assert.equal(turns(OPEN_CHAT.id).length, openBefore, "nothing went to the open chat");
 
-      // ── A gate answered through its own chat, never opened here ──────────
+      // ── A gate answered through its own chat, never opened here, after its
+      // level was lowered and this tab has not heard ────────────────────────
       const chatGate = rowOf(page, order.find(key => key === `gate:${askGate.id}`));
       assert.equal(turns("main-ask").length, 0, "that chat has never run");
       if (await chatGate.getByRole("button", { name: "Show details", exact: true }).count()) await chatGate.getByRole("button", { name: "Show details", exact: true }).click();
       await page.waitForTimeout(700);
+      const askRow = async () => (await invoke("chat_index_list")).find(row => row.id === "main-ask");
+      mine.late = true;
+      await invoke("chat_index_save", { meta: { ...await askRow(), access: "read" } });
+      assert.equal((await askRow()).access, "read");
       await chatGate.locator("input").fill("Wait for the next window");
       await chatGate.getByRole("button", { name: "Send to main chat", exact: true }).click();
       await wait("the answer started its chat", () => turns("main-ask").length === 1);
       assert.match(turns("main-ask")[0].user, /Wait for the next window/);
       assert.equal(resolve(turns("main-ask")[0].cwd).endsWith("borealis"), true, "in its own folder");
+      const launches = logged().filter(entry => entry.chat === "chat:main-ask" && entry.argv);
+      assert.equal(launches.length, 1);
+      assert.equal(launches[0].access, "read", "started at the host's level");
+      assert.ok(!launches[0].argv.includes("--dangerously-skip-permissions"), "permissions are not bypassed");
+      assert.ok(launches[0].argv.includes("fixture-main-ask"), "resumes the recorded session");
+      assert.equal((await askRow()).access, "read", "the drawer did not write the old level back");
+      const startArgs = mine.sent.filter(frame => frame.args?.key === "chat:main-ask" && /^chat_(send|start)/.test(frame.cmd));
+      assert.deepEqual(startArgs.map(frame => frame.cmd), ["chat_start_recorded"]);
+      assert.equal(startArgs[0].args.access, undefined, "the page names no level");
+      assert.deepEqual(mine.sent.filter(frame => frame.cmd === "chat_index_save" && frame.args.meta.id === "main-ask"), [], "the page saves no row of it");
+      mine.late = false;
+      await writeFile(join(evidence, `host-decides-${width}.json`), JSON.stringify({ retries, retried, launch: launches[0], sent: startArgs }, null, 2));
       await chatGate.locator(".chat-run-decision-sent").waitFor();
       assert.equal(await chatGate.count(), 1, "it stays until the chat resolves it");
       await page.screenshot({ path: join(evidence, `gate-sent-${width}.png`) });

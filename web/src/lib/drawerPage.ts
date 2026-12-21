@@ -65,8 +65,15 @@ export const noCardAbout = (action: PendingAction): CardAbout => ({
   projectName: "", chatTitle: action.openChatId,
 });
 
+/** The only fields of a row a card's heading is made of. A row changes with
+ *  every saved message; the drawer is redrawn only when one of these does. */
+export type AboutRow = Pick<Conversation, "id" | "projectId" | "title" | "modelId">;
+
+export const aboutRows = (conversations: readonly Conversation[]): string =>
+  JSON.stringify(conversations.map(({ id, projectId, title, modelId }): AboutRow => ({ id, projectId, title, modelId })));
+
 export function makeDrawerAbout(known: {
-  conversations: readonly Conversation[];
+  conversations: readonly AboutRow[];
   projects: readonly Workspace[];
   tasks: readonly OrchestrationTask[];
   modelOf: (chatId: string) => string | null | undefined;

@@ -19,10 +19,11 @@ import { CopyBit, CopyIcon } from "./CopyBit";
 import { commandDrawn } from "../lib/cardFold";
 import { dropHeld, notePress, repeatsAnother } from "../lib/pressGuard";
 import { once, useInFlight } from "../lib/inFlight";
+import { cardRefusal } from "../lib/safetyAnswer";
 
 /** What a card's answer is sent under. A card can be on the page twice (its
- *  chat's and the action drawer's), and the host takes a second turn for a
- *  card already closed, so every copy shares the one send. */
+ *  chat's and the action drawer's), so the copies share the one send. This
+ *  covers one tab only: across tabs the host takes one turn per card. */
 export const safetyFlight = (blockId: string) => `safety:${blockId}`;
 
 function RefusalCommand({ text }: { text: string }) {
@@ -126,12 +127,28 @@ export type OutageChoice = "retry" | AllowScope | "dismiss";
 
 /** What a page's send answers: `false` when the chat did not take the turn.
  * Anything else (a send that answers nothing) counts as taken.
- * `safetyBlock` names the outage card the turn is the retry for; the send
- * carries it, and the host closes that card only once the turn is taken. */
+ * `safetyBlock` names the card the turn answers; the send carries it, and the
+ * host takes one turn for that card and closes it only once it is taken. A
+ * send refused because the card was taken rejects with the host's reason. */
 export type Continue = (
   message: string,
   options?: { safetyBlock?: string },
 ) => Promise<boolean | void> | boolean | void;
+
+/** Run one card's answer and take the card down. A card the host already has
+ *  an answer for, from this tab or another, simply leaves: nothing is left to
+ *  decide. Any other refusal is thrown, and the card stays up. */
+async function settleCard(id: string, onAnswered: (id: string) => void, run: () => Promise<void>) {
+  try {
+    await run();
+  } catch (error) {
+    if (cardRefusal(error) !== "answered") throw error;
+  }
+  onAnswered(id);
+}
+
+/** Said when a card's reply could not be queued; the card stays up. */
+export const REPLY_NOT_SENT = "The reply could not be sent to the agent, so this card stays open. Try again.";
 
 /** Said when the retry turn could not be queued; the card stays up. */
 export const RETRY_NOT_SENT = "The retry could not be sent to the agent, so this card stays open. Try again.";
@@ -165,16 +182,16 @@ export async function answerOutage(
     io.onAnswered(block.id);
     return;
   }
-  const message = choice === "retry"
-    ? outageRetryReply(actions)
-    : outageAllowedReply(
-      await io.invoke<AllowedOutage>("safety_block_allow_rule", { id: block.id, scope: choice }),
-      actions,
-    );
-  const taken = await io.onContinue(message, { safetyBlock: block.id });
-  if (taken === false) throw new Error(RETRY_NOT_SENT);
-  // Taken, and the host has closed the card with it.
-  io.onAnswered(block.id);
+  await settleCard(block.id, io.onAnswered, async () => {
+    const message = choice === "retry"
+      ? outageRetryReply(actions)
+      : outageAllowedReply(
+        await io.invoke<AllowedOutage>("safety_block_allow_rule", { id: block.id, scope: choice }),
+        actions,
+      );
+    // Taken, the host has closed the card with it.
+    if (await io.onContinue(message, { safetyBlock: block.id }) === false) throw new Error(RETRY_NOT_SENT);
+  });
 }
 
 /**
@@ -406,11 +423,12 @@ export async function answerJudged(
     onWritten?: (allowed: AllowedOutage) => void;
   },
 ): Promise<void> {
-  const allowed = await io.invoke<AllowedOutage>("safety_block_allow_rule", { id: block.id, scope });
-  io.onWritten?.(allowed);
-  const taken = await io.onContinue(judgedAllowedReply(allowed, block.action), { safetyBlock: block.id });
-  if (taken === false) throw new Error(ALLOW_NOT_SENT);
-  io.onAnswered(block.id);
+  await settleCard(block.id, io.onAnswered, async () => {
+    const allowed = await io.invoke<AllowedOutage>("safety_block_allow_rule", { id: block.id, scope });
+    io.onWritten?.(allowed);
+    const taken = await io.onContinue(judgedAllowedReply(allowed, block.action), { safetyBlock: block.id });
+    if (taken === false) throw new Error(ALLOW_NOT_SENT);
+  });
 }
 
 /**
@@ -471,10 +489,10 @@ export function allowForProjectReply(block: SafetyBlockNotice): string {
 }
 
 /**
- * "Use safer approach" or "Dismiss" on Claude's auto-mode card. Both take the
- * card down first; only the safer choice sends the agent a turn. "Dismiss"
- * is for when the person has dealt with the command themselves and the agent
- * needs no new instruction.
+ * "Use safer approach" or "Dismiss" on Claude's auto-mode card. The safer
+ * choice sends a turn that names the card, so one tab's answer is the only
+ * one, and the card stays up until it is taken. "Dismiss" sends nothing: it
+ * is for when the person has dealt with the command themselves.
  */
 export async function answerClaude(
   choice: "safer" | "dismiss",
@@ -485,9 +503,40 @@ export async function answerClaude(
     onContinue: Continue;
   },
 ): Promise<void> {
-  await io.invoke("safety_block_dismiss", { id: block.id });
-  io.onAnswered(block.id);
-  if (choice === "safer") await io.onContinue(SAFER_APPROACH_REPLY);
+  if (choice === "dismiss") {
+    await io.invoke("safety_block_dismiss", { id: block.id });
+    io.onAnswered(block.id);
+    return;
+  }
+  await settleCard(block.id, io.onAnswered, async () => {
+    const taken = await io.onContinue(SAFER_APPROACH_REPLY, { safetyBlock: block.id });
+    if (taken === false) throw new Error(REPLY_NOT_SENT);
+  });
+}
+
+export type CodexChoice = "local" | "allow" | "always";
+
+/**
+ * An answer on Codex's card: a fresh turn that names it. "Always" first saves
+ * the exact boundary for this project's later Codex processes, and the card
+ * stays up, so a turn that fails can still be sent.
+ */
+export async function answerCodex(
+  choice: CodexChoice,
+  block: SafetyBlockNotice,
+  io: {
+    invoke: <T>(cmd: string, args: Record<string, unknown>) => Promise<T>;
+    onAnswered: (id: string) => void;
+    onContinue: Continue;
+  },
+): Promise<void> {
+  const message = choice === "local"
+    ? saferReply(block)
+    : choice === "always" ? allowForProjectReply(block) : allowOnceReply(block);
+  await settleCard(block.id, io.onAnswered, async () => {
+    if (choice === "always") await io.invoke("safety_block_grant_project", { id: block.id });
+    if (await io.onContinue(message, { safetyBlock: block.id }) === false) throw new Error(REPLY_NOT_SENT);
+  });
 }
 
 /**
@@ -777,25 +826,13 @@ function CodexSafetyBlock({
   const [error, setError] = useState("");
   const busy = useInFlight(safetyFlight(block.id));
 
-  const choose = (choice: "local" | "allow" | "always") => once(safetyFlight(block.id), async () => {
+  const choose = (choice: CodexChoice) => once(safetyFlight(block.id), async () => {
     setSending(choice);
     setError("");
     try {
-      // The rejected command is already dead. A one-time choice removes its
-      // card; the project choice first saves the exact boundary for future
-      // Codex processes, then removes the card atomically on the backend.
-      if (choice === "always") {
-        await bridge.invoke("safety_block_authorize_project", { id: block.id });
-      } else {
-        await bridge.invoke("safety_block_dismiss", { id: block.id });
-      }
-      onAnswered(block.id);
-      const message = choice === "local"
-        ? saferReply(block)
-        : choice === "always"
-          ? allowForProjectReply(block)
-          : allowOnceReply(block);
-      await onContinue(message);
+      // The rejected command is already dead: whichever choice, the answer is
+      // a new turn, and the card leaves once the chat has taken it.
+      await answerCodex(choice, block, { invoke: bridge.invoke.bind(bridge), onAnswered, onContinue });
     } catch (why) {
       setError(String((why as Error)?.message ?? why));
       setSending(null);

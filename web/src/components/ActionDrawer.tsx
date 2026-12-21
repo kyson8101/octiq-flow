@@ -5,7 +5,7 @@
 // own component. What is this file's own: the entry with its count, the
 // drawer around the list, and keeping a press or a half-typed answer where
 // the person put it while the list changes.
-import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type RefObject } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { drawerCard, staleDrafts, type CardSources, type DrawerCard } from "../lib/drawerCards";
 import { settleGuard } from "../lib/drawerGuard";
@@ -13,6 +13,7 @@ import { chatIdOf, type HandoverAction } from "../lib/handover";
 import { DrawerDrafts, type Drafts } from "../lib/inDrawer";
 import type { PendingAction, PendingActionKind, Whole } from "../lib/pendingActions";
 import { dropHeld, notePress } from "../lib/pressGuard";
+import { cardRefusal } from "../lib/safetyAnswer";
 import type { AnswerAccess } from "./AccessRequestCard";
 import { ChatRequests } from "./ChatRequests";
 import { ChatRunDecisionCards } from "./ChatRunDecisionCards";
@@ -115,7 +116,12 @@ export function DrawerCardBody({ action, card, about, handlers, onSent, onFailed
   // What the cards send as a turn. They keep themselves up on `false`.
   const sendTo = (chatId: string): Continue => (message, options) => handlers.continueTurn(chatId, message, options).then(
     () => { onSent(); return true; },
-    (reason: unknown) => { onFailed(reasonText(reason)); return false; },
+    (reason: unknown) => {
+      // The card says this one itself, and leaves when it was answered elsewhere.
+      if (cardRefusal(reason)) throw reason;
+      onFailed(reasonText(reason));
+      return false;
+    },
   );
   switch (card.kind) {
     case "permission":
@@ -249,18 +255,18 @@ export function ActionDrawer({ open, onClose, ...props }: Props & { open: boolea
     for (const key of staleDrafts(drafts.keys(), props.actions)) drafts.delete(key);
   }, [open, props.whole, props.actions, drafts]);
 
-  if (!mounted) return null;
-  const fail = (action: PendingAction, failure: Failure | null) => setFailures((before) => {
+  const fail = useCallback((action: PendingAction, failure: Failure | null) => setFailures((before) => {
     if (!failure && !before.has(action.key)) return before;
     const next = new Map(before);
     if (failure) next.set(action.key, failure);
     else next.delete(action.key);
     return next;
-  });
-  const close = (toCard: boolean) => {
+  }), []);
+  const close = useCallback((toCard: boolean) => {
     leaving.current = toCard;
     onClose();
-  };
+  }, [onClose]);
+  if (!mounted) return null;
   return createPortal(
     <DrawerDrafts.Provider value={drafts}>
       <DrawerPanel {...props} open={open} panel={panel} failures={failures} fail={fail} onClose={close} />
@@ -273,7 +279,10 @@ type Ghost = { key: string; after: string | null; height: number };
 
 const FOCUSABLE = "button:not([disabled]), input:not([disabled]), textarea:not([disabled]), select:not([disabled]), summary, a[href], [tabindex]:not([tabindex='-1'])";
 
-function DrawerPanel({ open, panel, actions, whole, sources, about, handlers, failures, fail, onClose }: Props & {
+/** Drawn again only when something it shows changed: the page renders on every
+ *  stream delta, and each of those would rebuild every card and measure every
+ *  row. */
+const DrawerPanel = memo(function DrawerPanel({ open, panel, actions, whole, sources, about, handlers, failures, fail, onClose }: Props & {
   open: boolean;
   panel: RefObject<HTMLElement | null>;
   failures: ReadonlyMap<string, Failure>;
@@ -287,6 +296,21 @@ function DrawerPanel({ open, panel, actions, whole, sources, about, handlers, fa
     { keys: [], top: new Map(), height: new Map() });
   const hovered = useRef<string | null>(null);
   const cards = actions.map((action) => drawerCard(action, sources));
+  const timers = useRef(new Set<number>());
+  useEffect(() => () => { for (const timer of timers.current) window.clearTimeout(timer); }, []);
+
+  const measure = useCallback(() => {
+    const rows = [...list.current?.querySelectorAll<HTMLElement>(":scope > [data-drawer-card]") ?? []];
+    places.current = {
+      keys: rows.map((row) => row.dataset.drawerCard!),
+      top: new Map(rows.map((row) => [row.dataset.drawerCard!, row.offsetTop])),
+      height: new Map(rows.map((row) => [row.dataset.drawerCard!, row.offsetHeight])),
+    };
+  }, []);
+  // A card also changes size on its own (unfolded, typed in) with no drawing
+  // of this panel, and the anchor is measured from where it last stood.
+  const [sizes] = useState(() => typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure));
+  useEffect(() => () => sizes?.disconnect(), [sizes]);
 
   // Where the cards stand after each drawing. The one being typed in or
   // pointed at stays where it is when others arrive or leave above it.
@@ -309,18 +333,29 @@ function DrawerPanel({ open, panel, actions, whole, sources, about, handlers, fa
         height: before.height.get(key) ?? 0,
       }));
       setGhosts((now) => [...now.filter((ghost) => !gone.includes(ghost.key)), ...added]);
-      window.setTimeout(() => setGhosts((now) => now.filter((ghost) => !added.includes(ghost))), 260);
+      const timer = window.setTimeout(() => {
+        timers.current.delete(timer);
+        setGhosts((now) => now.filter((ghost) => !added.includes(ghost)));
+      }, 260);
+      timers.current.add(timer);
     }
-    places.current = {
-      keys: actions.map((action) => action.key),
-      top: new Map([...rows].map(([key, row]) => [key, row.offsetTop])),
-      height: new Map([...rows].map(([key, row]) => [key, row.offsetHeight])),
-    };
+    measure();
+    sizes?.disconnect();
+    for (const row of box.children) sizes?.observe(row);
   });
 
   // A control that left with its card drops the focus on the page: take it back.
+  // A card redraws itself too, so the panel is watched, not only drawn.
   useEffect(() => {
-    if (open && document.activeElement === document.body) panel.current?.focus({ preventScroll: true });
+    if (!open) return;
+    const takeBack = () => {
+      if (document.activeElement === document.body) panel.current?.focus({ preventScroll: true });
+    };
+    takeBack();
+    if (!panel.current || typeof MutationObserver === "undefined") return;
+    const watch = new MutationObserver(takeBack);
+    watch.observe(panel.current, { childList: true, subtree: true });
+    return () => watch.disconnect();
   });
 
   const onKeyDown = (event: KeyboardEvent<HTMLElement>) => {
@@ -398,4 +433,4 @@ function DrawerPanel({ open, panel, actions, whole, sources, about, handlers, fa
       </aside>
     </div>
   );
-}
+});

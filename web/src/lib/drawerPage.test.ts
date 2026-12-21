@@ -17,11 +17,14 @@ const ROW: Conversation = {
   messages: [], modelId: THEIRS.id, permission: "auto", effort: "high", createdAt: 1, updatedAt: 2, seq: 4,
 };
 
-function page(facts: Partial<TargetFacts> = {}) {
+function page(facts: Partial<TargetFacts> = {}, fail: Record<string, string> = {}) {
   const calls: [string, Record<string, unknown>][] = [];
   const states: Record<string, ChatState> = {};
   const host: TurnHost = {
-    invoke: async (command, args) => { calls.push([command, args]); },
+    invoke: async (command, args) => {
+      calls.push([command, args]);
+      if (fail[command]) throw new Error(fail[command]);
+    },
     state: (id) => states[id],
     conversation: () => ROW,
     patch: (id, fn) => { states[id] = fn(states[id] ?? emptyChat()); },
@@ -44,8 +47,8 @@ function page(facts: Partial<TargetFacts> = {}) {
     turnHost: () => host,
     turnId: () => "t1",
     facts: () => ({
-      conversation: ROW, meta: undefined, stateCwd: undefined, projects: [PROJECT], worker: false,
-      completing: false, deleted: false, lite: false, open: null, leadToken: () => null, ...facts,
+      conversation: ROW, projects: [PROJECT], worker: false,
+      completing: false, deleted: false, open: null, leadToken: () => null, ...facts,
     }),
     setAsks: (update: (before: typeof lists.asks) => typeof lists.asks) => { lists.asks = update(lists.asks); },
   } as unknown as DrawerPage;
@@ -53,16 +56,18 @@ function page(facts: Partial<TargetFacts> = {}) {
 }
 
 describe("a turn a drawer card sends", () => {
-  it("starts the card's own chat, never opened here, at that chat's settings", async () => {
+  it("names the card's own chat and leaves what it runs as to the host", async () => {
     const h = page();
     await h.handlers.continueTurn("other", "go on", { safetyBlock: "card-1" });
-    expect(h.calls).toHaveLength(1);
-    const [command, args] = h.calls[0];
-    expect(command).toBe("chat_start");
-    expect(args).toMatchObject({
-      key: "chat:other", cwd: "/second/tree", agent: THEIRS.agent, access: "auto", effort: "high",
-      prompt: "go on", resume: "s-9", safetyBlock: "card-1",
-    });
+    expect(h.calls).toEqual([["chat_start_recorded", {
+      key: "chat:other", prompt: "go on", turnId: "t1", safetyBlock: "card-1",
+    }]]);
+  });
+
+  it("hands a refusal about the card back to the card", async () => {
+    const h = page({}, { chat_start_recorded: "This safety card is already being answered, so nothing was sent." });
+    await expect(h.handlers.continueTurn("other", "go on", { safetyBlock: "card-1" }))
+      .rejects.toThrow("already being answered");
   });
 
   it("says why, and sends nothing, when that chat cannot take it", async () => {

@@ -3,13 +3,14 @@
 // answer given from the action drawer both come through here, so a chat is
 // sent to, started or resumed in exactly one way, whether or not it is the one
 // on screen. Nothing here reads or moves the page's pickers, draft or open chat.
-import { accessFor, effortFor, modelFromId, type AccessLevel, type Effort, type ModelChoice } from "./agentProviders";
+import type { AccessLevel, Effort, ModelChoice } from "./agentProviders";
 import { keyFor, type Workspace } from "./appHelpers";
 import { addUserTurn, type ChatState } from "./chat";
 import { chatSessionFor } from "./chatRecord";
 import { leadThreadAgent } from "./leadThreads";
-import { unconfirmedSend } from "./messageQueue";
+import { dropUnsentTurn, unconfirmedSend } from "./messageQueue";
 import { modelHandoff } from "./modelHandoff";
+import { cardRefusal } from "./safetyAnswer";
 import { startOrSend } from "./startOrSend";
 import { rewriteConversation, shortTitle, type Conversation } from "./store";
 import type { LaunchPlan } from "./taskEnvironment";
@@ -19,7 +20,9 @@ export type TurnSettings = { model: ModelChoice; access: AccessLevel; effort: Ef
 export type TurnTarget = {
   id: string;
   project: Workspace;
-  settings: TurnSettings;
+  /** What the chat on screen is set to by its pickers. Null for any other
+   *  chat: the host says what it runs as (`chat_start_recorded`). */
+  settings: TurnSettings | null;
   /** For a lead thread: false once the host's word on the lead has moved. */
   leadCurrent: (() => boolean) | null;
 };
@@ -68,6 +71,13 @@ export const CHECKING_WITH_SERVER = "Checking with the server. Send again in a m
 
 const said = (error: unknown) => String((error as Error)?.message ?? error);
 
+/** How the host ends a refusal the person can act on by opening the chat. */
+const OPEN_IT = "Open the chat to answer";
+/** A server from before this page: it has no such command, and recorded nothing. */
+export const SERVER_TOO_OLD =
+  "The server is older than this page and cannot send to a chat that is not open. Open the chat to answer, or update the server.";
+
+
 export async function deliverTurn(
   host: TurnHost,
   target: TurnTarget,
@@ -75,7 +85,10 @@ export async function deliverTurn(
   prepare?: (held: Conversation | undefined, recordedCwd: string | undefined) => Promise<Preparation>,
 ): Promise<Delivery> {
   const { id, project, leadCurrent } = target;
-  const { model, access, effort, lite } = target.settings;
+  // Null for a chat this page is not showing. Its row can be any age (a level
+  // lowered since, a folder moved, a session forgotten), so nothing of it is
+  // sent or written: the page names the chat and the words.
+  const settings = target.settings;
   const { text, images, turnId, safetyBlock } = message;
   const key = keyFor(id);
 
@@ -92,18 +105,25 @@ export async function deliverTurn(
   const switchingModel = host.handoffPending(id);
   // The handoff is written from the chat's words; a page that no longer holds
   // them would start the new model with a partial account of the chat.
-  if (switchingModel && !host.holds(id) && !host.onScreen(id)) {
+  if (switchingModel && (!settings || (!host.holds(id) && !host.onScreen(id)))) {
     return { ok: false, reason: "This chat's model was just changed. Open it to send." };
   }
   const handoff = switchingModel ? modelHandoff(host.state(id)?.messages ?? []) : undefined;
-  host.remember(id, { projectId: project.id, modelId: model.id, access, effort });
+  if (settings) host.remember(id, { projectId: project.id, modelId: settings.model.id, access: settings.access, effort: settings.effort });
   host.patch(id, (s) => addUserTurn(s, text, message.attached, undefined, turnId));
   host.sending.add(turnId);
   const fail = (error: unknown, refused = false, live?: boolean): Delivery => {
-    host.patch(id, (s) => unconfirmedSend(s, turnId, error, live ?? host.running(id), refused));
+    const running = live ?? host.running(id);
+    // A safety card takes one turn. Refused as taken, these words were never a
+    // message of the chat's.
+    host.patch(id, (s) => safetyBlock && cardRefusal(error)
+      ? dropUnsentTurn(s, turnId, running)
+      : unconfirmedSend(s, turnId, error, running, refused));
     return { ok: false, reason: said(error) };
   };
-  try {
+  // Write the row and say how a chat at this page's settings is started. A
+  // string is why it must not be started at all.
+  const atPageSettings = async ({ model, access, effort, lite }: TurnSettings) => {
     const held = host.conversation(id);
     const recordedCwd = held?.cwd ?? host.state(id)?.cwd;
     // A selected project is prepared by OctiqFlow before the provider sees the
@@ -140,7 +160,47 @@ export async function deliverTurn(
     });
     host.record(activity);
 
-    if (prepared.error) return fail(prepared.error);
+    return {
+      failed: prepared.error,
+      start: async () => {
+        // The agent picks its own context back up.
+        const resume = switchingModel ? null : chatSessionFor(host.state(id), held);
+        // Speaking into a chat whose record this page does not hold. One on
+        // screen is read first, so this turn's events do not fold onto a hole;
+        // one that is not is left alone, and opening it reads the record. A
+        // brand-new chat has no record, so it is simply ours.
+        if (!host.holds(id) && !stored) {
+          if (resume || held?.messages.length || held?.sessionId) await host.catchUp(id, held?.seq).catch(() => {});
+          else host.own(id);
+        }
+        return () => host.invoke("chat_start", {
+          key,
+          cwd: launchCwd,
+          // Where the host may continue this chat when `cwd` has been removed
+          // and cannot be rebuilt (`chat_recover.rs`).
+          fallbackCwd: project.primary_path ?? null,
+          // The project's other folders, so the agent can reach all of it.
+          extraDirs: project.paths ?? [],
+          env: project.env ?? {},
+          agent: model.agent,
+          model: model.flag || null,
+          access,
+          effort,
+          lite,
+          images,
+          prompt: text,
+          handoff: handoff ?? null,
+          turnId,
+          safetyBlock,
+          resume,
+        });
+      },
+    };
+  };
+
+  try {
+    const page = settings ? await atPageSettings(settings) : null;
+    if (page?.failed) return fail(page.failed);
 
     // Already running: this is the next turn of a conversation in flight.
     if (!switchingModel && host.running(id)) {
@@ -156,16 +216,9 @@ export async function deliverTurn(
     }
 
     // No process yet: a new chat, or one being picked back up.
-    const resume = switchingModel ? null : chatSessionFor(host.state(id), held);
-
-    // Speaking into a chat whose record this page does not hold. One on screen
-    // is read first, so this turn's events do not fold onto a hole; one that
-    // is not is left alone, and opening it reads the record. A brand-new chat
-    // has no record, so it is simply ours.
-    if (!host.holds(id) && !stored) {
-      if (resume || held?.messages.length || held?.sessionId) await host.catchUp(id, held?.seq).catch(() => {});
-      else host.own(id);
-    }
+    const start = page
+      ? await page.start()
+      : () => host.invoke("chat_start_recorded", { key, prompt: text, turnId, safetyBlock });
 
     if (leadCurrent && !leadCurrent()) return fail(CHECKING_WITH_SERVER);
     // Only a turn that was there before this send may keep the composer busy
@@ -175,28 +228,7 @@ export async function deliverTurn(
     // Already running (another tab, a session that outlived a crash, or another
     // start still in progress): talk to it. A model switch never does.
     const outcome = await startOrSend({
-      start: () => host.invoke("chat_start", {
-        key,
-        cwd: launchCwd,
-        // Where the host may continue this chat when `cwd` has been removed
-        // and cannot be rebuilt (`chat_recover.rs`).
-        fallbackCwd: project.primary_path ?? null,
-        // The project's other folders, so the agent can reach all of it.
-        extraDirs: project.paths ?? [],
-        env: project.env ?? {},
-        agent: model.agent,
-        model: model.flag || null,
-        access,
-        effort,
-        lite,
-        images,
-        prompt: text,
-        handoff: handoff ?? null,
-        turnId,
-        safetyBlock,
-        // The agent picks its own context back up.
-        resume,
-      }),
+      start,
       send: switchingModel ? undefined : () => host.invoke("chat_send", { key, text, images, turnId, safetyBlock }),
       current: leadCurrent ?? undefined,
     });
@@ -204,10 +236,14 @@ export async function deliverTurn(
       if (switchingModel) host.handoffDone(id);
       return { ok: true };
     }
+    const tooOld = !page && said(outcome.error).includes("not available on this backend");
+    const error = tooOld ? SERVER_TOO_OLD : outcome.error;
     // A refusal is definite: the host has no session for this chat, so no live
-    // turn exists whatever the page believed.
-    const failed = fail(outcome.error, outcome.refused, outcome.refused ? false : wasRunning);
-    host.setRunning(id, false);
+    // turn exists whatever the page believed. The host's own words for a chat
+    // it will not start from its records are definite too: nothing was sent.
+    const refused = outcome.refused || (!page && said(error).includes(OPEN_IT));
+    const failed = fail(error, refused, refused ? false : wasRunning);
+    host.setRunning(id, safetyBlock && cardRefusal(error) ? wasRunning : false);
     return failed;
   } finally {
     host.sending.delete(turnId);
@@ -217,45 +253,28 @@ export async function deliverTurn(
 
 export type TargetFacts = {
   conversation: Conversation | undefined;
-  /** What this tab last ran the chat with. The stored row comes first. */
-  meta: ChatMetaEntry | undefined;
-  stateCwd: string | undefined;
   projects: readonly Workspace[];
   worker: boolean;
   completing: boolean;
   deleted: boolean;
-  lite: boolean;
   /** Set for the chat on screen: its pickers ARE its settings. */
   open: TurnSettings | null;
   leadToken: (agentId: string) => (() => boolean) | null;
 };
 
-/** What chat `id` is sent with, from that chat's own records, or why this page
- *  cannot say. Derived the way opening the chat derives it; never guessed. */
+/** Whether this page can send to chat `id`, and what it says about it. Only the
+ *  chat on screen has settings here; for any other the host's records speak. */
 export function turnTarget(id: string, facts: TargetFacts): { ok: true; target: TurnTarget } | { ok: false; reason: string } {
   const no = (reason: string) => ({ ok: false as const, reason });
   const held = facts.conversation;
   if (facts.deleted) return no("This chat was deleted, so it cannot be answered.");
   if (facts.worker) return no("This is a worker chat. It takes instructions through its main chat.");
-  if (!held) return no("This chat is not in this browser's list, so its settings are not known here.");
+  if (!held) return no("This chat is not in this browser's list, so it cannot be answered from here.");
   if (facts.completing) return no("This chat is being completed. Open it to answer.");
   const project = facts.projects.find((item) => item.id === held.projectId);
   if (!project) return no("This chat's project is not on this page. Open the chat to answer.");
-  if (!held.cwd && !facts.stateCwd) return no("This chat has no recorded folder yet. Open it to answer.");
-  let settings = facts.open;
-  if (!settings) {
-    const model = modelFromId(held.modelId ?? facts.meta?.modelId ?? null);
-    if (!model) return no("This chat has no recorded model. Open it to answer.");
-    const effort = (held.effort ?? facts.meta?.effort) as Effort | undefined;
-    settings = {
-      model,
-      access: accessFor(model.agent, (held.permission ?? facts.meta?.access ?? "read") as AccessLevel),
-      effort: effort ? effortFor(model.agent, effort) : undefined,
-      lite: facts.lite,
-    };
-  }
   const agent = leadThreadAgent(held) ?? (id.startsWith("lead-") ? id.slice(5) : null);
   const leadCurrent = agent ? facts.leadToken(agent) : null;
   if (agent && !leadCurrent) return no(CHECKING_WITH_SERVER);
-  return { ok: true, target: { id, project, settings, leadCurrent } };
+  return { ok: true, target: { id, project, settings: facts.open, leadCurrent } };
 }

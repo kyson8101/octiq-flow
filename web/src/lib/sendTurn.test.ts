@@ -3,7 +3,8 @@ import { modelFromId } from "./agentProviders";
 import type { Workspace } from "./appHelpers";
 import { emptyChat, type ChatState } from "./chat";
 import type { Conversation } from "./store";
-import { deliverTurn, turnTarget, type TargetFacts, type TurnHost, type TurnTarget } from "./sendTurn";
+import { deliverTurn, SERVER_TOO_OLD, turnTarget, type TargetFacts, type TurnHost, type TurnTarget } from "./sendTurn";
+import { STARTED_ELSEWHERE } from "./startOrSend";
 
 // Importing the real one opens a socket.
 vi.mock("./bridge", () => ({ bridge: { invoke: vi.fn(), on: () => () => {} } }));
@@ -25,6 +26,9 @@ const TARGET: TurnTarget = {
   settings: { model: MODEL, access: "auto", effort: "high", lite: false },
 };
 
+/** A chat this page is not showing: nothing of it is set here. */
+const ELSEWHERE: TurnTarget = { ...TARGET, settings: null };
+
 const TURN = { text: "go on", typed: "go on", images: [], attached: [], turnId: "t1", safetyBlock: "card-1" };
 
 function host(opts: { running?: boolean; onScreen?: boolean; holds?: boolean; held?: Conversation; fail?: Record<string, string> } = {}) {
@@ -33,6 +37,7 @@ function host(opts: { running?: boolean; onScreen?: boolean; holds?: boolean; he
   const running = new Set(opts.running ? ["other"] : []);
   const calls: [string, Record<string, unknown>][] = [];
   const recorded: Conversation[] = [];
+  const remember = vi.fn();
   const touched = { own: vi.fn(), catchUp: vi.fn(async () => {}), syncQueue: vi.fn(async () => {}) };
   const it: TurnHost = {
     invoke: async (command, args) => {
@@ -46,7 +51,7 @@ function host(opts: { running?: boolean; onScreen?: boolean; holds?: boolean; he
     holds: () => !!opts.holds,
     own: touched.own,
     catchUp: touched.catchUp,
-    remember: () => {},
+    remember,
     switching: () => undefined,
     handoffPending: () => false,
     handoffDone: () => {},
@@ -56,7 +61,7 @@ function host(opts: { running?: boolean; onScreen?: boolean; holds?: boolean; he
     sending: new Set(),
     syncQueue: touched.syncQueue,
   };
-  return { it, calls, recorded, states, running, ...touched };
+  return { it, calls, recorded, remember, states, running, ...touched };
 }
 
 describe("a turn for a named chat", () => {
@@ -122,27 +127,101 @@ describe("a turn for a named chat", () => {
   });
 });
 
-describe("the settings a named chat is sent with", () => {
+describe("a turn to a chat that is not on screen", () => {
+  it("names the chat and the words, and writes nothing of its settings", async () => {
+    const h = host();
+    expect(await deliverTurn(h.it, ELSEWHERE, TURN)).toEqual({ ok: true });
+    expect(h.calls).toEqual([["chat_start_recorded", {
+      key: "chat:other", prompt: "go on", turnId: "t1", safetyBlock: "card-1",
+    }]]);
+    expect(h.recorded).toEqual([]);
+    expect(h.remember).not.toHaveBeenCalled();
+    expect(h.states.other.messages).toHaveLength(1);
+    expect(h.running.has("other")).toBe(true);
+  });
+
+  it("a running one is sent to, still with no row written", async () => {
+    const h = host({ running: true });
+    expect(await deliverTurn(h.it, ELSEWHERE, TURN)).toEqual({ ok: true });
+    expect(h.calls.map(([command]) => command)).toEqual(["chat_send"]);
+    expect(h.recorded).toEqual([]);
+  });
+
+  it("an older server refuses, and the words are Not sent", async () => {
+    const h = host({ fail: { chat_start_recorded: "'chat_start_recorded' is not available on this backend" } });
+    expect(await deliverTurn(h.it, ELSEWHERE, TURN)).toEqual({ ok: false, reason: SERVER_TOO_OLD });
+    expect(h.calls.map(([command]) => command)).toEqual(["chat_start_recorded"]);
+    expect(h.states.other.messages[0]).toMatchObject({ delivery: "failed", hostFailed: true });
+    expect(h.running.has("other")).toBe(false);
+  });
+
+  it("the host's refusal from its records is Not sent, in its own words", async () => {
+    const why = "The server has no record of this chat's access level. Open the chat to answer.";
+    const h = host({ fail: { chat_start_recorded: why } });
+    expect(await deliverTurn(h.it, ELSEWHERE, TURN)).toEqual({ ok: false, reason: why });
+    expect(h.states.other.messages[0]).toMatchObject({ delivery: "failed", queueError: why });
+  });
+});
+
+describe("a turn for a safety card the host already has an answer for", () => {
+  it.each([
+    "This safety card was already answered, so nothing was sent.",
+    "This safety card is already being answered, so nothing was sent.",
+  ])("leaves no message to restore or send again: %s", async (why) => {
+    const h = host({ fail: { chat_start_recorded: why } });
+    expect(await deliverTurn(h.it, ELSEWHERE, TURN)).toEqual({ ok: false, reason: why });
+    expect(h.states.other.messages).toEqual([]);
+    expect(h.states.other.busy).toBe(false);
+    expect(h.running.has("other")).toBe(false);
+  });
+
+  it("leaves a running chat running", async () => {
+    const h = host({ running: true, fail: { chat_send: "This safety card was already answered, so nothing was sent." } });
+    await deliverTurn(h.it, TARGET, TURN);
+    expect(h.states.other.messages).toEqual([]);
+    expect(h.states.other.busy).toBe(true);
+    expect(h.running.has("other")).toBe(true);
+  });
+});
+
+describe("a start the host keeps refusing", () => {
+  it("ends as a restorable failure with nothing left busy", async () => {
+    vi.useFakeTimers();
+    try {
+      const h = host({ fail: { chat_start: "the agent is already running", chat_send: "no such chat" } });
+      const sent = deliverTurn(h.it, TARGET, TURN);
+      await vi.runAllTimersAsync();
+      expect(await sent).toEqual({ ok: false, reason: STARTED_ELSEWHERE });
+      expect(h.states.other.messages[0]).toMatchObject({ delivery: "failed", queueLost: true, hostFailed: true });
+      expect(h.states.other.busy).toBe(false);
+      expect(h.running.has("other")).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe("whether this page can send to a named chat", () => {
   const facts = (extra: Partial<TargetFacts> = {}): TargetFacts => ({
-    conversation: row(), meta: undefined, stateCwd: undefined, projects: [PROJECT],
-    worker: false, completing: false, deleted: false, lite: true, open: null, leadToken: () => null, ...extra,
+    conversation: row(), projects: [PROJECT],
+    worker: false, completing: false, deleted: false, open: null, leadToken: () => null, ...extra,
   });
 
-  it("are the chat's own record", () => {
-    const answer = turnTarget("other", facts());
-    expect(answer).toMatchObject({ ok: true, target: { id: "other", project: PROJECT, settings: { model: MODEL, access: "auto", effort: "high", lite: true } } });
+  it("says nothing of what a chat not on screen runs as, however its row reads", () => {
+    for (const held of [row({ permission: "full" }), row({ modelId: undefined, cwd: undefined })]) {
+      expect(turnTarget("other", facts({ conversation: held })))
+        .toMatchObject({ ok: true, target: { id: "other", project: PROJECT, settings: null } });
+    }
   });
 
-  it("are the pickers for the chat on screen", () => {
+  it("carries the pickers for the chat on screen", () => {
     const open = { model: MODEL, access: "read" as const, effort: "low" as const, lite: false };
     expect(turnTarget("other", facts({ open }))).toMatchObject({ ok: true, target: { settings: open } });
   });
 
-  it("are never guessed: each gap refuses with a reason", () => {
+  it("refuses with a reason what it cannot send at all", () => {
     for (const gap of [
       facts({ conversation: undefined }),
-      facts({ conversation: row({ modelId: undefined }) }),
-      facts({ conversation: row({ cwd: undefined }) }),
       facts({ projects: [] }),
       facts({ worker: true }),
       facts({ completing: true }),

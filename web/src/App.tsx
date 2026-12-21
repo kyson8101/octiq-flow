@@ -255,8 +255,9 @@ import {
   type ChatQueueState,
 } from "./lib/recovery";
 import { deliverTurn, type TurnHost } from "./lib/sendTurn";
+import { cardRefusal } from "./lib/safetyAnswer";
 import { ActionDrawer, WaitingEntry } from "./components/ActionDrawer";
-import { makeDrawerAbout, makeDrawerHandlers, noCardAbout, type DrawerPage } from "./lib/drawerPage";
+import { aboutRows, makeDrawerAbout, makeDrawerHandlers, noCardAbout, type AboutRow, type DrawerPage } from "./lib/drawerPage";
 import { WorkerRequests } from "./components/WorkerRequests";
 import type { CardSources } from "./lib/drawerCards";
 import { MessageQueueActions, reconcileQueueSnapshot, reclaimedMessage } from "./lib/messageQueue";
@@ -3850,6 +3851,8 @@ export default function App() {
           }
         },
       );
+      // A card the host says is taken is told so, not "the reply did not go".
+      if (!delivery.ok && safetyBlock && cardRefusal(delivery.reason)) throw new Error(delivery.reason);
       return delivery.ok;
     },
     // NOT `chats` and NOT `conversations` — both are read through their refs
@@ -4867,13 +4870,10 @@ export default function App() {
     turnId: userTurnId,
     facts: (id) => ({
       conversation: conversationsRef.current.find((c) => c.id === id),
-      meta: meta.current[id],
-      stateCwd: chatsRef.current[id]?.cwd,
       projects: [...workspaces, ...shelved],
       worker: isWorkerChat(id, chatParents),
       completing: completingChats.has(id),
       deleted: gone.current.has(id) || deletedChats.some((chat) => chat.id === id),
-      lite,
       // Only the chat on screen is set by the pickers.
       open: id === conversationId ? { model: choice, access, effort, lite } : null,
       leadToken,
@@ -4884,16 +4884,21 @@ export default function App() {
     () => ({ orchestration, asks, safetyBlocks, accessRequests, cleanupRequests, questions, handovers }),
     [orchestration, asks, safetyBlocks, accessRequests, cleanupRequests, questions, handovers],
   );
-  // Worked out only while the drawer is open: closed, it costs nothing.
+  // Worked out only while the drawer is open: closed, it costs nothing. A
+  // string, so a saved message that changes no heading redraws no card.
+  const drawerRows = useMemo(
+    () => drawerOpen ? aboutRows(conversations) : "[]",
+    [drawerOpen, conversations],
+  );
   const drawerAbout = useMemo(
     () => !drawerOpen ? noCardAbout : makeDrawerAbout({
-      conversations,
+      conversations: JSON.parse(drawerRows) as AboutRow[],
       projects: [...workspaces, ...shelved],
       tasks: orchestration.tasks,
       modelOf: (id) => meta.current[id]?.modelId,
       deleted: (id) => gone.current.has(id) || deletedChats.some((chat) => chat.id === id),
     }),
-    [drawerOpen, conversations, workspaces, shelved, orchestration.tasks, deletedChats],
+    [drawerOpen, drawerRows, workspaces, shelved, orchestration.tasks, deletedChats],
   );
   const pendingTasks = useMemo(() => pendingByTask(pendingList), [pendingList]);
   // Built by a module-level factory so no closure of the view keeps this render.
