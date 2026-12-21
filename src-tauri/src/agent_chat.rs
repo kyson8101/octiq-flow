@@ -303,6 +303,11 @@ fn record_delivery(key: &str, turn_id: Option<&str>, state: &str) -> Option<u64>
     if turn_id.starts_with(crate::orchestration::inbox::RECEIPT_PREFIX) {
         return None;
     }
+    // A `dispatched` line the record refuses, for a test of what that leaves.
+    #[cfg(test)]
+    if state == "dispatched" && crate::test_hook::taken("delivery.unwritten") {
+        return None;
+    }
     let mut event = json!({ "type": "octiq_user_turn_delivery", "uuid": turn_id, "state": state });
     crate::transcript::stamp(&mut event);
     let seq = crate::transcript::append(key, &event);
@@ -6818,7 +6823,8 @@ pub(crate) enum HostTurn {
 ///
 /// Read under the locks every hand-over of a queued turn is made under
 /// (the session table for a one-shot agent's, the session for a persistent
-/// one's). Under them a turn is in the queue, or being carried
+/// one's), and with the queue and the carried mark held over the read
+/// (`host_turn_records`). Under them a turn is in the queue, or being carried
 /// (`handoffs`), or its `dispatched` or `failed` line is in the record:
 /// never between two of those, where it would read as lost and be sent
 /// again.
@@ -6845,7 +6851,9 @@ pub(crate) fn host_turns(
         .into_iter()
         .map(|(id, turn)| -> Result<_, String> {
             let fate = match turn {
-                TurnRecord::Handed => HostTurn::Handed,
+                TurnRecord::Waiting | TurnRecord::InTransit | TurnRecord::Reached => {
+                    HostTurn::Handed
+                }
                 TurnRecord::TakenBack | TurnRecord::Lost => HostTurn::Gone,
                 TurnRecord::EnvelopeOnly => {
                     return Err(format!("Host turn {id} has only an envelope; its handover is uncertain. It has not been marked told or sent again. Check the conversation before retrying."));
@@ -6861,7 +6869,16 @@ pub(crate) fn host_turns(
 /// has to tell these apart.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TurnRecord {
-    Handed,
+    /// In the host's queue, being carried into the next process, or held as a
+    /// new process's first prompt.
+    Waiting,
+    /// Nothing says either way: this server handed it over, or its last line
+    /// is `starting` or `unknown`, and no line says it left for the agent. It
+    /// may be between leaving the queue and that line, or the line was never
+    /// written.
+    InTransit,
+    /// It left for the agent: a `dispatched` line, or the agent's own pickup.
+    Reached,
     /// The person took it back from the queue, or dismissed it.
     TakenBack,
     /// Marked not sent, or queued by a queue that no longer holds it.
@@ -6880,6 +6897,7 @@ pub(crate) fn host_turn_records(
     struct Seen {
         received: bool,
         taken_back: bool,
+        dispatched: bool,
         delivery: Option<String>,
     }
     let sessions = manager.sessions.lock().map_err(|e| e.to_string())?;
@@ -6888,6 +6906,11 @@ pub(crate) fn host_turn_records(
         Some(session) => Some(session.lock().map_err(|e| e.to_string())?),
         None => None,
     };
+    // Held over the read: what left the queue, or stopped being carried,
+    // before them has its line in the record already, and nothing leaves
+    // until it is read.
+    let handoffs = manager.handoffs.lock().map_err(|e| e.to_string())?;
+    let queued = manager.queued_turns.lock().map_err(|e| e.to_string())?;
     let mut seen: std::collections::BTreeMap<String, Seen> = Default::default();
     // A record that cannot be read is an error, never one that holds no
     // turn: that would read as "never handed over" and send it again.
@@ -6915,8 +6938,9 @@ pub(crate) fn host_turn_records(
                 seen.entry(id.to_string()).or_default();
             }
             Some("octiq_user_turn_delivery") => {
-                seen.entry(id.to_string()).or_default().delivery =
-                    event["state"].as_str().map(str::to_string);
+                let turn = seen.entry(id.to_string()).or_default();
+                turn.delivery = event["state"].as_str().map(str::to_string);
+                turn.dispatched |= event["state"] == "dispatched";
             }
             Some("octiq_user_turn_cancelled" | "octiq_user_turn_dismissed") => {
                 seen.entry(id.to_string()).or_default().taken_back = true;
@@ -6924,18 +6948,19 @@ pub(crate) fn host_turn_records(
             _ => {}
         }
     }
-    let carried = manager
-        .handoffs
-        .lock()
-        .map_err(|e| e.to_string())?
-        .contains(key);
-    let queued = manager.queued_turns.lock().map_err(|e| e.to_string())?;
+    #[cfg(test)]
+    crate::test_hook::reach("turns.read");
+    let carried = handoffs.contains(key);
     let waits = |id: &str| {
-        here == Some(id)
-            || carried
+        carried
             || queued
                 .get(key)
                 .is_some_and(|queue| queue.iter().any(|turn| turn.owns_turn_id(id)))
+    };
+    let first_prompt_held = |id: &str| {
+        _session.as_ref().is_some_and(|session| {
+            session.first_turn_held && session.user_turn_id.as_deref() == Some(id)
+        })
     };
     if let Some(here) = here.filter(|id| id.starts_with(prefix)) {
         seen.entry(here.to_string()).or_default();
@@ -6943,22 +6968,29 @@ pub(crate) fn host_turn_records(
     Ok(seen
         .into_iter()
         .map(|(id, turn)| {
-            let lost = !turn.received
-                && match turn.delivery.as_deref() {
-                    Some("failed") => true,
-                    Some("queued") => !waits(&id),
-                    _ => false,
-                };
-            // An envelope precedes the write. It is not a transport receipt:
-            // the failed-write line may itself have failed to append.
+            let ours = here == Some(id.as_str());
+            let delivery = turn.delivery.as_deref();
             let record = if turn.taken_back {
                 TurnRecord::TakenBack
-            } else if !turn.received && turn.delivery.is_none() && !waits(&id) {
-                TurnRecord::EnvelopeOnly
-            } else if lost {
+            } else if turn.received {
+                TurnRecord::Reached
+            } else if delivery == Some("failed") {
                 TurnRecord::Lost
+            } else if turn.dispatched && matches!(delivery, Some("dispatched" | "unknown")) {
+                TurnRecord::Reached
+            } else if waits(&id) || (ours && first_prompt_held(&id)) {
+                TurnRecord::Waiting
+            } else if ours {
+                TurnRecord::InTransit
             } else {
-                TurnRecord::Handed
+                match delivery {
+                    Some("queued") => TurnRecord::Lost,
+                    // An envelope precedes the write. It is not a transport
+                    // receipt: the failed-write line may itself have failed
+                    // to append.
+                    None => TurnRecord::EnvelopeOnly,
+                    Some(_) => TurnRecord::InTransit,
+                }
             };
             (id, record)
         })

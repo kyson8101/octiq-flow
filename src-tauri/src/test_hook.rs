@@ -16,12 +16,21 @@ pub(crate) fn at(point: &'static str, act: impl FnOnce() + 'static) {
 }
 
 pub(crate) fn reach(point: &'static str) {
-    let found = HOOKS.with(|hooks| {
+    if let Some(act) = take(point) {
+        act();
+    }
+}
+
+/// Whether this thread has a hook at `point`, used up by asking: for a place
+/// that is made to fail rather than to run something.
+pub(crate) fn taken(point: &'static str) -> bool {
+    take(point).is_some()
+}
+
+fn take(point: &'static str) -> Option<Box<dyn FnOnce()>> {
+    HOOKS.with(|hooks| {
         let mut hooks = hooks.borrow_mut();
         let at = hooks.iter().position(|(name, _)| *name == point)?;
         Some(hooks.remove(at).1)
-    });
-    if let Some(act) = found {
-        act();
-    }
+    })
 }

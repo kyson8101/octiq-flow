@@ -135,26 +135,6 @@ pub(crate) fn continue_origin(
     )
 }
 
-/// Whether the turn `turn_id` still waits in `key`'s queue.
-pub(crate) fn turn_is_queued(manager: &ChatManager, key: &str, turn_id: &str) -> bool {
-    manager.queued_turns.lock().is_ok_and(|queued| {
-        queued
-            .get(key)
-            .is_some_and(|queue| queue.iter().any(|turn| turn.owns_turn_id(turn_id)))
-    })
-}
-
-/// Whether the turn `turn_id` has not been handed over yet: it waits in
-/// `key`'s queue, or a queue of this chat is being carried into its next
-/// process.
-pub(crate) fn turn_is_pending(manager: &ChatManager, key: &str, turn_id: &str) -> bool {
-    manager
-        .handoffs
-        .lock()
-        .is_ok_and(|carried| carried.contains(key))
-        || turn_is_queued(manager, key, turn_id)
-}
-
 impl ChatManager {
     /// Whether this server has settings for `key` to start it again from.
     pub(crate) fn has_run(&self, key: &str) -> bool {

@@ -27,15 +27,18 @@
 //! - answered, not yet delivered: delivered after the restart;
 //! - inside the send (the chat's record may hold the message and nothing
 //!   about it), or written and the record not yet removed: the outcome is
-//!   sent again where the chat's record cannot show it was had;
+//!   sent again where the chat's record cannot show it left for the agent;
 //! - a Deny whose save failed, then a restart: the card is back, and nothing
 //!   was written either way.
 //!
 //! **Telling the outcome.** It is information only and names its proposal, so
-//! it is told once in normal running and possibly repeated after a crash
-//! inside the send, never lost. A message written to the agent settles the
-//! record in the same pass. One that waits in the queue keeps its record
-//! until it leaves:
+//! it is told once in normal running and possibly repeated after a crash or a
+//! line that could not be written, never lost. Only the chat's record saying
+//! the message left for the agent (`dispatched`, or the agent's pickup), or
+//! the person's own act, settles it; an empty queue never does
+//! (`host_turn_records` reads the queue and the record as one). A message
+//! that left the queue with no line about it is in transit: after
+//! `IN_TRANSIT_LIMIT` it is sent again, once. One that waits keeps its record:
 //! - the person takes it back from the queue: settled, not sent again;
 //! - `/clear`: the queue is thrown away and the message with it, settled;
 //! - Stop keeps the queue, so it keeps waiting;
@@ -53,7 +56,7 @@ use std::fs;
 use std::future::Future;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use futures_util::FutureExt;
@@ -212,17 +215,30 @@ struct Inner {
 
 #[derive(Default)]
 struct Delivering {
-    /// Turns this process queued and has not seen leave the queue.
-    handed: HashSet<String>,
+    /// Turns this server handed a chat and has no evidence of yet, each with
+    /// when it was first found in transit.
+    handed: HashMap<String, Option<Instant>>,
+    /// Proposals already sent again because a send's last line never came.
+    repeated: HashSet<String>,
     after: HashMap<String, Instant>,
 }
+
+/// How long a message may read as in transit before it is sent again. One that
+/// is queued, carried or held reads as waiting, however long that takes; this
+/// covers only the moment between leaving and its line.
+const IN_TRANSIT_LIMIT: Duration = Duration::from_secs(30);
 
 pub const OWED: &str = "the answered proposals";
 
 pub struct Proposals {
     path: PathBuf,
     inner: Mutex<Inner>,
+    /// Never held across a send.
     delivering: Mutex<Delivering>,
+    /// One delivery pass at a time.
+    passing: Mutex<()>,
+    /// One lock a chat, held while its message is sent or its `/clear` runs.
+    chats: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     /// The person has been told the store cannot be read, until it can.
     told_unreadable: AtomicBool,
 }
@@ -234,6 +250,8 @@ impl Proposals {
             path: profile.join(FILE),
             inner: Mutex::default(),
             delivering: Mutex::default(),
+            passing: Mutex::default(),
+            chats: Mutex::default(),
             told_unreadable: AtomicBool::new(false),
         }
     }
@@ -474,28 +492,53 @@ impl Proposals {
         Ok(())
     }
 
-    /// Run `clear`, the `/clear` of `chat_key`. An outcome this process had
-    /// queued in that chat is thrown away with the queue and counts as told;
-    /// one not yet sent is still owed, and a card still waiting stays. No
-    /// delivery pass runs in between, so the dropped message is never read
-    /// there as lost and sent again.
+    fn chat_lock(&self, chat_key: &str) -> Arc<Mutex<()>> {
+        let mut chats = self.chats.lock().unwrap_or_else(|e| e.into_inner());
+        chats.entry(chat_key.to_string()).or_default().clone()
+    }
+
+    fn record(&self, id: &str) -> Option<Record> {
+        let inner = self.lock().ok()?;
+        inner.records.iter().find(|r| r.id == id).cloned()
+    }
+
+    /// Run `clear`, the `/clear` of `chat_key`. An outcome this server handed
+    /// that chat and has no evidence of is thrown away with its queue and
+    /// counts as told; one not yet sent is still owed, and a card still
+    /// waiting stays. Nothing of this chat's is sent in between, so the
+    /// dropped message is never read there as lost and sent again.
+    ///
+    /// A chat with nothing stored here waits for nobody: only its own agent
+    /// can raise a proposal for it. Another chat's delivery is never waited
+    /// for.
     pub fn clearing(
         &self,
         chat_key: &str,
         clear: impl FnOnce() -> Result<(), String>,
     ) -> Result<(), String> {
-        let mut delivering = self.delivering.lock().map_err(|e| e.to_string())?;
-        clear()?;
-        let records = match self.lock() {
-            Ok(inner) => inner.records.clone(),
+        let stored = || match self.lock() {
+            Ok(inner) => inner
+                .records
+                .iter()
+                .filter(|r| r.chat_key == chat_key)
+                .cloned()
+                .collect(),
             // Nothing is queued from a store that was never read.
-            Err(_) => return Ok(()),
+            Err(_) => Vec::new(),
         };
-        for record in records.iter().filter(|r| r.chat_key == chat_key) {
-            if record
-                .turn()
-                .is_some_and(|turn| delivering.handed.remove(&turn))
-            {
+        if stored().is_empty() {
+            return clear();
+        }
+        let chat = self.chat_lock(chat_key);
+        let _own = chat.lock().map_err(|e| e.to_string())?;
+        clear()?;
+        for record in stored() {
+            let handed = record.turn().is_some_and(|turn| {
+                self.delivering
+                    .lock()
+                    .is_ok_and(|mut delivering| delivering.handed.remove(&turn).is_some())
+            });
+            if handed {
                 self.remove(&record.id);
             }
         }
@@ -782,6 +825,9 @@ pub(crate) fn decide(svc: &Services, id: &str, decision: Decision) -> Result<boo
     if !crate::chat_index::listed(&chat_id).map_err(unknown)? {
         return Err("The chat this card belongs to is in the trash, so nothing was applied. Restore the chat to answer.".into());
     }
+    // A trashing that lands after this check and before the answer is taken is
+    // accepted, as for the roster and the vault in `apply`: the person's Allow
+    // came first, and the window is one call.
     let Some(record) = svc.proposals.take(id, decision)? else {
         return Ok(false);
     };
@@ -887,9 +933,7 @@ fn saved_text(mut value: Value) -> String {
 /// Tell each lead how its answered proposals ended, and drop the proposals of
 /// chats that are gone for good. Run every few seconds.
 pub(crate) fn deliver(svc: &Services) {
-    // Held over the whole pass, and taken before the records are read:
-    // `cleared` cannot then run between what is read here and what is sent.
-    let Ok(mut delivering) = svc.proposals.delivering.lock() else {
+    let Ok(_pass) = svc.proposals.passing.lock() else {
         return;
     };
     let records = match svc.proposals.lock() {
@@ -917,64 +961,105 @@ pub(crate) fn deliver(svc: &Services) {
             }
             continue;
         }
+        // Nothing of this chat's is sent while its `/clear` runs, and what
+        // was read before one is read again.
+        let chat = svc.proposals.chat_lock(&record.chat_key);
+        let Ok(_own) = chat.lock() else {
+            continue;
+        };
+        let Some(record) = svc.proposals.record(&record.id) else {
+            continue;
+        };
         let Some(turn) = record.turn() else {
             continue;
         };
-        if delivering
-            .after
-            .get(&record.id)
-            .is_some_and(|after| Instant::now() < *after)
-        {
-            continue;
-        }
-        if let Err(why) = tell(svc, &mut delivering, &record, &turn) {
-            eprintln!("[proposals] {} not delivered yet: {why}", record.id);
+        if svc.proposals.delivering.lock().map_or(true, |delivering| {
             delivering
                 .after
-                .insert(record.id.clone(), Instant::now() + RETRY_DELIVERY);
+                .get(&record.id)
+                .is_some_and(|after| Instant::now() < *after)
+        }) {
+            continue;
+        }
+        if let Err(why) = tell(svc, &record, &turn) {
+            eprintln!("[proposals] {} not delivered yet: {why}", record.id);
+            if let Ok(mut delivering) = svc.proposals.delivering.lock() {
+                delivering
+                    .after
+                    .insert(record.id.clone(), Instant::now() + RETRY_DELIVERY);
+            }
         }
     }
 }
 
 /// One answered proposal's turn in a pass. An error is tried again later.
-fn tell(
-    svc: &Services,
-    delivering: &mut Delivering,
-    record: &Record,
-    turn: &str,
-) -> Result<(), String> {
-    let queued_here = delivering.handed.contains(turn);
-    let here = queued_here.then_some(turn);
-    let fate = crate::agent_chat::host_turn_records(&svc.chats, &record.chat_key, turn, here)?
-        .get(turn)
-        .copied();
+///
+/// The proposal is settled on the record saying its message left for the agent,
+/// or that the person took it back, and on nothing else: not an empty queue,
+/// and not the answer of the call that sent it.
+fn tell(svc: &Services, record: &Record, turn: &str) -> Result<(), String> {
+    let proposals = &svc.proposals;
+    let delivering = || proposals.delivering.lock().map_err(|e| e.to_string());
+    let read = |here: bool| -> Result<Option<TurnRecord>, String> {
+        let here = here.then_some(turn);
+        let turns = crate::agent_chat::host_turn_records(&svc.chats, &record.chat_key, turn, here)?;
+        Ok(turns.get(turn).copied())
+    };
+    let here = delivering()?.handed.contains_key(turn);
+    let mut fate = read(here)?;
+    if fate.is_none() {
+        match hand_over(svc, record, turn, &told_as(record))? {
+            // Written, queued, or a process started that may still be holding
+            // it: the record says which.
+            Woken::Handed | Woken::Queued => {
+                delivering()?.handed.insert(turn.to_string(), None);
+                fate = read(true)?;
+            }
+            // Not listed. A trashed chat is kept for a restore.
+            Woken::Gone => {
+                if let Ok(false) = crate::chat_index::has_row(record.chat_id()) {
+                    proposals.remove(&record.id);
+                }
+                return Ok(());
+            }
+            Woken::Later(why) => return Err(why),
+        }
+    }
+    #[cfg(test)]
+    crate::test_hook::reach("tell.read");
     match fate {
-        // Still behind a running turn: kept until it leaves the queue.
-        Some(TurnRecord::Handed)
-            if crate::agent_chat::turn_is_pending(&svc.chats, &record.chat_key, turn) => {}
-        // It left the queue for the agent, or the person took it back.
-        Some(TurnRecord::Handed | TurnRecord::TakenBack) => svc.proposals.remove(&record.id),
-        // Dropped with a queue or a failed write, or a crash inside the send
-        // left the envelope alone: the agent may not have it, so it is sent
-        // again under a new id.
-        Some(TurnRecord::Lost | TurnRecord::EnvelopeOnly) => {
-            svc.proposals.resend(&record.id)?;
-            delivering.handed.remove(turn);
-            // A queue this process just lost is not filled again at once.
-            if queued_here {
-                return Err("the queued message was dropped before the agent had it".into());
+        None => {}
+        Some(TurnRecord::Waiting) => {
+            if let Some(since) = delivering()?.handed.get_mut(turn) {
+                *since = None;
             }
         }
-        None => match hand_over(svc, record, turn, &told_as(record))? {
-            // Written: settled in this pass. The chat's record is not asked
-            // again, so `/clear` cannot bring the message back.
-            Woken::Handed => svc.proposals.remove(&record.id),
-            Woken::Queued => {
-                delivering.handed.insert(turn.to_string());
+        Some(TurnRecord::Reached | TurnRecord::TakenBack) => {
+            delivering()?.handed.remove(turn);
+            proposals.remove(&record.id);
+        }
+        // Sent again once, when the line is overdue. A second send whose line
+        // never comes either is held, not repeated: a restart or `/clear`
+        // ends it.
+        Some(TurnRecord::InTransit) => {
+            let mut delivering = delivering()?;
+            let since = *delivering
+                .handed
+                .entry(turn.to_string())
+                .or_default()
+                .get_or_insert_with(Instant::now);
+            if since.elapsed() >= IN_TRANSIT_LIMIT && !delivering.repeated.contains(&record.id) {
+                proposals.resend(&record.id)?;
+                delivering.repeated.insert(record.id.clone());
+                delivering.handed.remove(turn);
             }
-            Woken::Gone => svc.proposals.remove(&record.id),
-            Woken::Later(why) => return Err(why),
-        },
+        }
+        Some(TurnRecord::Lost | TurnRecord::EnvelopeOnly) => {
+            proposals.resend(&record.id)?;
+            if delivering()?.handed.remove(turn).is_some() {
+                return Err("the message was dropped before the agent had it".into());
+            }
+        }
     }
     Ok(())
 }
@@ -1003,14 +1088,7 @@ fn hand_over(svc: &Services, record: &Record, turn: &str, message: &str) -> Resu
     match (&woken, &record.origin) {
         (Woken::Later(_), Some(origin)) if !svc.chats.has_run(&record.chat_key) => {
             crate::agent_chat::resume_saved(svc.chats.clone(), origin, message.into(), turn.into())
-                .map(|()| {
-                    // It waits instead when the chat was started meanwhile.
-                    if crate::agent_chat::turn_is_queued(&svc.chats, &record.chat_key, turn) {
-                        Woken::Queued
-                    } else {
-                        Woken::Handed
-                    }
-                })
+                .map(|()| Woken::Handed)
         }
         _ => Ok(woken),
     }

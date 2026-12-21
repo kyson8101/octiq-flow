@@ -1368,6 +1368,227 @@ fn clear_leaves_an_unsent_outcome_and_a_waiting_card() {
     assert_eq!(held(&fix), 1, "the second waits behind the first");
 }
 
+/// The wait for a message's last line, over. The pass before this one must
+/// have found it in transit.
+fn overdue(fix: &Fix, id: &str) {
+    let turn = turn_of(fix, id);
+    let mut delivering = fix.svc.proposals.delivering.lock().unwrap();
+    let since = delivering
+        .handed
+        .get_mut(&turn)
+        .expect("held as handed over");
+    assert!(since.is_some(), "found in transit, so timed");
+    *since = Instant::now().checked_sub(IN_TRANSIT_LIMIT);
+}
+
+/// What an idle chat's agent hears over a few passes.
+fn heard_after(fix: &Fix) -> String {
+    use std::io::Read;
+    let (_child, mut heard) = fix
+        .svc
+        .chats
+        .test_hold_heard(&fix.chat, ChatAgent::Claude, false);
+    for _ in 0..4 {
+        pass(fix);
+    }
+    fix.svc.chats.test_finish(&fix.chat);
+    let mut said = String::new();
+    heard.read_to_string(&mut said).unwrap();
+    said
+}
+
+#[test]
+fn a_queued_outcome_dropped_while_its_receipt_is_read_is_still_owed() {
+    let fix = Fix::new();
+    queued(&fix);
+    let (chats, key) = (fix.svc.chats.clone(), fix.chat.clone());
+    crate::test_hook::at("tell.read", move || {
+        crate::agent_chat::chat_stop_impl(&chats, key).unwrap();
+    });
+    pass(&fix);
+    assert_eq!(held(&fix), 1, "it was read as waiting");
+    let said = heard_after(&fix);
+    assert!(said.contains("Declined"), "{said}");
+    assert_eq!(held(&fix), 0);
+}
+
+#[test]
+fn the_queue_cannot_move_while_the_record_is_read() {
+    let fix = Fix::new();
+    queued(&fix);
+    let chats = fix.svc.chats.clone();
+    let looked = std::rc::Rc::new(std::cell::Cell::new(false));
+    let seen = looked.clone();
+    crate::test_hook::at("turns.read", move || {
+        assert!(chats.test_queue_is_held());
+        seen.set(true);
+    });
+    pass(&fix);
+    assert!(looked.get());
+    fix.svc.chats.test_end(&fix.chat);
+}
+
+#[test]
+fn a_turn_that_left_the_queue_with_no_line_yet_is_neither_told_nor_lost() {
+    let fix = Fix::new();
+    let id = queued(&fix);
+    let turn = turn_of(&fix, &id);
+    fix.svc.chats.test_drop_queued(&fix.chat);
+    pass(&fix);
+    pass(&fix);
+    assert_eq!(held(&fix), 1, "not told");
+    assert_eq!(turn_of(&fix, &id), turn, "not lost");
+    assert_eq!(messages(&fix.chat, &id).len(), 1);
+    let read = |here| {
+        crate::agent_chat::host_turn_records(&fix.svc.chats, &fix.chat, &turn, here)
+            .unwrap()
+            .remove(&turn)
+    };
+    assert_eq!(read(Some(turn.as_str())), Some(TurnRecord::InTransit));
+    fix.svc.chats.test_end(&fix.chat);
+}
+
+#[test]
+fn a_held_first_prompt_waits_however_long() {
+    let fix = Fix::new();
+    let (action, args) = lessons();
+    let id = fix.pending(action, args);
+    assert!(fix.answer(&id, Decision::Deny));
+    envelope_only(&fix, &id);
+    let turn = turn_of(&fix, &id);
+    let _child = fix.svc.chats.test_hold(&fix.chat, ChatAgent::Claude, true);
+    fix.svc.chats.test_hold_first_turn(&fix.chat, &turn);
+    fix.svc
+        .proposals
+        .delivering
+        .lock()
+        .unwrap()
+        .handed
+        .insert(turn.clone(), Instant::now().checked_sub(IN_TRANSIT_LIMIT));
+    pass(&fix);
+    assert_eq!(held(&fix), 1);
+    assert_eq!(turn_of(&fix, &id), turn, "not sent again");
+    fix.svc.chats.test_end(&fix.chat);
+}
+
+#[test]
+fn a_send_whose_last_line_is_never_written_is_sent_again_once() {
+    let mut fix = Fix::new();
+    let (action, args) = lessons();
+    let id = fix.pending(action, args);
+    assert!(fix.answer(&id, Decision::Deny));
+    let _child = fix.svc.chats.test_hold(&fix.chat, ChatAgent::Claude, false);
+    crate::test_hook::at("delivery.unwritten", || {});
+    pass(&fix);
+    pass(&fix);
+    assert_eq!(held(&fix), 1, "the send's own answer settles nothing");
+    assert_eq!(messages(&fix.chat, &id).len(), 1, "not yet overdue");
+
+    overdue(&fix, &id);
+    crate::test_hook::at("delivery.unwritten", || {});
+    // The stand-in's turn is over, so the next send is written, not queued.
+    fix.svc.chats.test_busy(&fix.chat, false);
+    pass(&fix);
+    pass(&fix);
+    pass(&fix);
+    assert_eq!(messages(&fix.chat, &id).len(), 2);
+    assert_eq!(held(&fix), 1);
+    overdue(&fix, &id);
+    pass(&fix);
+    pass(&fix);
+    assert_eq!(messages(&fix.chat, &id).len(), 2, "once, not for ever");
+    assert_eq!(held(&fix), 1, "and not dropped");
+
+    // After a restart the record holds an envelope alone.
+    fix.svc.chats.test_end(&fix.chat);
+    fix.restart();
+    passes_after(&fix);
+    assert_eq!(messages(&fix.chat, &id).len(), 3);
+    assert_eq!(held(&fix), 0);
+}
+
+#[test]
+fn a_queued_turn_with_no_last_line_is_sent_again_once_after_a_restart() {
+    let mut fix = Fix::new();
+    let id = queued(&fix);
+    fix.svc.chats.test_drop_queued(&fix.chat);
+    fix.svc.chats.test_end(&fix.chat);
+    fix.restart();
+    passes_after(&fix);
+    assert_eq!(messages(&fix.chat, &id).len(), 2);
+    assert_eq!(held(&fix), 0);
+}
+
+#[test]
+fn a_turn_left_unknown_by_an_ended_process_is_sent_again_once() {
+    let mut fix = Fix::new();
+    let id = queued(&fix);
+    fix.svc.chats.test_drop_queued(&fix.chat);
+    crate::agent_chat::record_chat_event(
+        &fix.chat,
+        json!({
+            "type": "octiq_user_turn_delivery",
+            "uuid": turn_of(&fix, &id),
+            "state": "unknown",
+        }),
+    );
+    fix.svc.chats.test_end(&fix.chat);
+    fix.restart();
+    passes_after(&fix);
+    assert_eq!(messages(&fix.chat, &id).len(), 1, "not yet overdue");
+    assert_eq!(held(&fix), 1);
+    overdue(&fix, &id);
+    passes_after(&fix);
+    assert_eq!(messages(&fix.chat, &id).len(), 2);
+    assert_eq!(held(&fix), 0);
+}
+
+#[test]
+fn clear_in_another_chat_does_not_wait_for_a_delivery() {
+    let fix = Fix::new();
+    queued(&fix);
+    // One chat with nothing stored, and one with a card of its own.
+    let bare = format!("chat:bare-{}", uuid::Uuid::new_v4());
+    let carded = format!("chat:carded-{}", uuid::Uuid::new_v4());
+    list_chat(&bare);
+    list_chat(&carded);
+    {
+        let mut inner = fix.svc.proposals.lock().unwrap();
+        let mut card = inner.records[0].clone();
+        card.id = "another".into();
+        card.chat_key = carded.clone();
+        inner.records.push(card);
+    }
+    let (paused, at_read) = std::sync::mpsc::channel::<()>();
+    let (go, on) = std::sync::mpsc::channel::<()>();
+    let (cleared, done) = std::sync::mpsc::channel();
+    let process = crate::profile::this_process();
+    std::thread::scope(|scope| {
+        let (process, svc) = (&process, &fix.svc);
+        scope.spawn(move || {
+            let _process = process.join();
+            crate::test_hook::at("tell.read", move || {
+                paused.send(()).unwrap();
+                let _ = on.recv_timeout(Duration::from_secs(20));
+            });
+            deliver(svc);
+        });
+        at_read.recv().unwrap();
+        scope.spawn(move || {
+            let _process = process.join();
+            for key in [bare, carded] {
+                let forgot = crate::dispatch::dispatch(svc, "chat_forget", json!({ "key": key }));
+                let _ = cleared.send(forgot.is_ok());
+            }
+        });
+        let first = done.recv_timeout(Duration::from_secs(5));
+        let second = done.recv_timeout(Duration::from_secs(5));
+        go.send(()).unwrap();
+        assert_eq!((first, second), (Ok(true), Ok(true)));
+    });
+    fix.svc.chats.test_end(&fix.chat);
+}
+
 fn unreadable_notices(chat: &str) -> usize {
     crate::transcript::since(chat, 0)
         .into_iter()
