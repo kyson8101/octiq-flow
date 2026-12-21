@@ -257,9 +257,11 @@ async function desktop(browser, name, out) {
   assert.equal(bar.y, top.y + top.h, "the action bar is directly under the top bar");
   assert.equal(strip.y, bar.y + bar.h, "the usage row is directly under the action bar");
 
-  // The top bar: the page's name and status, and no action.
-  assert.equal(await page.locator(".topbar button:not(.topbar-nav):not(.workflow-title-toggle):not(.chat-workflow-views button)").count(), 0,
-    "no action is left in the top bar");
+  // The top bar: the page's name and status, and no action of the page. The one
+  // entry there is about all chats (docs/agents/action-drawer.md).
+  assert.equal(await page.locator(".topbar button:not(.topbar-nav):not(.workflow-title-toggle):not(.chat-workflow-views button):not(.waiting-entry)").count(), 0,
+    "no action of the page is left in the top bar");
+  assert.equal(await page.locator(".topbar .waiting-entry").count(), 1, "the waiting entry is in the top bar");
   assert.equal(await page.locator(".topbar .usage, .topbar .mobile-actions").count(), 0);
 
   // Every action is a button with an icon and an accessible name, in one line.

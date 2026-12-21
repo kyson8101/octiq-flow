@@ -11,8 +11,11 @@ against desktop (`lib/media` `MOBILE`), never the operating system: a
 narrow Windows window gets the phone's layout.
 
 - **The top bar** (48px): the project, the title and the status. A run's
-  title may wrap to two lines there. No action is in it. Two things are
-  still at its end, both on a phone only: the way back from the chat list
+  title may wrap to two lines there. No action of the page is in it. One
+  entry is at its end on every page and width: what is waiting on the person
+  (`WaitingEntry`, `docs/agents/action-drawer.md`). It is there because it is
+  about all chats and not about the page; do not add another. Two more things
+  are at the end on a phone only: the way back from the chat list
   (`Return to chat`), and the usage number on a page that has no action bar.
 - **The action bar** (`components/ActionBar`, 36px; 45px on a phone): every
   action for what is on screen, each an icon-only button from
