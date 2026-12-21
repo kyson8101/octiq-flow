@@ -216,6 +216,28 @@ describe("what a chat runs as", () => {
     elements(await opened.app.settle())
       .flatMap((element) => (element.props as any)?.notices ?? (element.props as any)?.chat?.notices ?? []);
 
+  it("never saves the old agent's late session beside another provider's model", async () => {
+    const opened = await openAt({});
+    host.answers.team_leads = () => [];
+    host.emit("team-changed", null);
+    await say(opened, "a first turn");
+    let ended!: () => void;
+    host.answers.chat_retarget = () => new Promise<void>((resolve) => { ended = resolve; });
+    const codex = MODELS.find((model) => model.agent === "codex")!;
+    (await opened.composer()).onChoice(codex);
+    await written(opened);
+    expect(of("chat_retarget")).toEqual([{ key }]);
+
+    // The old agent finishes a turn while it is being ended.
+    host.emit("chat-event", { key, event: { type: "system", subtype: "init", session_id: "claude-late" } });
+    host.emit("chat-event", { key, event: { type: "assistant", message: { id: "late", role: "assistant", content: [{ type: "text", text: "done" }] } } });
+    await written(opened);
+    expect(row()).toMatchObject({ modelId: codex.id, latestResponse: "done", sessionId: null });
+    ended();
+    await written(opened);
+    expect(row()).toMatchObject({ modelId: codex.id, sessionId: null });
+  });
+
   it("shows a level changed elsewhere and sends the next choice against it", async () => {
     const opened = await openAt({ access: "full" });
     expect((await opened.composer()).access).toBe("full");

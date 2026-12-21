@@ -237,6 +237,48 @@ fn retargeting_ends_the_agent_and_keeps_conversation_permissions() {
 }
 
 #[test]
+fn a_save_never_puts_a_session_beside_another_providers_model() {
+    let m = ChatManager::default();
+    let start = |session: &str| StartContext {
+        defaults: None,
+        cwd: "/tmp".into(),
+        agent: ChatAgent::Claude,
+        model: None,
+        access: Some(Access::Auto),
+        extra_dirs: None,
+        env: None,
+        effort: None,
+        lite: None,
+        session_id: Some(session.into()),
+    };
+    let saved = |model: &str, session: &str| {
+        let mut meta: crate::chat_index::ChatMeta = serde_json::from_value(json!({
+            "id": "pair-chat", "projectId": "p", "title": "t", "modelId": model,
+            "sessionId": session, "createdAt": 1, "updatedAt": 1,
+        }))
+        .unwrap();
+        m.keep_session_pair(&mut meta);
+        meta.session_id
+    };
+    m.remember_start("chat:pair-chat", start("claude-s"));
+    // Held while the old agent is still being ended, and after it was.
+    for ended in [false, true] {
+        if ended {
+            chat_retarget_impl(&m, "chat:pair-chat".into()).unwrap();
+        }
+        assert_eq!(saved("codex:default", "claude-s"), None);
+        assert_eq!(
+            saved("claude:default", "claude-s").as_deref(),
+            Some("claude-s")
+        );
+        assert_eq!(
+            saved("codex:default", "codex-s").as_deref(),
+            Some("codex-s")
+        );
+    }
+}
+
+#[test]
 fn a_restart_keeps_what_stopping_would_drop() {
     // The whole reason this is not `chat_stop_impl`. Stopping forgets the
     // standing permissions and the access level because the person said

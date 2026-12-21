@@ -28,7 +28,7 @@ export function foldAntigravity(
   const mine = !speaker && !parent;
   if (read.kind === "session") {
     if (!mine) return state;
-    return { ...state, sessionId: read.id };
+    return { ...state, sessionId: read.id, sessionAgent: "antigravity" };
   }
 
   if (read.kind === "turn") {

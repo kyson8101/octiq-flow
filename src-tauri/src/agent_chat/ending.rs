@@ -56,11 +56,23 @@ pub fn chat_retarget_impl(manager: &ChatManager, key: String) -> Result<(), Stri
     }
     cancel_auto_resume(manager, &key, "cancelled when the agent changed");
     end_process(manager, &key)?;
-    manager
+    let ended = manager
         .starts
         .lock()
         .map_err(|e| e.to_string())?
         .remove(&key);
+    if let Some(StartContext {
+        agent,
+        session_id: Some(session),
+        ..
+    }) = ended
+    {
+        manager
+            .retired_sessions
+            .lock()
+            .map_err(|e| e.to_string())?
+            .insert((key.clone(), session), agent);
+    }
     // Forgotten in the ledger's memory whether or not that is saved: the
     // old provider's settings must not resume the chat after its process
     // was ended for another.

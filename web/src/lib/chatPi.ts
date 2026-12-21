@@ -24,7 +24,7 @@ export function foldPi(
 ): ChatState {
   if (read.kind === "session") {
     if (parent || speaker) return state;
-    return { ...state, sessionId: read.id, cwd: read.cwd || state.cwd };
+    return { ...state, sessionId: read.id, sessionAgent: "pi", cwd: read.cwd || state.cwd };
   }
 
   if (read.kind === "turn") return codexTurnStarted(state, event, parent, speaker, now);

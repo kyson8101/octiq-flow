@@ -14,6 +14,7 @@ import { cardRefusal } from "./safetyAnswer";
 import { startOrSend } from "./startOrSend";
 import { rewriteConversation, shortTitle, type Conversation } from "./store";
 import type { LaunchPlan } from "./taskEnvironment";
+import { rowSession } from "./rowSession";
 
 export type TurnSettings = { model: ModelChoice; access: AccessLevel; effort: Effort | undefined; lite: boolean };
 
@@ -146,7 +147,7 @@ export async function deliverTurn(
       title: held?.title ?? shortTitle(message.typed),
       latestResponse: held?.latestResponse,
       customTitle: held?.customTitle,
-      sessionId: host.state(id)?.sessionId ?? held?.sessionId,
+      sessionId: rowSession(switchingModel, model.id, host.state(id), held?.sessionId),
       cwd: prepared.error ? held?.cwd : launchCwd,
       messages: stored ? held.messages : host.state(id)?.messages ?? held?.messages ?? [],
       modelId: model.id,

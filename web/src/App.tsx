@@ -257,6 +257,7 @@ import {
   type ChatQueueState,
 } from "./lib/recovery";
 import { deliverTurn, type TurnHost } from "./lib/sendTurn";
+import { rowSession } from "./lib/rowSession";
 import { cardRefusal } from "./lib/safetyAnswer";
 import { ActionDrawer, WaitingEntry } from "./components/ActionDrawer";
 import { aboutRows, makeDrawerAbout, makeDrawerHandlers, noCardAbout, type AboutRow, type DrawerPage } from "./lib/drawerPage";
@@ -1950,7 +1951,7 @@ export default function App() {
             title: chatName(before?.title, s.messages, before?.customTitle),
             latestResponse: latestAgentResponse(s.messages)?.text ?? before?.latestResponse,
             customTitle: before?.customTitle,
-            sessionId: s.sessionId ?? before?.sessionId,
+            sessionId: rowSession(pendingModelHandoffs.current.has(id), info.modelId, s, before?.sessionId),
             recordGeneration: catchUp.current.generation(keyFor(id)) ?? before?.recordGeneration,
             cwd: s.cwd ?? before?.cwd,
             messages: s.messages,
@@ -4263,8 +4264,10 @@ export default function App() {
       }
 
       const id = conversationId;
-      const oldSessionId = chatsRef.current[id]?.sessionId ??
-        conversationsRef.current.find((conversation) => conversation.id === id)?.sessionId;
+      const oldSessionId = rowSession(
+        pendingModelHandoffs.current.has(id), previous.id, chatsRef.current[id],
+        conversationsRef.current.find((conversation) => conversation.id === id)?.sessionId,
+      );
       pendingModelHandoffs.current.add(id);
       // The screen lets go of the session, so the next words go with a handoff.
       // The row keeps it for its own provider: a turn started from the row
@@ -4811,7 +4814,7 @@ export default function App() {
     const activity: Conversation = {
       ...(held ?? {}), id, projectId: project.id, title: held?.title ?? shortTitle(objective),
       cwd: held?.cwd ?? chatsRef.current[id]?.cwd ?? project.primary_path,
-      sessionId: pendingModelHandoffs.current.has(id) ? undefined : chatsRef.current[id]?.sessionId ?? held?.sessionId,
+      sessionId: rowSession(pendingModelHandoffs.current.has(id), choice.id, chatsRef.current[id], held?.sessionId),
       messages: chatsRef.current[id]?.messages ?? held?.messages ?? [], modelId: choice.id, permission: access, effort,
       createdAt: held?.createdAt ?? now, updatedAt: now,
     };

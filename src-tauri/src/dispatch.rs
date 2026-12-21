@@ -1402,10 +1402,14 @@ pub fn dispatch(svc: &Services, cmd: &str, args: Value) -> Result<Value, String>
             arg(&args, "agent")?,
             arg(&args, "sessionId")?,
         )),
-        "chat_index_save" => unit(crate::agent_chat::chat_index_save_from_page(
-            arg(&args, "meta")?,
-            arg::<Option<bool>>(&args, "keepsSettings")?.unwrap_or(false),
-        )),
+        "chat_index_save" => {
+            let mut meta: crate::chat_index::ChatMeta = arg(&args, "meta")?;
+            svc.chats.keep_session_pair(&mut meta);
+            unit(crate::agent_chat::chat_index_save_from_page(
+                meta,
+                arg::<Option<bool>>(&args, "keepsSettings")?.unwrap_or(false),
+            ))
+        }
         "chat_set_agent_title" => to_value(crate::agent_chat::chat_set_agent_title(
             arg(&args, "chatId")?,
             arg(&args, "title")?,

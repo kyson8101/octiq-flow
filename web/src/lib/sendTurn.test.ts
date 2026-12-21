@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { modelFromId } from "./agentProviders";
 import type { Workspace } from "./appHelpers";
-import { emptyChat, type ChatState } from "./chat";
+import { emptyChat, reduceChat, type ChatState } from "./chat";
 import type { Conversation } from "./store";
 import { deliverTurn, SERVER_TOO_OLD, turnTarget, type TargetFacts, type TurnHost, type TurnTarget } from "./sendTurn";
 import { STARTED_ELSEWHERE } from "./startOrSend";
@@ -65,6 +65,15 @@ function host(opts: { running?: boolean; onScreen?: boolean; holds?: boolean; he
 }
 
 describe("a turn for a named chat", () => {
+  it("a send after a change of provider records no session the old agent reported late", async () => {
+    const h = host({ holds: true, held: row({ sessionId: undefined, modelId: "codex:default" }) });
+    h.states.other = reduceChat(emptyChat(), { type: "system", subtype: "init", session_id: "claude-late" });
+    h.it.handoffPending = () => true;
+    const codex = modelFromId("codex:default")!;
+    await deliverTurn(h.it, { ...TARGET, settings: { ...TARGET.settings!, model: codex } }, TURN);
+    expect(h.recorded[0]).toMatchObject({ modelId: "codex:default", sessionId: undefined });
+  });
+
   it("a running chat is sent to under its own key, with the card it answers", async () => {
     const h = host({ running: true });
     expect(await deliverTurn(h.it, TARGET, TURN)).toEqual({ ok: true });

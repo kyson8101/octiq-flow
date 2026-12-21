@@ -1113,6 +1113,9 @@ pub struct ChatManager {
     /// How each running agent was last started — see `StartContext`. Keyed by
     /// process key, so each chat resumes independently.
     starts: Mutex<HashMap<String, StartContext>>,
+    /// The sessions of agents a retarget ended, by chat and session id. A page
+    /// that had one can still save it. In memory only.
+    retired_sessions: Mutex<HashMap<(String, String), ChatAgent>>,
     /// Serializes native-id I/O with /clear, independently of process locks.
     /// Stop/interrupt never take this gate. Weak entries are swept in batches.
     native_writes: Mutex<HashMap<String, std::sync::Weak<Mutex<()>>>>,
@@ -1684,6 +1687,40 @@ impl ChatManager {
 
     fn start_context(&self, session_key: &str) -> Option<StartContext> {
         self.starts.lock().ok()?.get(session_key).cloned()
+    }
+
+    /// Takes out of a page's save a session this host knows belongs to another
+    /// provider than the model beside it: an agent that finishes while its
+    /// chat's model is being changed still reports its session to the page.
+    /// The row keeps the session it has, if that is the picked provider's.
+    pub(crate) fn keep_session_pair(&self, meta: &mut crate::chat_index::ChatMeta) {
+        let provider = |model: Option<&str>| {
+            model
+                .and_then(crate::orchestration::parse_model_id)
+                .map(|(agent, _)| agent)
+        };
+        let (Some(picked), Some(session)) =
+            (provider(meta.model_id.as_deref()), meta.session_id.clone())
+        else {
+            return;
+        };
+        let key = format!("chat:{}", meta.id);
+        let foreign = |agent: ChatAgent| agent != picked;
+        let started = self.start_context(&key).is_some_and(|start| {
+            start.session_id.as_deref() == Some(session.as_str()) && foreign(start.agent)
+        });
+        let retired = self.retired_sessions.lock().is_ok_and(|retired| {
+            retired
+                .get(&(key, session))
+                .is_some_and(|agent| foreign(*agent))
+        });
+        if started || retired {
+            meta.session_id = crate::chat_index::find(&meta.id)
+                .ok()
+                .flatten()
+                .filter(|row| provider(row.model_id.as_deref()) == Some(picked))
+                .and_then(|row| row.session_id);
+        }
     }
 
     /// The folders a chat works in, the working directory first: where a Pi
