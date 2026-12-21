@@ -257,16 +257,99 @@ fn a_changed_model_is_refused_for_a_plain_chat_and_left_to_the_start_for_a_regis
         "the row's level, not the agent's"
     );
     assert_eq!(read.resume.as_deref(), Some("s-1"));
+
+    // Its own start hands over the history, so no session is no refusal.
+    said(&registered, "remember 37");
+    crate::chat_index::forget_sessions(&registered.key, vec!["s-1".into()]).unwrap();
+    let read = settings(&w.svc.chats, &w.svc.workspaces, &registered.key).unwrap();
+    assert_eq!(read.resume, None);
+}
+
+/// One line of the chat's own record, as a turn leaves it.
+fn said(chat: &Chat, words: &str) {
+    let event = json!({ "type": "user", "uuid": "turn-1",
+        "message": { "role": "user", "content": words } });
+    crate::transcript::append(&chat.key, &event).expect("the line was recorded");
+}
+
+/// A pick of another provider leaves the row with no session and drops the
+/// last start, and a start from here would send the answer alone.
+#[test]
+fn a_plain_chat_with_history_and_no_session_is_not_started_without_it() {
+    let w = World::new();
+    let chat = w.chat(json!({ "modelId": "codex:default", "sessionId": null }));
+    said(&chat, "remember 37");
+    w.refused(
+        &chat,
+        "model changed since it last ran. Open the chat to answer.",
+    );
+    // A forgotten session is no session either.
+    let forgotten = w.chat(json!({}));
+    said(&forgotten, "remember 37");
+    crate::chat_index::forget_sessions(&forgotten.key, vec!["s-1".into()]).unwrap();
+    w.refused(&forgotten, "model changed");
+    // More than a handoff holds is still history.
+    let large = w.chat(json!({ "sessionId": null }));
+    said(&large, &"x".repeat(200_000));
+    w.refused(&large, "model changed");
+}
+
+#[test]
+fn a_chat_with_no_history_or_with_its_session_still_starts() {
+    let w = World::new();
+    // New, or cleared: /clear removes the record.
+    let fresh = w.chat(json!({ "sessionId": null }));
+    w.say(&fresh, json!({})).unwrap();
+    assert_eq!(w.started(&fresh).unwrap().session_id, None);
+    // Running and yet to name its session: the page sends to it instead.
+    said(&fresh, "remember 37");
+    let error = w.say(&fresh, json!({})).unwrap_err();
+    assert!(error.contains("already running"), "{error}");
+    w.end(&fresh);
+
+    // A model change within a provider keeps the session.
+    let kept = w.chat(json!({ "modelId": "claude:opus" }));
+    said(&kept, "remember 37");
+    w.say(&kept, json!({})).unwrap();
+    assert_eq!(w.started(&kept).unwrap().session_id.as_deref(), Some("s-1"));
+    w.end(&kept);
+}
+
+#[cfg(unix)]
+#[test]
+fn history_that_cannot_be_read_is_never_taken_as_none() {
+    use std::os::unix::fs::PermissionsExt;
+    let w = World::new();
+    let chat = w.chat(json!({ "sessionId": null }));
+    said(&chat, "remember 37");
+    let path = crate::transcript::path_for(&chat.key).unwrap();
+    let mode = |mode| std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode));
+    mode(0o000).unwrap();
+    let answer = w.say(&chat, json!({}));
+    mode(0o600).unwrap();
+    let error = answer.unwrap_err();
+    assert!(error.contains("history could not be read"), "{error}");
+    assert!(w.started(&chat).is_none());
 }
 
 #[test]
 fn a_lead_thread_starts_only_in_its_recorded_checkout() {
     let w = World::new();
-    let id = crate::lead_threads::key("ada")
+    let path = crate::team::default_path();
+    let agent = crate::team::save(
+        &path,
+        serde_json::from_value(json!({
+            "name": "Ada", "role": "Owns the backend.", "agent": "claude",
+            "model": "claude-opus-5-5", "effort": "high", "access": "full"
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let id = crate::lead_threads::key(&agent.id)
         .trim_start_matches("chat:")
         .to_string();
     let row = json!({
-        "id": id, "leadOf": "ada", "projectId": "project", "title": "Ada", "updatedAt": 100,
+        "id": id, "leadOf": agent.id, "projectId": "project", "title": "Ada", "updatedAt": 100,
         "cwd": w.folder("tree"), "modelId": "claude:sonnet", "access": "read", "effort": "low",
     });
     crate::chat_index::ensure_lead(serde_json::from_value(row).unwrap()).unwrap();
@@ -274,6 +357,8 @@ fn a_lead_thread_starts_only_in_its_recorded_checkout() {
         key: format!("chat:{id}"),
         id,
     };
+    // Recorded as the lead's, as opening the thread does.
+    crate::team::record_lead(&path, &chat.key, &agent, "project", false).unwrap();
     w.say(&chat, json!({})).unwrap();
     assert_eq!(w.started(&chat).unwrap().cwd, w.folder("tree"));
     w.end(&chat);

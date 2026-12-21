@@ -16,6 +16,22 @@ use super::{Access, ChatAgent, ChatManager};
 /// Every refusal the person can act on ends the same way.
 const OPEN_IT: &str = "Open the chat to answer.";
 
+/// A start from here sends the new words alone, so a chat that would need its
+/// history handed over is refused: only the page can do that.
+fn model_changed() -> String {
+    format!("This chat's model changed since it last ran. {OPEN_IT}")
+}
+
+/// Whether the chat's own record holds anything. Asked of the record itself:
+/// `provider_history` keeps what fits a handoff, so one oversized newest line
+/// reads there as no history at all. An unreadable record is an error.
+fn has_history(key: &str) -> Result<bool, String> {
+    let mut recorded = false;
+    crate::transcript::walk(key, |_, _| recorded = true)
+        .map_err(|e| format!("This chat's history could not be read: {e}. {OPEN_IT}"))?;
+    Ok(recorded)
+}
+
 /// The settings of one start, as the host's records have them.
 #[derive(Debug, Clone)]
 pub(crate) struct Recorded {
@@ -104,15 +120,17 @@ pub(crate) fn settings(
         .or_else(|| chats.orchestrations.saved_resume_context(key));
     let resume = match &last {
         Some(last) if last.agent == agent => last.session_id.clone(),
-        // Another provider's session cannot be resumed, and starting without
-        // the history it needs takes the page's handoff.
-        Some(_) if !registered => {
-            return Err(format!(
-                "This chat's model changed since it last ran. {OPEN_IT}"
-            ));
-        }
+        // Another provider's session cannot be resumed.
+        Some(_) if !registered => return Err(model_changed()),
         _ => row.session_id.clone(),
     };
+    let resume = crate::chat_index::usable_session(key, resume)?;
+    // A change of provider also leaves no last start and no session (the
+    // retarget drops both). A live process takes the words as they are, and a
+    // registered chat's start hands over its history itself.
+    if resume.is_none() && !registered && !chats.has_process(key) && has_history(key)? {
+        return Err(model_changed());
+    }
 
     Ok(Recorded {
         cwd,
@@ -121,7 +139,7 @@ pub(crate) fn settings(
         access,
         effort: row.effort.clone(),
         lite: last.and_then(|last| last.lite),
-        resume: crate::chat_index::usable_session(key, resume)?,
+        resume,
         extra_dirs: project.paths,
         env: serde_json::from_value(json!(project.env)).map_err(|e| e.to_string())?,
         fallback_cwd: project.primary_path,

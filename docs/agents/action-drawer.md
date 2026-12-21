@@ -87,6 +87,24 @@ left it, so a tab that has not heard of a newer model may have saved the earlier
 one back: an accepted limit. See *Only a choice changes a chat's level* in
 `docs/agents/access-and-safety-cards.md`.
 
+**A start from the row never leaves the history behind.** It sends the new words
+alone, so a plain chat with no usable session and no live process, whose own
+record holds anything, is refused ("This chat's model changed since it last ran.
+Open the chat to answer."): only the page can hand the history over. A record
+that cannot be read is refused too. A new or cleared chat starts, and a
+registered or lead chat gets its handoff in the start itself. The same words
+answer the rarer ways a session is lost: a server restart before the row had it,
+or a Stop that overtook the first one.
+
+**A row never holds one provider's session beside another provider's model.**
+An agent that finishes while its chat's model is being changed still reports its
+session. Every row the page builds from live state goes through
+`lib/rowSession`: while a switch is pending, a live session is taken only when
+the picked model's provider reported it (`ChatState.sessionAgent`). The host also
+drops such a pair from `chat_index_save` for sessions it started or a retarget
+ended (`keep_session_pair`), which covers an older page; it keeps that in memory
+only, so a restart forgets it.
+
 The page saves no index row on this path, so a change another tab makes between
 the host's read and the start cannot be written over by this one; the host's own
 record of the turn only moves `updated_at`. It is a new command and not a new
