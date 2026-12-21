@@ -32,7 +32,8 @@ const SITES: { name: string; has: RegExp }[] = [
   { name: "the composer", has: /<Composer\b[\s\S]*?\brunsAt=\{runsAt\}/ },
   // A start asks for the same value: the send's own, and the start a
   // completion or a plan's Start hands the host.
-  { name: "a send's start", has: /bridge\.invoke\("chat_start", \{\s*key: keyFor\(id\),\s*cwd: launchCwd,[\s\S]{0,900}?\s+access,\s+effort,/ },
+  // (`sendTurn.test.ts` shows that `chat_start` asks for what it is handed.)
+  { name: "a send's start", has: /await deliverTurn\(\s*turnHost\(\),\s*\{ id, project: targetProject, settings: \{ model: choice, access, effort, lite \}/ },
   { name: "the host's own first turn", has: /const startSettingsOf = useCallback\([\s\S]{0,700}?\s+access,\s+effort,[\s\S]{0,200}?\}, \[workspaces, project, choice, access, effort, lite\]\);/ },
 ];
 
@@ -74,7 +75,7 @@ describe("the level beside the agent's name is the one the page starts the chat 
   });
 
   it("fails when a start asks for another level than the one the text says", () => {
-    const narrowed = app.replace(/(cwd: launchCwd,[\s\S]{0,900}?\s+)access,(\s+effort,)/, "$1access: sendAccess,$2");
+    const narrowed = app.replace("settings: { model: choice, access, effort, lite }", "settings: { model: choice, access: sendAccess, effort, lite }");
     expect(narrowed).not.toBe(app);
     expect(missing(narrowed)).toContain("a send's start");
   });

@@ -41,7 +41,7 @@ import { loadChat, loadEarlierChat, forgetHiddenScans, CHAT_WINDOW_BYTES } from 
 import { dismissUnsentTurn } from "./lib/dismissUnsent";
 import { ChatHistory, type ChatPage } from "./lib/chatHistory";
 import { ChatWindowCache } from "./lib/chatWindowCache";
-import { ChatRecordClears, chatSessionFor, clearedConversation, conversationForRecord, invalidateChatRecord, type ChatRecordHead } from "./lib/chatRecord";
+import { ChatRecordClears, clearedConversation, conversationForRecord, invalidateChatRecord, type ChatRecordHead } from "./lib/chatRecord";
 import {
   addUserTurn,
   emptyChat,
@@ -254,8 +254,8 @@ import {
   provesLiveTurn,
   type ChatQueueState,
 } from "./lib/recovery";
-import { startOrSend } from "./lib/startOrSend";
-import { MessageQueueActions, reconcileQueueSnapshot, reclaimedMessage, unconfirmedSend } from "./lib/messageQueue";
+import { deliverTurn, type TurnHost } from "./lib/sendTurn";
+import { MessageQueueActions, reconcileQueueSnapshot, reclaimedMessage } from "./lib/messageQueue";
 import { useInterruptedChats } from "./lib/useInterruptedChats";
 import {
   resolveNotificationConversation,
@@ -3614,6 +3614,57 @@ export default function App() {
     [],
   );
 
+  /** What `lib/sendTurn` needs of this page to deliver a turn to any chat. */
+  const turnHost = useCallback((): TurnHost => ({
+    invoke: (command, args) => bridge.invoke(command, args),
+    state: (id) => chatsRef.current[id],
+    conversation: (id) => conversationsRef.current.find((c) => c.id === id),
+    patch,
+    onScreen: (id) => screenChats.current.has(id),
+    holds: (id) => catchUp.current.holds(keyFor(id)),
+    own: (id) => catchUp.current.own(keyFor(id)),
+    catchUp: catchUpChat,
+    remember: (id, entry) => { meta.current[id] = entry; },
+    switching: (id) => modelSwitches.current.get(id),
+    handoffPending: (id) => pendingModelHandoffs.current.has(id),
+    handoffDone: (id) => { pendingModelHandoffs.current.delete(id); },
+    // A user send is meaningful activity and moves the row immediately. The
+    // later streaming transcript saves preserve this timestamp until the agent
+    // finishes the turn and touches it once more.
+    record: (activity) => {
+      setConversations((current) => {
+        const next = [activity, ...current.filter((conversation) => conversation.id !== activity.id)];
+        saveConversations(next);
+        return next;
+      });
+      saveIndexEntry({
+        id: activity.id,
+        projectId: activity.projectId,
+        title: activity.title,
+        latestResponse: activity.latestResponse,
+        latestResponseVersion: activity.latestResponseVersion,
+        customTitle: activity.customTitle,
+        sessionId: activity.sessionId ?? null,
+        cwd: activity.cwd ?? null,
+        modelId: activity.modelId ?? null,
+        access: activity.permission ?? null,
+        createdAt: activity.createdAt,
+        updatedAt: activity.updatedAt,
+        pinned: activity.pinned ?? false,
+        generation: activity.generation,
+        launch: activity.launch,
+      });
+    },
+    running: (id) => runningRef.current.has(id),
+    setRunning: (id, on) => setRunning((prev) => {
+      const next = new Set(prev);
+      if (on) next.add(id); else next.delete(id);
+      return next;
+    }),
+    sending: sendingTurns.current,
+    syncQueue,
+  }), [patch, catchUpChat, syncQueue]);
+
   // Resolves true only once the chat has taken the turn (`chat_send` or
   // `chat_start` answered). A failure is still shown on the bubble; the
   // answer is for a caller that must not move on without the turn, such as
@@ -3725,27 +3776,6 @@ export default function App() {
           refresh: () => refreshClearedChat(id),
         });
       }
-      // A model choice is immediate in the UI, but a provider process may
-      // still be finishing its shutdown. Do not let a fast Send fall through
-      // to that old process.
-      const switchTask = modelSwitches.current.get(id);
-      if (switchTask) {
-        try {
-          await switchTask;
-        } catch {
-          return false;
-        }
-      }
-      const switchingModel = pendingModelHandoffs.current.has(id);
-      const handoff = switchingModel
-        ? modelHandoff(chatsRef.current[id]?.messages ?? [])
-        : undefined;
-      meta.current[id] = {
-        projectId: targetProject.id,
-        modelId: choice.id,
-        access,
-        effort,
-      };
       // The same files the agent is given, kept on the bubble so the message
       // shows what was sent with it. The object URLs are dropped: they are this
       // page's copy of the bytes, and a stored one points at nothing.
@@ -3755,50 +3785,40 @@ export default function App() {
         pastedTurns.current.set(turnId, pasted);
         if (pastedTurns.current.size > 200) pastedTurns.current.delete(pastedTurns.current.keys().next().value!);
       }
-      patch(id, (s) =>
-        addUserTurn(
-          s,
-          text,
-          attachments.map((a) => ({ path: a.path, name: a.name, isImage: !!a.isImage })),
-          undefined,
-          turnId,
-        ),
-      );
-      sendingTurns.current.add(turnId);
-      const fail = (err: unknown, refused = false, live?: boolean) =>
-        patch(id, (s) => unconfirmedSend(s, turnId, err, live ?? runningRef.current.has(id), refused));
-      try {
-        const held = conversationsRef.current.find((c) => c.id === id);
-        const recordedCwd = held?.cwd ?? chatsRef.current[id]?.cwd;
-        let launchCwd = recordedCwd ?? targetProject.primary_path ?? "";
-        let preparationError: unknown;
-
+      // Delivery is shared with an answer given from the action drawer
+      // (`lib/sendTurn`): this chat's settings are the pickers on screen.
+      const delivery = await deliverTurn(
+        turnHost(),
+        { id, project: targetProject, settings: { model: choice, access, effort, lite }, leadCurrent: leadSendCurrent },
+        {
+          text, typed, images, turnId, safetyBlock,
+          attached: attachments.map((a) => ({ path: a.path, name: a.name, isImage: !!a.isImage })),
+        },
         // A selected project is prepared by OctiqFlow before the provider sees
         // the first turn. Branch switching and worktree creation are therefore
-        // host setup, not a question delegated to the agent.
-        // A failed preparation has no recorded cwd, so retrying the message
-        // comes through here again instead of silently starting in the parent
-        // checkout. Once preparation succeeds its exact cwd makes this a
-        // one-time operation, including when provider startup later fails.
-        const prepareGit = !recordedCwd && !!project && project.id === targetProject.id && (
-          plan ? plan.prepare && plan.target === "project" : projectSlug(project.name) !== "general"
-        );
-        const prepBranch = plan ? plan.branch : branch;
-        const prepWorktree = plan ? plan.newWorktree : newWorktree;
-        // What was planned, recorded once on the chat so its details can tell
-        // the plan apart from what git later confirms (lib/taskEnvironment).
-        const launch: LaunchPlan | undefined = held ? undefined : {
-          projectId: targetProject.id,
-          projectName: targetProject.name,
-          path: targetProject.primary_path ?? "",
-          baseBranch: prepareGit ? prepBranch || (project?.id === targetProject.id ? branches.current : "") : "",
-          newWorktree: prepareGit && prepWorktree,
-          prepare: prepareGit,
-          chosenBy: plan ? plan.chosenBy : "person",
-          reason: plan?.reason ?? "",
-          decidedAt: Date.now(),
-        };
-        if (prepareGit && project) {
+        // host setup, not a question delegated to the agent. Once preparation
+        // succeeds its exact cwd makes this a one-time operation, including
+        // when provider startup later fails.
+        async (held, recordedCwd) => {
+          const prepareGit = !recordedCwd && !!project && project.id === targetProject.id && (
+            plan ? plan.prepare && plan.target === "project" : projectSlug(project.name) !== "general"
+          );
+          const prepBranch = plan ? plan.branch : branch;
+          const prepWorktree = plan ? plan.newWorktree : newWorktree;
+          // What was planned, recorded once on the chat so its details can tell
+          // the plan apart from what git later confirms (lib/taskEnvironment).
+          const launch: LaunchPlan | undefined = held ? undefined : {
+            projectId: targetProject.id,
+            projectName: targetProject.name,
+            path: targetProject.primary_path ?? "",
+            baseBranch: prepareGit ? prepBranch || (project?.id === targetProject.id ? branches.current : "") : "",
+            newWorktree: prepareGit && prepWorktree,
+            prepare: prepareGit,
+            chosenBy: plan ? plan.chosenBy : "person",
+            reason: plan?.reason ?? "",
+            decidedAt: Date.now(),
+          };
+          if (!prepareGit || !project) return { launch };
           try {
             const prepared = await bridge.invoke<PreparedWorkspace>(
               "git_prepare_chat_workspace",
@@ -3810,7 +3830,6 @@ export default function App() {
                 chatId: id,
               },
             );
-            launchCwd = prepared.cwd;
             setBranch(prepared.branch);
             setBranches((previous) => ({
               isRepo: prepared.is_repo,
@@ -3820,168 +3839,14 @@ export default function App() {
                 : previous.branches,
               isWorktree: prepared.is_worktree,
             }));
-            patch(id, (state) => ({ ...state, cwd: launchCwd }));
+            patch(id, (state) => ({ ...state, cwd: prepared.cwd }));
+            return { launch, cwd: prepared.cwd };
           } catch (error) {
-            preparationError = error;
+            return { launch, error };
           }
-        }
-
-        // Put the chat in the index NOW, before the agent is even started —
-        // rather than leaving it to the debounced save 700ms later.
-        //
-        // The transcript starts filling the moment the agent speaks, and
-        // `chat_index::reconcile` deletes, at every backend start, any transcript
-        // no index entry points at. The gap between "the agent is talking" and
-        // "the index has heard of this chat" is therefore a window in which a
-        // restart destroys the conversation. Writing the entry first closes it:
-        // an entry with no transcript is the harmless direction, and reconcile
-        // keeps it on purpose.
-        const startedAt = Date.now();
-        const activity: Conversation = rewriteConversation(held, {
-          ...(held ?? ({} as Conversation)),
-          id,
-          projectId: targetProject.id,
-          // A chat is named after the FIRST thing asked in it, so an existing one
-          // keeps the name it already has.
-          title: held?.title ?? shortTitle(typed),
-          latestResponse: held?.latestResponse,
-          customTitle: held?.customTitle,
-          sessionId: chatsRef.current[id]?.sessionId ?? held?.sessionId,
-          cwd: preparationError ? held?.cwd : launchCwd,
-          messages: chatsRef.current[id]?.messages ?? held?.messages ?? [],
-          modelId: choice.id,
-          permission: access,
-          effort,
-          createdAt: held?.createdAt ?? startedAt,
-          updatedAt: startedAt,
-          pinned: held?.pinned ?? false,
-          generation: held?.generation,
-          launch: held?.launch ?? launch,
-        });
-        // A user send is meaningful activity and moves the row immediately.
-        // The later streaming transcript saves preserve this timestamp until
-        // the agent finishes the turn and touches it once more.
-        setConversations((current) => {
-          const next = [activity, ...current.filter((conversation) => conversation.id !== id)];
-          saveConversations(next);
-          return next;
-        });
-        saveIndexEntry({
-          id: activity.id,
-          projectId: activity.projectId,
-          title: activity.title,
-          latestResponse: activity.latestResponse,
-          latestResponseVersion: activity.latestResponseVersion,
-          customTitle: activity.customTitle,
-          sessionId: activity.sessionId ?? null,
-          cwd: activity.cwd ?? null,
-          modelId: activity.modelId ?? null,
-          access: activity.permission ?? null,
-          createdAt: activity.createdAt,
-          updatedAt: activity.updatedAt,
-          pinned: activity.pinned ?? false,
-          generation: activity.generation,
-          launch: activity.launch,
-        });
-
-        if (preparationError) {
-          fail(preparationError);
-          return false;
-        }
-
-        // Already running: this is the next turn of a conversation in flight.
-        if (!switchingModel && runningRef.current.has(id)) {
-          try {
-            if (leadSendCurrent && !leadSendCurrent()) { fail("Checking with the server. Send again in a moment."); return false; }
-            await bridge.invoke("chat_send", { key: keyFor(id), text, images, turnId, safetyBlock });
-            return true;
-          } catch (err) {
-            if (!String((err as Error).message ?? err).includes("no such chat")) {
-              fail(err);
-              return false;
-            }
-            // The preceding process exited during send. Resume below; if its
-            // reaper already replaced it, the collision path sends to that one.
-          }
-        }
-
-        // No process yet — a new chat, or one being picked back up. The session
-        // id comes from the chat's own state if it has run this visit, and from
-        // the stored conversation otherwise.
-        const resume = switchingModel
-          ? null
-          : chatSessionFor(chatsRef.current[id], conversationsRef.current.find((c) => c.id === id));
-
-        // Speaking into a chat whose record this page does not hold. A brand-new
-        // one has no record to hold, so it is simply ours from here. Anything
-        // else — a chat opened while the replay failed, a session picked out of
-        // history — is read first, or this turn's events would fold onto a
-        // conversation with a hole where its past belongs.
-        if (!catchUp.current.holds(keyFor(id))) {
-          if (resume)
-            await catchUpChat(id, conversationsRef.current.find((c) => c.id === id)?.seq).catch(
-              () => {},
-            );
-          else catchUp.current.own(keyFor(id));
-        }
-
-        if (leadSendCurrent && !leadSendCurrent()) { fail("Checking with the server. Send again in a moment."); return false; }
-        // Whether a real turn was there before this send marked the chat
-        // running: only that one may keep the composer busy if the send fails.
-        const wasRunning = runningRef.current.has(id);
-        setRunning((prev) => new Set(prev).add(id));
-        // Already running (another tab, a session that outlived a crash, or
-        // another start of this chat still in progress): talk to it rather
-        // than reporting a collision as a failure. A model switch never does.
-        const outcome = await startOrSend({
-          start: () => bridge.invoke("chat_start", {
-              key: keyFor(id),
-              cwd: launchCwd,
-              // Where the host may continue this chat when `cwd` has been removed
-              // and cannot be rebuilt (`chat_recover.rs`).
-              fallbackCwd: targetProject.primary_path ?? null,
-              // A project can group several folders, and the chat starts in only
-              // one of them. The rest are named here so the agent can reach the
-              // whole project, the same way a terminal in it can.
-              extraDirs: targetProject.paths ?? [],
-              env: targetProject.env ?? {},
-              agent: choice.agent,
-              model: choice.flag || null,
-              access,
-              effort,
-              lite,
-              images,
-              prompt: text,
-              handoff: handoff ?? null,
-              turnId,
-              safetyBlock,
-              // Continuing an earlier conversation: the agent picks its own
-              // context back up instead of being handed a transcript to read.
-              resume,
-          }),
-          send: switchingModel
-            ? undefined
-            : () => bridge.invoke("chat_send", { key: keyFor(id), text, images, turnId, safetyBlock }),
-          current: leadSendCurrent ?? undefined,
-        });
-        if (outcome.ok) {
-          if (switchingModel) pendingModelHandoffs.current.delete(id);
-          return true;
-        }
-        // A refusal is definite: the host has no session for this chat, so no
-        // live turn exists whatever the page believed. Only an ambiguous error
-        // may leave a real turn's busy standing.
-        fail(outcome.error, outcome.refused, outcome.refused ? false : wasRunning);
-        setRunning((prev) => {
-          const next = new Set(prev);
-          next.delete(id);
-          return next;
-        });
-        return false;
-      } finally {
-        sendingTurns.current.delete(turnId);
-        void syncQueue(id).catch(() => {});
-      }
+        },
+      );
+      return delivery.ok;
     },
     // NOT `chats` and NOT `conversations` — both are read through their refs
     // above, for one value each, at the moment this runs. Listing them meant a
@@ -4701,9 +4566,16 @@ export default function App() {
         remember(ACCESS_KEY, p);
       }
       if (meta.current[id]) meta.current[id].access = p;
+      // A chat that is not on screen is sent to from its row (`lib/sendTurn`),
+      // so the row learns the level now rather than at that chat's next save.
+      const row = id === visibleRef.current ? undefined : conversationsRef.current.find((c) => c.id === id);
+      if (row && row.permission !== p) {
+        conversationsRef.current = conversationsRef.current.map((c) => (c.id === id ? { ...c, permission: p } : c));
+        turnHost().record({ ...row, permission: p });
+      }
       if (restart) restartForAccess(id, restart);
     },
-    [restartForAccess],
+    [restartForAccess, turnHost],
   );
 
   /** The person's answer to an access card. The host's card is settled only
