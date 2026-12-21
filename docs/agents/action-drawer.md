@@ -90,11 +90,19 @@ one back: an accepted limit. See *Only a choice changes a chat's level* in
 **A start from the row never leaves the history behind.** It sends the new words
 alone, so a plain chat with no usable session and no live process, whose own
 record holds anything, is refused ("This chat's model changed since it last ran.
-Open the chat to answer."): only the page can hand the history over. A record
-that cannot be read is refused too. A new or cleared chat starts, and a
-registered or lead chat gets its handoff in the start itself. The same words
-answer the rarer ways a session is lost: a server restart before the row had it,
-or a Stop that overtook the first one.
+Open the chat to answer."). A record that cannot be read is refused too. A new
+or cleared chat starts, and a registered or lead chat gets its handoff in the
+start itself. The same words answer the rarer ways a session is lost: a server
+restart before the row had it, or a Stop that overtook the first one.
+
+**The opened chat keeps the history whatever page starts it.** The page hands
+it over only while it remembers the pick, so a reload, another device or an
+older page sends neither a session nor a handoff. The host's ordinary start
+(`chat_start_with_user_turn`) then hands a plain chat its own record
+(`owed_history`), without the turn being sent. A handoff the page brought is
+used as it is. A record that cannot be read, or whose last line is too large to
+hand over, is refused in words; nothing said yet carries nothing. Starts that do
+not go through there (queued turns, wakes, scheduled resumes) are not covered.
 
 **A row never holds one provider's session beside another provider's model.**
 An agent that finishes while its chat's model is being changed still reports its

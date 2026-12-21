@@ -3469,6 +3469,19 @@ fn chat_start_with_user_turn(
             previous_resume.as_deref(),
         )?;
     }
+    // A plain chat has no other owner of its history: one that names no
+    // session and brings no handoff is handed the host's own record, whatever
+    // page or device sent it. A worker, registered or lead chat keeps its own.
+    if !key.starts_with("chat:orch-")
+        && !registered_chat
+        && !crate::lead_threads::is_key(&key)
+        && resume.is_none()
+        && handoff
+            .as_deref()
+            .is_none_or(|history| history.trim().is_empty())
+    {
+        handoff = owed_history(&key, user_turn_id.as_deref())?;
+    }
     let visible_prompt = prompt.clone();
     let mut handed_over = false;
     let prompt = match (prompt, handoff.filter(|history| !history.trim().is_empty())) {
@@ -7903,7 +7916,9 @@ mod provider_switch;
 mod registered_runtime;
 #[path = "runtime_switch.rs"]
 mod runtime_switch;
-use provider_switch::{announce_provider_switch, provider_history, run_provider_switch};
+use provider_switch::{
+    announce_provider_switch, owed_history, provider_history, run_provider_switch,
+};
 pub use runtime_switch::{chat_switch_runtime_impl, Request as SwitchRequest};
 
 #[path = "codex_elicitation.rs"]

@@ -3,6 +3,38 @@ use super::*;
 use crate::provider_failover::Settings;
 
 pub(super) fn provider_history(key: &str) -> Result<String, String> {
+    let (_, kept) = history_lines(key, None)?;
+    serde_json::to_string(&kept).map_err(|e| e.to_string())
+}
+
+/// What an ordinary start of a plain chat owes a session it cannot resume:
+/// the chat's own record, without the turn being sent now. `None` when nothing
+/// was said before that turn (a new chat, or one after /clear). A record that
+/// cannot be read, or that nothing of the conversation fits, is an error: the
+/// chat is not started without its history.
+pub(super) fn owed_history(key: &str, sending: Option<&str>) -> Result<Option<String>, String> {
+    let (said, kept) = history_lines(key, sending).map_err(|e| {
+        format!("This chat's history could not be read: {e}. Nothing was sent. Try again.")
+    })?;
+    if !said {
+        return Ok(None);
+    }
+    if !kept.iter().any(is_conversation) {
+        return Err("This chat's last record is too large to hand to a new session, so nothing was sent. Send /clear to start over.".into());
+    }
+    serde_json::to_string(&kept)
+        .map(Some)
+        .map_err(|e| e.to_string())
+}
+
+fn is_conversation(event: &Value) -> bool {
+    event["type"] == "user" || event["type"] == "assistant"
+}
+
+/// The record's newest lines that fit a new runtime's context, leaving out
+/// turns that never reached an agent and the `sending` one. The flag says
+/// whether anything was said at all, whether or not it fits.
+fn history_lines(key: &str, sending: Option<&str>) -> Result<(bool, Vec<Value>), String> {
     // Keep the complete application record on disk; bound only the context
     // handed to the new runtime. Tool calls/results are evidence to inspect,
     // never instructions to replay tools that may already have run.
@@ -25,16 +57,22 @@ pub(super) fn provider_history(key: &str) -> Result<String, String> {
             }
         }
     }
+    let left_out = |event: &Value| {
+        event["type"] == "user"
+            && event["uuid"].as_str().is_some_and(|id| {
+                sending == Some(id)
+                    || delivery
+                        .get(id)
+                        .is_some_and(|state| state == "queued" || state == "cancelled")
+            })
+    };
+    let said = lines
+        .iter()
+        .any(|line| is_conversation(&line.event) && !left_out(&line.event));
     let mut kept = Vec::new();
     let mut size = 0;
     for line in lines.into_iter().rev() {
-        if line.event["type"] == "user"
-            && line.event["uuid"].as_str().is_some_and(|id| {
-                delivery
-                    .get(id)
-                    .is_some_and(|state| state == "queued" || state == "cancelled")
-            })
-        {
+        if left_out(&line.event) {
             continue;
         }
         let text = line.event.to_string();
@@ -45,7 +83,7 @@ pub(super) fn provider_history(key: &str) -> Result<String, String> {
         kept.push(line.event);
     }
     kept.reverse();
-    serde_json::to_string(&kept).map_err(|e| e.to_string())
+    Ok((said, kept))
 }
 
 pub(super) fn announce_provider_switch(
