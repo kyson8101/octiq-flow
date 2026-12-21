@@ -59,8 +59,10 @@ allow for project. `safety_block::person_turn` takes one such turn per card id,
 across tabs and pages:
 
 - The first turn claims the pending card under the pending lock. While the claim
-  is held, and after the card is closed, another turn is refused and nothing is
-  sent. A repeat of the same `turnId` after a lost reply answers as taken.
+  is held, once a turn has been taken, and after the card is closed, another
+  turn is refused and nothing is sent. A repeat of the same `turnId` after a
+  lost reply answers as taken. A taken turn counts even while the card stays
+  pending for an allow rule being written, with or without a `turnId`.
 - A send that fails, or panics, drops the claim and the card stays answerable.
   No chat lock is taken under the pending lock.
 - A page told "already answered" (`lib/safetyAnswer`) drops the card and leaves

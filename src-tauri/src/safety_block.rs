@@ -1296,8 +1296,9 @@ pub const BEING_ANSWERED: &str = "This safety card is already being answered, so
 /// The very turn that holds the card, sent again before it finished.
 const STILL_SENDING: &str = "This answer is still being sent.";
 
-/// The turn each answered card took, so the same turn sent again after a lost
-/// reply is told it was taken. In memory, as the cards are.
+/// The turn each answered card took, empty for one without an id. A card in
+/// here takes no other turn, pending or not, and the same turn sent again
+/// after a lost reply is told it was taken. In memory, as the cards are.
 static ANSWERED: Mutex<Option<HashMap<String, String>>> = Mutex::new(None);
 
 /// One turn's hold on a card, released however the send ends, a panic
@@ -1318,22 +1319,26 @@ impl Drop for Claim {
 /// this very turn already answered it, so there is nothing to send.
 fn claim_answer(card: &str, turn: &str) -> Result<Option<Claim>, String> {
     with_pending(|pending| {
-        if let Some(block) = pending.get_mut(card) {
-            return match &block.answering {
-                Some(held) if !turn.is_empty() && held == turn => Err(STILL_SENDING.to_string()),
-                Some(_) => Err(BEING_ANSWERED.to_string()),
-                None => {
-                    block.answering = Some(turn.to_string());
-                    Ok(Some(Claim(card.to_string())))
-                }
+        // Asked first: a card that took its turn stays pending while its
+        // allow rule is being written (`close_card`).
+        let answered = ANSWERED.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(by) = answered.as_ref().and_then(|taken| taken.get(card)) {
+            return if !turn.is_empty() && by == turn {
+                Ok(None)
+            } else {
+                Err(ALREADY_ANSWERED.to_string())
             };
         }
-        let answered = ANSWERED.lock().unwrap_or_else(|e| e.into_inner());
-        let by = answered.as_ref().and_then(|taken| taken.get(card));
-        if !turn.is_empty() && by.is_some_and(|by| by == turn) {
-            Ok(None)
-        } else {
-            Err(ALREADY_ANSWERED.to_string())
+        let Some(block) = pending.get_mut(card) else {
+            return Err(ALREADY_ANSWERED.to_string());
+        };
+        match &block.answering {
+            Some(held) if !turn.is_empty() && held == turn => Err(STILL_SENDING.to_string()),
+            Some(_) => Err(BEING_ANSWERED.to_string()),
+            None => {
+                block.answering = Some(turn.to_string());
+                Ok(Some(Claim(card.to_string())))
+            }
         }
     })
 }
@@ -1343,15 +1348,16 @@ fn claim_answer(card: &str, turn: &str) -> Result<Option<Claim>, String> {
 ///
 /// `answering` names the card this turn answers: a retry, an allowed rule, a
 /// safer approach, an authorised retry. One card takes one such turn
-/// (`claim_answer`): a second one, while the first is being sent or after the
-/// card is closed, is refused and `send` is not called. Nothing is superseded
-/// until the chat has TAKEN the turn: a send that fails — no process, a
-/// refused workspace, a start that never happens — leaves every card up and
-/// undecided, to be answered again. Once it is taken, the card is closed as
-/// its own decision (`answered_as`), and only the cards that were already up
-/// beside it in that chat are superseded; one the new turn raised in the
-/// meantime stays. A worker's card is answered through its main chat, so the
-/// card need not be in `chat_key`. Any other turn supersedes first.
+/// (`claim_answer`): a second one, while the first is being sent, after it was
+/// taken or after the card is closed, is refused and `send` is not called.
+/// Nothing is superseded until the chat has TAKEN the turn: a send that fails
+/// — no process, a refused workspace, a start that never happens — leaves
+/// every card up and undecided, to be answered again. Once it is taken, the
+/// card is closed as its own decision (`answered_as`), and only the cards that
+/// were already up beside it in that chat are superseded; one the new turn
+/// raised in the meantime stays. A worker's card is answered through its main
+/// chat, so the card need not be in `chat_key`. Any other turn supersedes
+/// first.
 pub fn person_turn<T: Default>(
     chat_key: &str,
     answering: Option<&str>,
@@ -1374,13 +1380,12 @@ pub fn person_turn<T: Default>(
             .collect()
     });
     let taken = send()?;
-    if !turn.is_empty() {
-        ANSWERED
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get_or_insert_with(HashMap::new)
-            .insert(card.to_string(), turn.to_string());
-    }
+    // Recorded while the claim is still held, so no other claim fits between.
+    ANSWERED
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get_or_insert_with(HashMap::new)
+        .insert(card.to_string(), turn.to_string());
     // Another tab may have dismissed it since; the turn is taken either way.
     if let Some(decision) = answered_as(card) {
         dismiss_as(card, decision);
