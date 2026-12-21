@@ -305,6 +305,20 @@ describe("what a chat runs as", () => {
     expect(of("chat_start")).toEqual([]);
   });
 
+  it("keeps the session on the row for its own provider only", async () => {
+    const opened = await openAt({ access: "read", sessionId: "s-1" });
+    await say(opened, "hello");
+    const pick = async (id: string) => {
+      (await opened.composer()).onChoice(MODELS.find((model) => model.id === id)!);
+      await opened.app.settle();
+      return row().sessionId;
+    };
+    expect(await pick("claude:sonnet")).toBe("s-1");
+    expect(await pick("claude:haiku")).toBe("s-1");
+    expect(await pick(MODELS.find((model) => model.agent === "codex")!.id)).toBeNull();
+    expect(await pick("claude:opus")).toBe("s-1");
+  });
+
   it("saves the model put back after a switch that failed", async () => {
     const opened = await openAt({ access: "read" });
     await say(opened, "hello");

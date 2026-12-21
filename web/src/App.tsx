@@ -873,6 +873,8 @@ export default function App() {
   // ends the native process, then the next send starts the chosen provider
   // with a provider-neutral handoff of the visible conversation.
   const pendingModelHandoffs = useRef(new Set<string>());
+  /** The session each chat had before its model was changed, and whose it is. */
+  const switchedFrom = useRef(new Map<string, { agent: ModelChoice["agent"]; sessionId: string }>());
   const modelSwitches = useRef(new Map<string, Promise<void>>());
   // A copy of `running` that callbacks can read without being rebuilt whenever
   // it changes.
@@ -4264,6 +4266,11 @@ export default function App() {
       const oldSessionId = chatsRef.current[id]?.sessionId ??
         conversationsRef.current.find((conversation) => conversation.id === id)?.sessionId;
       pendingModelHandoffs.current.add(id);
+      // The screen lets go of the session, so the next words go with a handoff.
+      // The row keeps it for its own provider: a turn started from the row
+      // alone has no handoff, and resumes what was said.
+      if (oldSessionId) switchedFrom.current.set(id, { agent: previous.agent, sessionId: oldSessionId });
+      const carried = switchedFrom.current.get(id);
 
       const setStoredTarget = (model: ModelChoice, sessionId?: string) => {
         setConversations((current) => {
@@ -4287,10 +4294,10 @@ export default function App() {
         }));
       };
 
-      // Persist the application-level choice immediately. The provider's old
-      // session id must never be resumed by a different model after a reload.
+      // Persist the application-level choice immediately. No session is ever
+      // resumed by another provider's model.
       setStoredTarget(c);
-      saveTarget(c, undefined);
+      saveTarget(c, carried?.agent === c.agent ? carried.sessionId : undefined);
       clearNativeSession();
 
       // Repeated choices while the same stop is in flight only change the

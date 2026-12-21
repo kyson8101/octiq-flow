@@ -88,7 +88,8 @@ level went back up, and the next turn sent to the chat started at it
 are not a press on a picker: the agent reporting a typed `/model`, and the
 rollback after a failed switch. A pick is also saved at once (`changeModel`), so
 a turn started from off screen takes it. The row never pairs one provider's
-model with another provider's session.
+model with another provider's session; a pick within a provider keeps the
+session on the row, so a turn started from the row alone resumes what was said.
 
 **The effort is recorded by `chat_choose_effort`** and a page's save keeps the
 row's effort, so an older row or another tab does not put a choice back. The
