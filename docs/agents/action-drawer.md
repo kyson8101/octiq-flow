@@ -14,8 +14,11 @@ phone. Finished runs and notices are not actions and are not listed.
    (`ChatRequests`, `WorkerRequests`, `LooseBatch`, `HandoverCards`,
    `ChatRunDecisionCards` with `only`). `lib/drawerCards` only finds the data
    for one action. Change a card where it lives, never a copy of it here.
-3. **An answer goes to the card's own chat.** See *Sending a turn* below. A
-   worker's safety card is followed up through its main chat.
+3. **An answer goes to the card's own chat, and the host says what that chat
+   runs as.** See *Sending a turn* below. A worker's safety card is followed up
+   through its main chat. Nothing this page holds about a chat that is not on
+   screen (level, model, effort, folder, session) is sent or saved: a row can
+   be any age, and one did raise a chat whose level had been lowered.
 4. **A send that fails keeps the card**, with the reason on it. A row leaves
    only when the reading drops it. A failure whose card has already left is
    said at the top of the drawer. A gate answered through the "chat" door stays
@@ -29,8 +32,9 @@ phone. Finished runs and notices are not actions and are not listed.
    `watchBlock` and handover cards skip the identity travel.
    `showPendingCard` ignores everything under `[data-action-drawer]`, so
    "open in chat" finds the transcript's copy. A safety card's send is held in
-   `lib/inFlight` (`safetyFlight`): the host takes a second turn for a card
-   already closed, so two copies must share one send.
+   `lib/inFlight` (`safetyFlight`), which covers one tab only. **An in-page
+   in-flight mark covers one tab only; a card whose answer makes a new turn is
+   made once-only by the host** (`docs/agents/access-and-safety-cards.md`).
 7. **Nothing typed is lost.** Half-entered answers live in a drafts map
    (`lib/inDrawer`) for the life of the page, closed or open, and are pruned
    only when the drawer is open and the reading is whole. Rows are keyed by the
@@ -54,19 +58,34 @@ same `deliverTurn` for the open one.
 
 `turnTarget` refuses, with the reason, instead of guessing: a deleted chat, a
 worker's chat, a chat not in this browser's list, a completing chat, a project
-not on the page, no recorded folder or model, or a lead chat whose token has not
-arrived. Otherwise the target's own project, folder, agent, model, access,
-effort and resume session are used. The open conversation, its draft and its
-pickers are never changed.
+not on the page, or a lead chat whose token has not arrived. For a chat that is
+not on screen it carries no settings at all (`settings: null`); for the chat on
+screen, its pickers, as an ordinary send does. The open conversation, its draft
+and its pickers are never changed.
 
 `deliverTurn` shares every step an ordinary send has for an existing chat:
 waiting for a runtime switch, a pending model handoff (refused when this page
 does not hold the chat's words and it is not on screen), adding the person's
-turn to the record, the index row, `chat_send` to a running chat, catch-up of a
-record the page does not hold, `chat_start` with resume, and `unconfirmedSend`
+turn to the record, `chat_send` to a running chat (it carries no settings),
+catch-up of a record the page does not hold, the start, and `unconfirmedSend`
 on failure. Steps that belong to a new chat or to the composer (git
 preparation, launch plan, attachments, `/clear`, selecting the new chat) stay in
 `send`.
+
+**The start of a chat that is not on screen is `chat_start_recorded`**
+(`agent_chat/recorded.rs`): the page names the chat, the words, the turn and the
+card. Inside the start's own hold the host reads level, model, effort, folder,
+project and session from its records, then starts as `chat_start` does, so a
+registered agent's runtime, a moved folder, a forgotten session and a lead's
+checkout are handled once. A missing level, model, folder or project is refused
+with "Open the chat to answer."; nothing is defaulted, not even to read. A
+lowering whose write failed still holds (`chat_index::access_ceiling`).
+
+The page saves no index row on this path, so a change another tab makes between
+the host's read and the start cannot be written over by this one; the host's own
+record of the turn only moves `updated_at`. It is a new command and not a new
+argument, so an older server refuses it and nothing starts: the card stays and
+says the server needs updating or the chat has to be opened.
 
 ## Look and keys
 
@@ -83,6 +102,8 @@ first. Opening focuses the panel, never an answering control.
   forgets it.
 - The chat's copy and the drawer's copy of a card do not share half-typed
   answers.
+- A gate answered through the "chat" door is a message to its coordinator, which
+  resolves it once. Two tabs can each send that message before it does.
 - When the list is too short to scroll, a more urgent arrival still pushes a
   focused card down.
 - A card above that changes height without arriving or leaving does not restart

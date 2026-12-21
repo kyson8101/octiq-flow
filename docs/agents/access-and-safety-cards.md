@@ -50,6 +50,28 @@ opened as read-only discussions are lifted to their agent's registered level
 once, at startup; that pass, its limits and what is still open are in
 `docs/agents-mode.md`.
 
+### One safety card, one turn
+
+Every turn a card sends names it (`safetyBlock` on `chat_send`, `chat_start` or
+`chat_start_recorded`): an outage's retry, a retry after Always allow, a judged
+card's allowed reply, the safer approach, and Codex's keep-local, allow once and
+allow for project. `safety_block::person_turn` takes one such turn per card id,
+across tabs and pages:
+
+- The first turn claims the pending card under the pending lock. While the claim
+  is held, and after the card is closed, another turn is refused and nothing is
+  sent. A repeat of the same `turnId` after a lost reply answers as taken.
+- A send that fails, or panics, drops the claim and the card stays answerable.
+  No chat lock is taken under the pending lock.
+- A page told "already answered" (`lib/safetyAnswer`) drops the card and leaves
+  no unsent bubble behind.
+- Claims and the taken answers are held in memory, as the cards are.
+- A project grant (`safety_block_grant_project`) is saved before the turn and
+  stays saved if the turn then fails.
+
+An in-page in-flight mark covers one tab only; a card whose answer makes a new
+turn is made once-only by the host.
+
 ### An auto-mode refusal the agent carries on past is a notice, not a card
 
 Claude's auto mode refuses a call mid-turn and the agent usually goes on
