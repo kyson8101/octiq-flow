@@ -1509,6 +1509,43 @@ fn the_taken_turn_repeats_quietly_while_the_rule_is_written() {
     fs::remove_dir_all(project).unwrap();
 }
 
+/// A close asked while the rule is being written is already decided: the card
+/// takes no first answer while it waits to go, however the write ends.
+#[test]
+fn a_card_closed_during_its_write_refuses_a_late_answer() {
+    use crate::claude_allow::Scope;
+    let never = || -> Result<(), String> { panic!("the refused turn was sent") };
+    let project = temp_dir("closed-while-writing");
+    for (ok, superseded, closed_as) in [
+        (true, false, "allowed_project"),
+        (false, false, "dismissed"),
+        (true, true, "allowed_project"),
+        (false, true, "superseded"),
+    ] {
+        let chat = format!("chat:test-{}", uuid::Uuid::new_v4());
+        remember_claude_launch(&chat, true, project.to_str().unwrap(), false, None);
+        let card = judged_card(&chat, "toolu_cw", "git push origin main");
+        claim_write(&card.id, is_judged).unwrap();
+        if superseded {
+            forget_chat(&chat);
+        } else {
+            assert!(dismiss(&card.id));
+        }
+        assert!(test_is_pending(&card.id), "the close waits for the write");
+        for turn in [Some("late"), Some(""), None] {
+            assert_eq!(
+                person_turn(&chat, Some(&card.id), turn, never),
+                Err(ALREADY_ANSWERED.to_string()),
+                "{turn:?}, superseded {superseded}"
+            );
+        }
+        finish_write(&card.id, Scope::Project, ok);
+        assert!(!test_is_pending(&card.id));
+        assert_eq!(decision(&card.id), Some(closed_as));
+    }
+    fs::remove_dir_all(project).unwrap();
+}
+
 /// A turn without an id still uses the card up, and no later turn without one
 /// passes for it.
 #[test]

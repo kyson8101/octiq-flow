@@ -1332,6 +1332,11 @@ fn claim_answer(card: &str, turn: &str) -> Result<Option<Claim>, String> {
         let Some(block) = pending.get_mut(card) else {
             return Err(ALREADY_ANSWERED.to_string());
         };
+        // Dismissed or superseded while its rule is being written: it stays
+        // pending until the write is over, and takes no first answer.
+        if block.close_after_write.is_some() {
+            return Err(ALREADY_ANSWERED.to_string());
+        }
         match &block.answering {
             Some(held) if !turn.is_empty() && held == turn => Err(STILL_SENDING.to_string()),
             Some(_) => Err(BEING_ANSWERED.to_string()),
