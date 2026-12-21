@@ -33,6 +33,8 @@ export function withStubbedHooks<T extends object>(actual: T): T {
       return [value, (next: unknown) => { sets.push({ index, value: next }); }];
     },
     useId: () => ":id:",
+    // No provider is drawn, so a context holds its default.
+    useContext: (context: { _currentValue: unknown }) => context._currentValue,
     useRef: (value: unknown) => ({ current: value }),
     useEffect: () => {},
     useLayoutEffect: () => {},

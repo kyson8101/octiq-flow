@@ -28,6 +28,7 @@ import { focusAt, hearEscape, NO_TIP, tipAfter, tipShown, type TipEvent } from "
 import { AgentAvatar } from "./AgentAvatar";
 import { Arrive } from "./Arrive";
 import { FoldBody, FoldLine, useFold } from "./CardFold";
+import { useInDrawer } from "../lib/inDrawer";
 import "./HandoverCards.css";
 
 type Open = (chatKey: string, projectId: string | null) => void;
@@ -238,24 +239,28 @@ function Identity({ handover, opening, children }: { handover: Handover; opening
  *  their place with the reason read out. */
 function useAnswers(handover: Handover, onDecide: Decide, over: string) {
   const card = useRef<HTMLElement>(null);
+  /** The action drawer's copy goes nowhere: the chat's own card, or its
+   *  line, is what the face and name travel from and to. */
+  const inDrawer = useInDrawer();
   const [busy, setBusy] = useState<HandoverAction | null>(null);
   const [error, setError] = useState<string | null>(null);
   const overId = useId();
   const { id } = handover;
   // A confirmed card's face and name go on from where the card was last
   // seen: as it is drawn, and as it leaves.
-  useLayoutEffect(() => refreshIdentity(id, card.current));
+  useLayoutEffect(() => { if (!inDrawer) refreshIdentity(id, card.current); });
   useLayoutEffect(() => {
+    if (inDrawer) return;
     const element = card.current;
     return () => leaveIdentity(id, element);
-  }, [id]);
+  }, [id, inDrawer]);
   // A start that failed goes nowhere: the card stays, and asks again.
   const stuck = !!(error ?? handover.error);
   useEffect(() => {
     if (stuck) forgetIdentity(id);
   }, [stuck, id]);
   const decide = useCallback(async (action: HandoverAction) => {
-    if (action === "confirm") rememberIdentity(id, card.current);
+    if (action === "confirm" && !inDrawer) rememberIdentity(id, card.current);
     setBusy(action);
     setError(null);
     try {
@@ -265,7 +270,7 @@ function useAnswers(handover: Handover, onDecide: Decide, over: string) {
     } finally {
       setBusy(null);
     }
-  }, [id, onDecide]);
+  }, [id, onDecide, inDrawer]);
   const send = (action: HandoverAction) => ({
     "aria-disabled": over ? true : undefined,
     "aria-describedby": over ? overId : undefined,

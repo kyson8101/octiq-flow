@@ -29,3 +29,4 @@
 .chat-run-decision .orch-gate-write input { min-height: 44px; }
 .chat-run-decision .task-start-why { display: block; margin-top: 8px; }
 .chat-run-decision .chat-run-decision-error { color: var(--danger); margin-top: 10px; }
+.chat-run-decision .chat-run-decision-sent { color: var(--fg-2); margin: 10px 0 0; font-size: 12px; }

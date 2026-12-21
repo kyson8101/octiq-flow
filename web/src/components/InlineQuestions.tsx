@@ -55,6 +55,7 @@ import { useLiveEntry } from "./Arrive";
 import { FoldedMedia, MediaStrip, PictureRow } from "./QuestionMedia";
 import { MediaBesideText } from "./MediaBesideText";
 import { MediaFigure } from "./QuestionMedia";
+import { useDraft, useInDrawer } from "../lib/inDrawer";
 import "./InlineQuestions.css";
 
 /** What an older host is sent for a question dismissed without an answer; a
@@ -107,7 +108,8 @@ function QuestionForm({ batch, questions, onDone, onSent }: {
   onDone: (ids: string[]) => void;
   onSent: (sent: Sent) => void;
 }) {
-  const [picks, setPicks] = useState<Record<string, Picked>>({});
+  const [picks, setPicks] = useDraft<Record<string, Picked>>(`questions:${batch.key}`, {});
+  const inDrawer = useInDrawer();
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const uid = useId();
@@ -145,8 +147,8 @@ function QuestionForm({ batch, questions, onDone, onSent }: {
   // Out of view, the row above the composer says this block is waiting.
   useEffect(() => {
     const el = root.current;
-    return el ? watchBlock(batch.key, el, total) : undefined;
-  }, [batch.key, total]);
+    return el && !inDrawer ? watchBlock(batch.key, el, total) : undefined;
+  }, [batch.key, total, inDrawer]);
 
   const submit = async () => {
     if (sending || reason) return;
@@ -553,7 +555,7 @@ export function LooseQuestions() {
   );
 }
 
-function LooseBatch({ batch, onDone }: { batch: Batch; onDone: (ids: string[]) => void }) {
+export function LooseBatch({ batch, onDone }: { batch: Batch; onDone: (ids: string[]) => void }) {
   const [sent, setSent] = useState<Sent | null>(null);
   return (
     <div className="pending-target" data-pending-keys={pendingKeys(batch)}>

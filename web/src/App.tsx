@@ -240,7 +240,7 @@ import { NowPlaying } from "./components/NowPlaying";
 import { nowPlaying } from "./lib/nowPlaying";
 import { SafetyToast } from "./components/SafetyToast";
 import type { Continue } from "./components/SafetyBlock";
-import { isAutoModeRefusal, splitSafety, useSafetyToast } from "./lib/safetyToast";
+import { splitSafety, useSafetyToast } from "./lib/safetyToast";
 import { foldedSafetyKeys, seenWait, waitingChats, workingChats } from "./lib/chatWait";
 import { parkRestored, withWait, withWork } from "./lib/turnClock";
 import { knownSettings } from "./lib/chatSettings";
@@ -255,6 +255,10 @@ import {
   type ChatQueueState,
 } from "./lib/recovery";
 import { deliverTurn, type TurnHost } from "./lib/sendTurn";
+import { ActionDrawer, WaitingEntry } from "./components/ActionDrawer";
+import { makeDrawerAbout, makeDrawerHandlers, noCardAbout, type DrawerPage } from "./lib/drawerPage";
+import { WorkerRequests } from "./components/WorkerRequests";
+import type { CardSources } from "./lib/drawerCards";
 import { MessageQueueActions, reconcileQueueSnapshot, reclaimedMessage } from "./lib/messageQueue";
 import { useInterruptedChats } from "./lib/useInterruptedChats";
 import {
@@ -4473,8 +4477,14 @@ export default function App() {
     && chatKindOf({ key: keyFor(conversationId), worker: workerChat }) === "main"
     && hasChatRunDecisions(orchestrationState.snapshot, keyFor(conversationId)),
     [conversationId, workerChat, orchestrationState.snapshot]);
+  const openSend = useRef<{ id: string | null; send: (text: string) => Promise<boolean> }>({ id: null, send: async () => false });
+  openSend.current = { id: conversationId, send: (text) => send(text) };
   const answerRunInChat = useCallback((key: string, message?: string) => {
-    if (message) setPendingGateDecision({ id: chatIdOf(key), text: message });
+    if (!message) return;
+    const id = chatIdOf(key);
+    // On screen: sent now, so the card can say it was. Elsewhere: once open.
+    if (id === openSend.current.id) return openSend.current.send(message);
+    setPendingGateDecision({ id, text: message });
   }, []);
   const planTail = useMemo(
     () => {
@@ -4835,6 +4845,56 @@ export default function App() {
     });
     return () => cancelAnimationFrame(frame);
   }, [cardFocus, showRunFor]);
+  // The action drawer: that same list, answered where it is listed.
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const closeDrawer = useCallback(() => setDrawerOpen(false), []);
+  const openDrawer = useCallback(() => setDrawerOpen(true), []);
+  const drawerPage = useRef<DrawerPage>(null!);
+  drawerPage.current = {
+    recheck: () => {
+      recheckWaits();
+      refillSafetyBlocks();
+    },
+    open: revealPending,
+    accessAnswer: answerAccess,
+    cleanupAnswer: answerCleanup,
+    cleanupDismiss: dismissCleanup,
+    decide: decideHandover,
+    setAsks,
+    setSafetyBlocks,
+    setQuestions,
+    turnHost,
+    turnId: userTurnId,
+    facts: (id) => ({
+      conversation: conversationsRef.current.find((c) => c.id === id),
+      meta: meta.current[id],
+      stateCwd: chatsRef.current[id]?.cwd,
+      projects: [...workspaces, ...shelved],
+      worker: isWorkerChat(id, chatParents),
+      completing: completingChats.has(id),
+      deleted: gone.current.has(id) || deletedChats.some((chat) => chat.id === id),
+      lite,
+      // Only the chat on screen is set by the pickers.
+      open: id === conversationId ? { model: choice, access, effort, lite } : null,
+      leadToken,
+    }),
+  };
+  const drawerHandlers = useMemo(() => makeDrawerHandlers(drawerPage), []);
+  const drawerSources = useMemo<CardSources>(
+    () => ({ orchestration, asks, safetyBlocks, accessRequests, cleanupRequests, questions, handovers }),
+    [orchestration, asks, safetyBlocks, accessRequests, cleanupRequests, questions, handovers],
+  );
+  // Worked out only while the drawer is open: closed, it costs nothing.
+  const drawerAbout = useMemo(
+    () => !drawerOpen ? noCardAbout : makeDrawerAbout({
+      conversations,
+      projects: [...workspaces, ...shelved],
+      tasks: orchestration.tasks,
+      modelOf: (id) => meta.current[id]?.modelId,
+      deleted: (id) => gone.current.has(id) || deletedChats.some((chat) => chat.id === id),
+    }),
+    [drawerOpen, conversations, workspaces, shelved, orchestration.tasks, deletedChats],
+  );
   const pendingTasks = useMemo(() => pendingByTask(pendingList), [pendingList]);
   // Built by a module-level factory so no closure of the view keeps this render.
   const pendingView = useMemo<PendingActionsView>(
@@ -5203,7 +5263,7 @@ export default function App() {
           <ConnectionStatus state={conn} />
         </div>
 
-        {(showingProjects || (isMobile && !usageInBar)) && <div className="topbar-actions">
+        <div className="topbar-actions">
           {showingProjects ? (
             <button className="projects-return" type="button"
               aria-label="Return to chat"
@@ -5214,8 +5274,11 @@ export default function App() {
                 <path d="M5 12h14m-6-6 6 6-6 6" />
               </svg>
             </button>
-          ) : usageEntry}
-        </div>}
+          ) : isMobile && !usageInBar ? usageEntry : null}
+          {/* The one action in this bar: it is about every chat, not the
+              page under it (docs/agents/action-drawer.md). */}
+          <WaitingEntry count={pendingList.length} whole={pendingRead.whole} open={drawerOpen} onOpen={openDrawer} />
+        </div>
       </header>
 
       {/* The top bar names the page; its actions are a row of their own under
@@ -5707,29 +5770,19 @@ export default function App() {
             />
           )}
 
-          {workerRequestIds.map((id) => {
-            const cards = safetyBlocks[id] ?? [];
-            const judged = cards.filter(isAutoModeRefusal);
-            const other = cards.filter((card) => !isAutoModeRefusal(card));
-            if ((asks[id]?.length ?? 0) + cards.length === 0) return null;
-            const title = conversations.find((chat) => chat.id === id)?.title ?? "agent";
-            const requests = (safety: typeof cards, includeAsks = false) => (
-              <ChatRequests asks={includeAsks ? asks[id] ?? [] : []} safetyBlocks={safety} safetyContext={title}
-                agent={modelFromId(conversations.find((item) => item.id === id)?.modelId ?? meta.current[id]?.modelId ?? null)?.agent}
-                onPermissionAnswered={(requestId) => setAsks((prev) => ({ ...prev, [id]: (prev[id] ?? []).filter((item) => item.id !== requestId) }))}
-                onSafetyAnswered={(requestId) => setSafetyBlocks((prev) => ({ ...prev, [id]: (prev[id] ?? []).filter((item) => item.id !== requestId) }))}
-                onContinue={(message, options) => send(`For your worker chat ${id}:\n\n${message}\n\nCoordinate any follow-up through the orchestration tools.`, [], options)} />
-            );
-            return (
-              <section key={id} aria-label="Agent safety approvals">
-                {(asks[id]?.length ?? 0) + other.length > 0 && <>
-                  <p className="worker-approval-context">Approval for {title}. Follow-up instructions go through this main chat.</p>
-                  {requests(other, true)}
-                </>}
-                {judged.length > 0 && requests(judged)}
-              </section>
-            );
-          })}
+          {workerRequestIds.map((id) => (
+            <WorkerRequests
+              key={id}
+              id={id}
+              title={conversations.find((chat) => chat.id === id)?.title ?? "agent"}
+              agent={modelFromId(conversations.find((item) => item.id === id)?.modelId ?? meta.current[id]?.modelId ?? null)?.agent}
+              asks={asks[id] ?? []}
+              cards={safetyBlocks[id] ?? []}
+              onPermissionAnswered={(requestId) => setAsks((prev) => ({ ...prev, [id]: (prev[id] ?? []).filter((item) => item.id !== requestId) }))}
+              onSafetyAnswered={(requestId) => setSafetyBlocks((prev) => ({ ...prev, [id]: (prev[id] ?? []).filter((item) => item.id !== requestId) }))}
+              onContinue={(message, options) => send(message, [], options)}
+            />
+          ))}
 
           {/* The rows that report, as one group on the composer (`ChatStatus`):
               the chat's folder is gone, the chat is completing, background
@@ -6025,6 +6078,18 @@ export default function App() {
       {/* A chat's video or recording that went on playing when the person
           left its chat: once, outside every transcript. */}
       <NowPlaying onBack={backToMedia} chatTitle={mediaChatTitle} />
+
+      {/* Every action waiting on the person, over whatever page is showing.
+          Outside every transcript: its cards hold their own fold and drafts. */}
+      <ActionDrawer
+        open={drawerOpen}
+        onClose={closeDrawer}
+        actions={pendingList}
+        whole={pendingRead.whole}
+        sources={drawerSources}
+        about={drawerAbout}
+        handlers={drawerHandlers}
+      />
     </div>
     </TaskStopContext.Provider>
     </PendingActionsContext.Provider>

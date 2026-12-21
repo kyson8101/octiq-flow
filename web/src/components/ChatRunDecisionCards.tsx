@@ -13,6 +13,8 @@ import { orchestrationFeed } from "../lib/orchestrationFeed";
 import { useRunDetail } from "../lib/useOrchestrationSnapshot";
 import { dropHeld, notePress, repeatsAnother } from "../lib/pressGuard";
 import { watchBlock } from "../lib/questionSight";
+import { useDraft, useInDrawer } from "../lib/inDrawer";
+import { useGateAnswerSent } from "../lib/sentGateAnswers";
 import { sizeLabel } from "../lib/cardFold";
 import { FoldBody, FoldLine, useFold } from "./CardFold";
 import { GateAnswer, ReopenQuestion, StartButton } from "./OrchestrationPanel";
@@ -37,29 +39,34 @@ export function hasChatRunDecisions(snapshot: OrchestrationSnapshot | null, chat
     && runWaits(snapshot, run).person.some(wait => wait.kind === "gate" || wait.kind === "failure"));
 }
 
-export function ChatRunDecisionCards({ snapshot, chatKey, onOpenChat, startOpen = false }: {
+type OpenChat = (key: string, message?: string) => void | Promise<unknown>;
+
+export function ChatRunDecisionCards({ snapshot, chatKey, onOpenChat, startOpen = false, only }: {
   snapshot: OrchestrationSnapshot | null;
   chatKey: string;
-  onOpenChat: (key: string, message?: string) => void;
+  onOpenChat: OpenChat;
   startOpen?: boolean;
+  /** Draw this wait's card alone (the action drawer), by its wait key. Only
+   *  the run that holds it has its detail leased. */
+  only?: string;
 }) {
   if (!snapshot) return null;
   return <>{snapshot.runs.filter(run => run.coordinatorChatKey === chatKey).map(run =>
-    <RunDecisions key={run.id} summary={snapshot} runId={run.id} onOpenChat={onOpenChat} startOpen={startOpen} />)}</>;
+    <RunDecisions key={run.id} summary={snapshot} runId={run.id} onOpenChat={onOpenChat} startOpen={startOpen} only={only} />)}</>;
 }
 
-function RunDecisions({ summary, runId, onOpenChat, startOpen }: {
-  summary: OrchestrationSnapshot; runId: string; onOpenChat: (key: string, message?: string) => void; startOpen: boolean;
+function RunDecisions({ summary, runId, onOpenChat, startOpen, only }: {
+  summary: OrchestrationSnapshot; runId: string; onOpenChat: OpenChat; startOpen: boolean; only?: string;
 }) {
   // Workspace/review evidence can be omitted from the lightweight summary.
   // Lease through the existing feed; current summary decisions still win.
   const current = summary.runs.find(run => run.id === runId);
-  const shown = !!current && runWaits(summary, current).person.some(wait => wait.kind === "gate" || wait.kind === "failure");
+  const shown = !!current && runWaits(summary, current).person.some(wait => (wait.kind === "gate" || wait.kind === "failure") && (!only || wait.key === only));
   const { snapshot, ready, error } = useRunDetail(summary, shown ? runId : null);
   const run = snapshot.runs.find(run => run.id === runId);
-  if (!run) return null;
+  if (!run || (only && !shown)) return null;
   const waits = runWaits(snapshot, run);
-  const cards = chatRunDecisions(snapshot, run, waits);
+  const cards = chatRunDecisions(snapshot, run, waits).filter(card => !only || card.wait.key === only);
   if (!cards.length) return null;
   return <div className="chat-run-decisions">
     {cards.map(card => <DecisionCard key={card.wait.key} card={card} snapshot={snapshot} waits={waits}
@@ -69,16 +76,18 @@ function RunDecisions({ summary, runId, onOpenChat, startOpen }: {
 
 function DecisionCard({ card: { wait, run, task, gate }, snapshot, waits, ready, detailError, onOpenChat, startOpen }: {
   card: ChatRunDecision; snapshot: OrchestrationSnapshot; waits: RunWaits; ready: boolean; detailError?: string;
-  onOpenChat: (key: string, message?: string) => void; startOpen: boolean;
+  onOpenChat: OpenChat; startOpen: boolean;
 }) {
+  const inDrawer = useInDrawer();
+  const answerSent = useGateAnswerSent(gate?.id);
   const fold = useFold(wait.key, { startOpen });
   const element = useRef<HTMLElement>(null);
   const opener = useRef<HTMLButtonElement>(null);
   const asked = useRef(false);
-  useEffect(() => element.current ? watchBlock(wait.key, element.current, 1, "decision") : undefined, [wait.key]);
-  const [value, setValue] = useState("");
+  useEffect(() => !inDrawer && element.current ? watchBlock(wait.key, element.current, 1, "decision") : undefined, [wait.key, inDrawer]);
+  const [value, setValue] = useDraft(`value:${wait.key}`, "");
   const [error, setError] = useState<string | null>(null);
-  const [reopening, setReopening] = useState(false);
+  const [reopening, setReopening] = useDraft(`reopening:${wait.key}`, false);
   useEffect(() => {
     if (reopening) { asked.current = true; return; }
     if (asked.current) { asked.current = false; opener.current?.focus(); }
@@ -114,6 +123,7 @@ function DecisionCard({ card: { wait, run, task, gate }, snapshot, waits, ready,
           if (sent !== IN_FLIGHT) setValue("");
         });
       }} />}
+    {answerSent && <p className="chat-run-decision-sent" role="status">Sent to the main chat. Waiting for it to resolve this.</p>}
     {task && start && <StartButton start={start} busy={!ready} onStart={async () => {
       const result = await perform(() => startRunTask(run, task, start.attempt));
       return typeof result === "string" ? result : null;

@@ -1,0 +1,191 @@
+/* The action drawer and its entry (docs/agents/action-drawer.md). Above the
+   side columns and sheets, under a file viewer opened from one of its cards. */
+
+.waiting-entry {
+  position: relative;
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-width: 32px;
+  height: 32px;
+  padding: 0 6px;
+  border: 1px solid transparent;
+  border-radius: var(--r-sm);
+  background: none;
+  color: var(--fg-3);
+  font: inherit;
+  cursor: pointer;
+  transition: color 160ms ease-out, background-color 160ms ease-out;
+}
+.waiting-entry:hover { background: var(--accent-tint); color: var(--fg-1); }
+.waiting-entry:focus-visible { outline: 2px solid var(--decide); outline-offset: 1px; }
+.waiting-entry.is-waiting { background: var(--decide-tint); color: var(--decide); }
+.waiting-count { font-size: var(--text-xs); font-weight: 650; font-variant-numeric: tabular-nums; }
+
+.action-drawer-layer { position: fixed; inset: 0; z-index: 120; }
+.action-drawer-layer.is-closing { pointer-events: none; }
+.action-drawer-scrim {
+  position: absolute;
+  inset: 0;
+  background: var(--scrim);
+  animation: action-drawer-fade 180ms ease-out both;
+}
+.action-drawer {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  width: min(460px, 100%);
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+  border-left: 1px solid var(--border);
+  background: var(--bg-0);
+  box-shadow: var(--shadow);
+  color: var(--fg-1);
+  animation: action-drawer-in 180ms ease-out both;
+}
+.action-drawer:focus { outline: none; }
+.is-closing .action-drawer { animation: action-drawer-out 160ms ease-out both; }
+.is-closing .action-drawer-scrim { animation: action-drawer-fade 160ms ease-out reverse both; }
+
+.action-drawer-head {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 8px;
+  min-height: 48px;
+  padding: 0 8px 0 16px;
+  border-bottom: 1px solid var(--border);
+}
+.action-drawer-head h2 { margin: 0; color: var(--fg-0); font-size: var(--text-lg); font-weight: 650; }
+.action-drawer-total { color: var(--decide); font-size: var(--text-sm); font-variant-numeric: tabular-nums; }
+.action-drawer-close {
+  width: 44px;
+  height: 44px;
+  margin-left: auto;
+  border: 0;
+  border-radius: var(--r-sm);
+  background: none;
+  color: var(--fg-2);
+  font: inherit;
+  font-size: 22px;
+  cursor: pointer;
+}
+.action-drawer-close:hover { background: var(--accent-tint); color: var(--fg-0); }
+
+.action-drawer-reading,
+.action-drawer-departed {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 12px 16px 0;
+  color: var(--fg-2);
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+.action-drawer-departed p { margin: 0; color: var(--danger); }
+
+.action-drawer-list {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  margin: 0;
+  padding: 12px 16px 24px;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  list-style: none;
+}
+.action-drawer-item { min-width: 0; margin-bottom: 18px; overflow-wrap: anywhere; }
+/* The heading's own gap is the card's: a card brings no margin of the chat's. */
+.action-drawer-item > :not(.action-drawer-source) { max-width: 100%; margin-inline: 0; }
+
+.action-drawer-source {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  margin-bottom: 6px;
+  padding: 4px 6px;
+  border: 0;
+  border-radius: var(--r-sm);
+  background: none;
+  color: var(--fg-2);
+  font: inherit;
+  font-size: var(--text-xs);
+  text-align: left;
+  cursor: pointer;
+}
+.action-drawer-source:hover:not(:disabled) { background: var(--accent-tint); color: var(--fg-0); }
+.action-drawer-source:disabled { cursor: default; }
+.action-drawer-from { display: flex; flex: 1 1 auto; flex-direction: column; min-width: 0; }
+.action-drawer-where,
+.action-drawer-task { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.action-drawer-task { color: var(--fg-3); }
+.action-drawer-go { font-size: 16px; }
+
+.action-drawer-missing {
+  padding: 14px 16px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r-md);
+  font-size: var(--text-sm);
+}
+.action-drawer-missing p { margin: 0 0 10px; }
+.action-drawer-missing div,
+.action-drawer-departed div { display: flex; flex-wrap: wrap; gap: 8px; }
+.action-drawer-missing button,
+.action-drawer-departed button,
+.action-drawer-reading button {
+  min-height: 36px;
+  padding: 6px 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r-sm);
+  background: var(--bg-1);
+  color: var(--fg-1);
+  font: inherit;
+  cursor: pointer;
+}
+.action-drawer-error { margin: 8px 0 0; color: var(--danger); font-size: var(--text-sm); }
+.action-drawer-empty {
+  position: absolute;
+  top: 40%;
+  right: 16px;
+  left: 16px;
+  margin: 0;
+  color: var(--fg-2);
+  text-align: center;
+  animation: action-drawer-fade 180ms ease-out 180ms both;
+}
+
+/* The room a card that just left stood in, closing. */
+.action-drawer-gone { animation: action-drawer-collapse 200ms ease-out forwards; }
+
+@media (pointer: coarse), (max-width: 640px) {
+  .waiting-entry { min-width: 44px; height: 44px; }
+  .action-drawer-source,
+  .action-drawer-missing button,
+  .action-drawer-departed button,
+  .action-drawer-reading button { min-height: 44px; }
+}
+
+@keyframes action-drawer-in { from { opacity: 0; transform: translateX(24px); } }
+@keyframes action-drawer-out { to { opacity: 0; transform: translateX(24px); } }
+@keyframes action-drawer-fade { from { opacity: 0; } }
+@keyframes action-drawer-collapse { to { height: 0; margin: 0; } }
+
+@media (prefers-reduced-motion: reduce) {
+  .action-drawer,
+  .action-drawer-scrim,
+  .action-drawer-empty,
+  .is-closing .action-drawer,
+  .is-closing .action-drawer-scrim { animation: none; }
+  .is-closing { visibility: hidden; }
+  .action-drawer-gone { display: none; }
+}

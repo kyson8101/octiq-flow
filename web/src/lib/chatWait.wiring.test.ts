@@ -144,8 +144,10 @@ describe("a list that has not been read yet", () => {
     // checking, or could not check. Never let go while a list is unread.
     expect(chatWait).toMatch(/if \(unsettled\.whole !== "read"\) \{\s*const held = unsettled\.whole === "unread" \? "unknown" : "unchecked";\s*for \(const chat of unsettled\.restored\) if \(!waits\.has\(chat\)\) waits\.set\(chat, held\);/);
     // Nothing in the app asks how whole the reading is but the reading's
-    // own two consumers: no side reader of `whole` for one surface.
-    expect(app.match(/pendingRead\.whole/g)).toHaveLength(3);
+    // own consumers: no side reader of `whole` for one surface. Those are the
+    // waits, and the action drawer with its entry, which list that reading
+    // and must say when it is not whole.
+    expect(app.match(/pendingRead\.whole/g)).toHaveLength(5);
     // Where each request stands is handed to the reading and nowhere else.
     expect(app.match(/\blistsRead\b/g)).toHaveLength(3);
     expect(app.match(/\bwaitSources\b/g)).toHaveLength(3);
