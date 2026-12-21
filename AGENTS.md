@@ -67,6 +67,9 @@ One line each; the full rule, its reasons and the reviews that found it are in t
 - Every physical worktree removal goes through `quarantine::remove` / `remove_proven`; no door enumerates writers. `docs/agents/worktree-lifespan-and-removal.md`
 - A hook that can write refuses workers by durable identity (`is_worker_chat` / `require_user_chat`), never by `active_task`, and refuses room seats. `docs/agents/conventions.md`
 - A check of what an agent CLI supports asks the exact program the launch runs, has a time limit (on timeout: launch without the option), and cleans up only its own processes. `docs/agents/conventions.md`
+- A step moved out of the launch shell uses the launch's own environment cleanup, and Stop and the profile folder are checked again after it, before anything starts. `docs/agents/conventions.md`
+- A phone or composer layout change is proven in WebKit, with the real CSS and a real press on every neighbouring control. `docs/agents/conventions.md`
+- A worker calls `orchestration_worker_report` alone, never in one parallel batch with another tool call. `docs/agents/conventions.md`
 - A proposal that waits on the person's Allow writes nothing before it, not even through an `ensure_*`/init helper it calls; a Deny leaves every byte as it was. `docs/agents/conventions.md`
 - A host-internal record used as proof (a vault receipt, its actor, id or request hash) is never handed to the agent as is: the agent gets a sanitized proof, and what it sees is tested apart from the internal check. `docs/agents/conventions.md`
 - Lock order is roster (`team.rs` `LOCK`) then ledger, and no chat lock is taken under the ledger. `docs/agents/plan-approval-retries-and-removal.md` and `docs/agents/scheduling-and-batches.md`
@@ -206,6 +209,9 @@ and never again from inside an agent chat:
   several modules, put the filters after `--`:
   `cargo test --manifest-path src-tauri/Cargo.toml --lib -- feedback:: agent_provider:: permission::`.
   Before `--` cargo takes one positional filter and errors instead of testing.
+  A change to what a shared store accepts or keeps (`chat_index`, the
+  orchestration ledger, the profile) runs the full `cargo test --lib`, not a
+  module filter: tests in other modules set up their state through that door.
 - **Web tests**: `cd web && pnpm test` (vitest, node environment, no jsdom).
   These cover `web/src/lib/` pure logic — chiefly the `chat.ts` reducer,
   replayed against **real captured agent streams** in
@@ -215,6 +221,8 @@ and never again from inside an agent chat:
   component tests render through `react-dom/server`. `OCTIQ_EXHAUSTIVE=1 pnpm
   test` also runs the exhaustive walks (all 720 arrival orders in
   `turnClock.unread.test.tsx`); CI sets it, a local run takes a fixed sample.
+  To run only some files, use `./node_modules/.bin/vitest run <file>` from
+  `web/`: `pnpm test -- <file>` runs the whole suite.
   What to write is in **Which tests to write**.
 - **Format**: `cd src-tauri && cargo fmt`. There are no eslint/prettier/rustfmt
   config files; defaults apply.

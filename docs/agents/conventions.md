@@ -270,6 +270,30 @@ Moved verbatim from AGENTS.md on 2026-11-24.
   launches without the flag, and on timeout kills only its own process tree,
   never a parent. Put these in the first brief of any capability check.
 
+- **A step moved out of the launch shell keeps the launch's environment and
+  its refusals.** Moving the `--prompt-suggestions` check from the launch line
+  into Rust changed two things at once (review of 2026-12-09): the check
+  inherited `OCTIQ_WEB_TOKEN`, which the launch removes, and a Stop or a lost
+  profile folder during its seconds was no longer noticed. Build its
+  environment with the launch's own helper (`apply_agent_env`), run it before
+  the `sessions` lock, and check Stop and the profile again after it, before
+  anything starts. Test it with a dummy token and with a Stop during the wait.
+
+- **A phone or composer layout change is proven in WebKit, by pressing the
+  neighbours.** A bubble above the composer covered a card's Keep button while
+  every check of the composer's own controls passed (2026-12-11), and a fixed
+  `flex: 0 0 44px` item with no `width` squeezed the bubble's text in WebKit
+  only (2026-12-14). Use the real CSS, ask `elementFromPoint` at the centre of
+  every neighbouring control with a card and a status row showing, and press
+  them by touch. Something new above the composer goes in flow, never as an
+  overlay that grows upward.
+
+- **A worker's report is a call of its own.** A coordinator's instruction can
+  arrive in the answer to another tool call. With
+  `orchestration_worker_report` in the same parallel batch, the report settles
+  the attempt before the instruction is read, and it can no longer be done
+  (2026-12-16, feedback 2b701a11). Read the other answers first, then report.
+
 - **Features the desktop UI owned were deleted, not kept.** Removing the window
   orphaned several backends, and rather than leave them rotting they went too:
   the canvas document store (`canvas.rs` is now just `canvas_dir_for`, which
