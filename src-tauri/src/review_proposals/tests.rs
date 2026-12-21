@@ -280,13 +280,39 @@ fn a_deny_changes_nothing_and_an_abstain_is_no_answer() {
     assert_eq!(fix.note(), before);
 }
 
+/// Every byte a card could change: the vault, the roster and the skills the
+/// run's scratch home holds under `skill`.
+fn bytes(fix: &Fix, skill: &str) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+    fn walk(at: &Path, into: &mut std::collections::BTreeMap<PathBuf, Vec<u8>>) {
+        if at.is_dir() {
+            for entry in std::fs::read_dir(at).unwrap() {
+                walk(&entry.unwrap().path(), into);
+            }
+        } else if let Ok(held) = std::fs::read(at) {
+            into.insert(at.to_owned(), held);
+        }
+    }
+    let mut found = std::collections::BTreeMap::new();
+    walk(&fix.vault, &mut found);
+    walk(&fix.svc.handovers.team, &mut found);
+    walk(&skill_file(skill), &mut found);
+    found
+}
+
 /// The second run must come out exactly as the first for every kind, or a
 /// late Allow would refuse everything as stale.
 #[test]
 fn a_late_allow_applies_every_kind_of_card() {
     let mut fix = Fix::new();
+    let name = skill_name();
     let allow = |fix: &mut Fix, action: Action, args: Value| {
+        let before = bytes(fix, &name);
         let id = fix.pending(action, args);
+        assert_eq!(
+            bytes(fix, &name),
+            before,
+            "{action:?} wrote before its Allow"
+        );
         fix.restart();
         assert!(fix.answer(&id, Decision::Allow));
         let (outcome, text) = fix.outcome(&id);
@@ -303,7 +329,6 @@ fn a_late_allow_applies_every_kind_of_card() {
     let archive = fix.note_path(&fix.lead).with_file_name("memory-archive.md");
     assert!(read(&archive).contains("An old entry."));
 
-    let name = skill_name();
     allow(&mut fix, Action::Skill, skill(&name, "Do it.\n", false));
     assert!(read(&skill_file(&name)).contains("Do it."));
 
