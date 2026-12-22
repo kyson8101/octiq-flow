@@ -830,11 +830,10 @@ pub(crate) fn with_note(
 
 // ------------------------------------------------------------ Claude session
 
-/// `<config dir>/projects`, where Claude files each session under its working
-/// directory. The config dir is the project's own `CLAUDE_CONFIG_DIR` when it
+/// Claude Code's config dir: the project's own `CLAUDE_CONFIG_DIR` when it
 /// sets one, else the server's, else `~/.claude`: what `start_session` hands
-/// the agent.
-pub(crate) fn claude_projects_root(env: Option<&BTreeMap<String, String>>) -> Option<PathBuf> {
+/// the agent. `None` for one given as a relative path, which this cannot place.
+pub(crate) fn claude_config_dir(env: Option<&BTreeMap<String, String>>) -> Option<PathBuf> {
     let configured = env
         .and_then(|env| {
             crate::workspaces::resolved_env(env)
@@ -848,7 +847,13 @@ pub(crate) fn claude_projects_root(env: Option<&BTreeMap<String, String>>) -> Op
         Some(dir) => PathBuf::from(dir),
         None => crate::paths::home_dir()?.join(".claude"),
     };
-    base.is_absolute().then(|| base.join("projects"))
+    base.is_absolute().then_some(base)
+}
+
+/// `<config dir>/projects`, where Claude files each session under its working
+/// directory.
+pub(crate) fn claude_projects_root(env: Option<&BTreeMap<String, String>>) -> Option<PathBuf> {
+    Some(claude_config_dir(env)?.join("projects"))
 }
 
 /// The folder name Claude gives a working directory: every character that is

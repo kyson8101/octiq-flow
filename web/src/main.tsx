@@ -8,6 +8,10 @@ import "./design-system.css";
 import "./styles.css";
 import { applyTheme, savedThemeId } from "./lib/themeStore";
 import { installPressMotion } from "./lib/touchMotion";
+import { guardFileDrops } from "./lib/fileDrop";
+
+// A file dropped beside the composer must not open in place of the app.
+guardFileDrops(window);
 
 // Old pane URLs now open the same single workspace as every other chat link.
 const launchUrl = new URL(window.location.href);

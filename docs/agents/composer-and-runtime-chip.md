@@ -107,6 +107,21 @@ failover with one press (below); the registration is never touched.
   tooltip in an ordinary chat. The eyebrow carries no receipt and no model
   name.
 
+### A file dropped on the composer
+
+- A drop goes the way a paste goes (`attachFiles` → `pasteStore.saveFiles`),
+  to the chat it was dropped on: the owner is taken when the files arrive,
+  not when an upload answers, and that chat's Send waits until they are all
+  in. The picker and a pasted file do the same.
+- A folder is refused by name and the files beside it still attach. Dragged
+  words stay the text box's (`lib/fileDrop.hasFiles`).
+- A file dropped anywhere else does nothing: `guardFileDrops` (mounted in
+  `main.tsx`) stops the browser opening it in place of the app. It leaves
+  alone a drag already claimed and one that carries no file.
+- The drop state is drawn over the box and takes no pointer events, and it
+  ends on leave, drop, Escape, or when the drag stops being reported
+  (`lib/useFileDrop`).
+
 ### No control of the composer is drawn outside it
 
 The row under the text box folds its three pickers (model, access, effort)

@@ -19,7 +19,7 @@ const targetProvider = toPi ? "pi" : sourceProvider === "claude" ? "codex" : "cl
 const sourceModel = sourceProvider === "claude" ? "opus" : "gpt-5.6-sol";
 const manual = process.argv[5] === "ask";
 const targetModel = toPi
-  ? (manual ? "anthropic/claude-sonnet-5-5" : "anthropic/claude-opus-5-5")
+  ? (manual ? "anthropic/claude-sonnet-5-6" : "anthropic/claude-opus-5-6")
   : manual ? (targetProvider === "claude" ? "sonnet" : "gpt-5.6-terra") : (targetProvider === "claude" ? "opus" : "gpt-5.6-sol");
 const targetEffort = manual ? "low" : "xhigh";
 const marker = sourceProvider === "claude" ? "TRIGGER_LIMIT" : "TRIGGER_CODEX_LIMIT";
@@ -42,7 +42,7 @@ function cli() {
   const out = (data) => process.stdout.write(JSON.stringify(data) + "\n");
   if (process.argv.includes("--version")) { console.log("stub 1.0.0"); return; }
   if (provider === "pi" && process.argv.includes("auth")) { console.log(JSON.stringify({ status: "ready" })); return; }
-  if (provider === "pi" && process.argv.includes("--list-models")) { console.log("provider   model              context  max-out  thinking  images\nanthropic  claude-opus-5-5    1M       64K      yes       yes\nanthropic  claude-sonnet-5-5  1M       64K      yes       yes"); return; }
+  if (provider === "pi" && process.argv.includes("--list-models")) { console.log("provider   model              context  max-out  thinking  images\nanthropic  claude-opus-5-6    1M       64K      yes       yes\nanthropic  claude-sonnet-5-6  1M       64K      yes       yes"); return; }
   if (process.argv.includes("models")) { console.log("[]"); return; }
   // Restricted Codex workers inspect inherited MCP servers before launching.
   if (process.argv.includes("mcp") && process.argv.includes("list")) { console.log("[]"); return; }

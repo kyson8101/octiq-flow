@@ -13,7 +13,9 @@
 // still has a real keyboard and should still send on Enter.
 import { ActionIcon } from "./ActionIcon";
 import { Arrive } from "./Arrive";
-import { bindPasteSave, deliverPaste, pasteSaveFor, type PasteOwner, type PasteSaveResult } from "../lib/pasteStore";
+import { bindPasteSave, deliverPaste, pasteSaveFor, saveFiles, type PasteOwner, type PasteSaveResult } from "../lib/pasteStore";
+import { droppedFiles, folderRefusal } from "../lib/fileDrop";
+import { useFileDrop } from "../lib/useFileDrop";
 import { ContextMeter, Working } from "./ComposerStatus";
 import { useProviderModels, AccessList, SlidersIcon, SettingsSheet, ModelPicker, EffortBars, EffortSlider } from "./ComposerSettings";
 import { HISTORY_MAX, loadHistory, moveInHistory, saveHistory, withPutBack, type HistoryDirection } from "../lib/sentHistory";
@@ -588,7 +590,11 @@ export function Composer({
   /** Both clipboard text and ordinary files use exactly the same upload. */
   const uploadFile = useCallback(async (file: File, requireConnection = false): Promise<Attachment> => {
     if (file.size > PASTE_FILE_MAX_BYTES) throw new Error(`${file.name}: file is larger than 12 MB`);
-    const bytes = new Uint8Array(await file.arrayBuffer());
+    // A folder that arrived looking like a file has nothing to read.
+    const read = await file.arrayBuffer().catch(() => {
+      throw new Error(`${file.name}: could not be read (a folder cannot be attached)`);
+    });
+    const bytes = new Uint8Array(read);
     let binary = "";
     for (let i = 0; i < bytes.length; i += 8192) {
       binary += String.fromCharCode(...bytes.subarray(i, i + 8192));
@@ -603,23 +609,13 @@ export function Composer({
     return { path, name, isImage, url: isImage ? URL.createObjectURL(file) : undefined };
   }, []);
 
-  const attachFiles = useCallback(async (files: File[], owner?: PasteOwner) => {
-    for (const file of files) {
-      try {
-        const attachment = await uploadFile(file);
-        if (owner) {
-          deliverPaste(owner, { error: null });
-          deliverPaste(owner, { attachment });
-        } else {
-          setAttachError(null);
-          setAttached((prev) => [...prev, attachment]);
-        }
-      } catch (err) {
-        if (owner) deliverPaste(owner, { error: reason(err) });
-        else setAttachError(reason(err));
-      }
-    }
-  }, [uploadFile]);
+  /** A file goes to the chat on screen as it is given, which is not always the
+   *  one there when its upload answers. */
+  const attachFiles = useCallback(
+    (files: File[], owner: PasteOwner = { store: drafts.current, session: shownFor.current }, refused?: string[]) =>
+      saveFiles(owner, files, uploadFile, refused),
+    [uploadFile],
+  );
 
   /** Put text in at the caret, the way a paste does.
    *
@@ -1007,8 +1003,22 @@ export function Composer({
   // eyes, the same as a background command does.
   const hasJob = useHasRunningJob(jobChat);
 
+  // Files dropped anywhere on the composer, for the chat they were dropped on.
+  const drop = useFileDrop((data) => {
+    const owner = { store: drafts.current, session: shownFor.current };
+    const refusal = disabled
+      ? "This chat is unavailable, so files cannot be attached."
+      : bridge.state !== "open" ? "Connection is not open, so files cannot be attached." : null;
+    if (refusal) {
+      deliverPaste(owner, { error: refusal });
+      return;
+    }
+    const { files, folders } = droppedFiles(data);
+    void attachFiles(files, owner, folders.map(folderRefusal));
+  });
+
   return (
-    <div className={`composer ${focusMode ? "composer-focus" : ""} ${focusMode && focusOptions ? "focus-options-open" : ""}`} data-composer-style={choice.composerStyle} data-model-id={choice.id}>
+    <div className={`composer ${focusMode ? "composer-focus" : ""} ${focusMode && focusOptions ? "focus-options-open" : ""}`} data-composer-style={choice.composerStyle} data-model-id={choice.id} data-file-over={drop.over || undefined} {...drop.handlers}>
       {/* In flow, like a row above the composer: the messages give up its
           height, the box stays where it is, and no card, row or button of the
           chat is ever under it. */}
@@ -1174,6 +1184,11 @@ export function Composer({
         />
       )}
       <div className={opensCommand(text) ? "composer-box is-command" : "composer-box"}>
+        {drop.over && (
+          <div className="composer-drop" aria-hidden="true">
+            <span>{disabled ? "Chat unavailable" : "Drop to attach"}</span>
+          </div>
+        )}
         {(attached.length > 0 || attachError || cleared || savingPastes > 0) && (
           <div className="attach">
             {attached.map((a) => (
@@ -1186,7 +1201,7 @@ export function Composer({
                 insertText(a.pasted.text);
               }} />
             ))}
-            {savingPastes > 0 && <span className="attach-saving" role="status">Saving pasted text…</span>}
+            {savingPastes > 0 && <span className="attach-saving" role="status">Saving…</span>}
             {attachError && <span className="attach-error">{attachError}</span>}
             {cleared && (
               <span className="attach-undo">

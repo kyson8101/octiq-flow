@@ -2381,8 +2381,8 @@ async fn agents_handler(
 /// A proposal to change the roster is put to the person as the chat's
 /// registered agent, on a card in that chat. A room seat's capability proves
 /// the chat, not that identity, so every action that changes something is
-/// refused it before any card: register, update, delete, policy_update,
-/// team_create, team_update. Reading the roster (`list`) stays open.
+/// refused it before any card: register, update, update_many, delete,
+/// policy_update, team_create, team_update. Reading the roster (`list`) stays open.
 fn roster_seat_refusal(action: &str, caller: &HookCaller) -> Option<crate::outcome::Refusal> {
     (action != "list" && caller.session_key != caller.chat_key).then(|| {
         crate::outcome::Refusal::new(
@@ -2401,7 +2401,14 @@ async fn agents_hook(
     use crate::outcome::{ReasonClass, Refusal};
     if !matches!(
         action,
-        "list" | "register" | "update" | "delete" | "policy_update" | "team_create" | "team_update"
+        "list"
+            | "register"
+            | "update"
+            | "update_many"
+            | "delete"
+            | "policy_update"
+            | "team_create"
+            | "team_update"
     ) {
         return Err(Refusal::new(
             ReasonClass::Validation,

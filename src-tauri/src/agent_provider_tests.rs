@@ -225,6 +225,7 @@ fn each_adapter_owns_its_command_spelling() {
         "agent_list",
         "agent_register",
         "agent_update",
+        "agent_update_many",
         "agent_delete",
         "agent_policy_update",
         "team_create",

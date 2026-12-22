@@ -29,7 +29,7 @@ const agentTools = result => result.tools.filter(isRosterTool).map(tool => tool.
 test("agent tools are offered to both providers, list-only for a worker, none outside a chat", async () => {
   for (const flags of [[], ["--disable-ask-user"]]) {
     const listed = await call({ OCTIQ_CHAT_KEY: "chat:lead" }, "tools/list", {}, flags);
-    assert.deepEqual(agentTools(listed), ["agent_list", "agent_register", "agent_update", "agent_delete", "agent_policy_update", "team_create", "team_update"]);
+    assert.deepEqual(agentTools(listed), ["agent_list", "agent_register", "agent_update", "agent_update_many", "agent_delete", "agent_policy_update", "team_create", "team_update"]);
     for (const tool of listed.tools.filter(isRosterTool)) {
       assert.equal(tool.inputSchema.additionalProperties, false);
       // Identity and the card's deadline are never the agent's to say.
@@ -104,6 +104,11 @@ test("agent calls go to /hook/agents with only documented fields and the provide
 
   await call(env, "tools/call", { name: "agent_update", arguments: { agent: "Nova", persistentPrompt: "Run the build first." } });
   assert.deepEqual(requests.at(-1).body, { chatKey: "chat:lead", action: "update", args: { agent: "Nova", persistentPrompt: "Run the build first.", waitSeconds: 180 } });
+
+  // A list goes to the same hook whole; only the documented fields of the call.
+  const changes = [{ agent: "Nova", model: "gpt-5.5" }, { agent: "Ada", effort: "high" }];
+  await call(env, "tools/call", { name: "agent_update_many", arguments: { changes, agent: "Nova" } });
+  assert.deepEqual(requests.at(-1).body, { chatKey: "chat:lead", action: "update_many", args: { changes, waitSeconds: 180 } });
 
   await call(env, "tools/call", { name: "agent_policy_update", arguments: { policy: "Use worktrees.", agent: "Nova" } });
   assert.deepEqual(requests.at(-1).body, { chatKey: "chat:lead", action: "policy_update", args: { policy: "Use worktrees.", waitSeconds: 180 } });

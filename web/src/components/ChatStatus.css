@@ -177,6 +177,39 @@
   from { opacity: 0; }
 }
 
+/* ---- Move to a new worktree ----------------------------------------------
+   The button is only as wide as its words: the move happens once, so the
+   empty rest of the line is not a way to press it. The button and the host's
+   refusal take the same height, so a turn starting moves nothing. */
+
+.worktree-row .status-row-main.worktree-row-move {
+  flex: 0 1 auto;
+}
+
+.worktree-row-move:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.worktree-row-reason {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.worktree-row-error {
+  margin: 0;
+  padding: 0 0 6px calc(var(--status-icon) + var(--status-gap));
+  color: var(--danger);
+  font-size: 12px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 859.98px), (any-pointer: coarse) {
+  .worktree-row,
+  .worktree-row .status-row-main { min-height: 44px; }
+}
+
 /* ---- The chat's folder is gone -------------------------------------------
    A task chat outlives its worktree. The row says so and what the next
    message does about it; the path and the whole sentences are behind it. It

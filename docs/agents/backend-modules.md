@@ -71,6 +71,17 @@ Moved verbatim from AGENTS.md on 2026-11-24.
   the module name alone.
 - `chat_task.rs` — where a chat is and what became of its work. See **A chat's
   status is half reported, half verified** below.
+- `claude_catalog.rs` — reads the model list Claude Code keeps for its own
+  picker (`<config dir>/cache/model-catalog/*-cc.json`, the newest `fetchedAt`),
+  so a new Claude model needs no code change on a subscription login.
+  `agents::claude_models` asks the Models API first when `ANTHROPIC_API_KEY` is
+  set, then this, then the bundled list. **Read only, never written**, and
+  nothing it cannot read is an error: a missing, unreadable or
+  unknown-version file means the bundled list. The config dir is the server
+  environment's `CLAUDE_CONFIG_DIR`, else `.claude` under the home folder
+  (`chat_recover::claude_config_dir`); one set by a project or only in a shell
+  profile is not seen. The same list says which efforts a model takes
+  (`agents::claude_effort_fits`; `ultracode` goes with `xhigh`).
 - `chat_recover.rs` — puts back, or replaces, the folder of a chat whose
   worktree was removed, before its agent starts. See **A chat whose folder was
   removed is recovered before it starts** below.
@@ -95,11 +106,14 @@ Moved verbatim from AGENTS.md on 2026-11-24.
   lead review** in `docs/agents-mode.md`.
 - `review_proposals.rs` — the cards of a weekly review chat: stored, not held
   in memory, and answered whenever the person gets to them.
-  `review_proposals::propose` is the door the four write tools' hooks go
+  `review_proposals::propose` is the door the write tools' hooks go
   through; in any other chat it asks on the ordinary card (`permission::ask`)
   as before. A new card-raising tool gets an `Action` here and gives its
   `permission::Request` a `basis` and `targets`, or a late Allow cannot tell
-  that its target moved. State: `<profile dir>/review-proposals.json`; tests in
+  that its target moved. A change saved with no card elsewhere (agent model
+  and effort) takes a card in a review chat and in its apply
+  (`Roster::card_every_change`), and a roster save the apply reaches asks
+  `team::still_authorised` under its lock. State: `<profile dir>/review-proposals.json`; tests in
   `review_proposals/tests.rs`.
 - `memory.rs` — what this app holds in RAM, and which chat or terminal holds it.
   One `ps` sweep, then a walk DOWN from the server's own pid, carrying the

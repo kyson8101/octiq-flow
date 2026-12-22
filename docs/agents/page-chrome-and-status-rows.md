@@ -172,6 +172,14 @@ notices: the way back after an automatic failover, and a switch waiting for
 the turn to end (see **What a chat runs at**). Both are neutral rows of the
 same frame: no accent, no warning.
 
+The last row, right on the composer, is `WorktreeRow`: **Move to a new
+worktree**, for a chat the host offers it to (`chat_worktree_offer`; see
+**A chat has at most one worktree**). It is the one row that acts on its
+press, so its button is only as wide as its words, and it shares its sender
+with the task panel (`useWorktreeMove`, held under `worktreeMoveFlight`).
+A refusal is the host's sentence with no button, at the same height, and is
+never cut.
+
 - **A row is one line, with no box and no fill of its own.** The same
   height (28px; a row with Dismiss grows to 44px on a phone or coarse pointer),
   the same left edge and the same icon column, which is the

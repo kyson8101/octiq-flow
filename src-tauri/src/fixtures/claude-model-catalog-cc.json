@@ -1,0 +1,174 @@
+{
+ "version": 2,
+ "fetchedAt": 1797902424938,
+ "staleAt": 1797906323629,
+ "catalog": {
+  "surface": "cc",
+  "config": {
+   "models": [
+    {
+     "id": "claude-opus-5-6",
+     "name": "Opus 5.6",
+     "short_name": "Opus",
+     "description": "For complex work and everyday tasks",
+     "section": "main",
+     "thinking": {
+      "type": "effort",
+      "effort_options": [
+       {
+        "id": "low",
+        "name": "Low"
+       },
+       {
+        "id": "medium",
+        "name": "Medium"
+       },
+       {
+        "id": "high",
+        "name": "High"
+       },
+       {
+        "id": "xhigh",
+        "name": "Extra"
+       },
+       {
+        "id": "max",
+        "name": "Max"
+       }
+      ]
+     }
+    },
+    {
+     "id": "claude-sonnet-5-6",
+     "name": "Sonnet 5.6",
+     "short_name": "Sonnet",
+     "description": "Most efficient for simpler tasks",
+     "section": "main",
+     "thinking": {
+      "type": "effort",
+      "effort_options": [
+       {
+        "id": "low",
+        "name": "Low"
+       },
+       {
+        "id": "medium",
+        "name": "Medium"
+       },
+       {
+        "id": "high",
+        "name": "High"
+       },
+       {
+        "id": "xhigh",
+        "name": "Extra"
+       },
+       {
+        "id": "max",
+        "name": "Max"
+       }
+      ]
+     }
+    },
+    {
+     "id": "claude-haiku-5-5",
+     "name": "Haiku 5.5",
+     "short_name": "Haiku",
+     "description": "Fastest for quick answers",
+     "section": "main",
+     "thinking": {
+      "type": "effort",
+      "effort_options": [
+       {
+        "id": "low",
+        "name": "Low"
+       },
+       {
+        "id": "medium",
+        "name": "Medium"
+       },
+       {
+        "id": "high",
+        "name": "High"
+       },
+       {
+        "id": "xhigh",
+        "name": "Extra"
+       },
+       {
+        "id": "max",
+        "name": "Max"
+       }
+      ]
+     }
+    },
+    {
+     "id": "claude-haiku-4-5-20251001",
+     "name": "Haiku 4.5",
+     "short_name": "Haiku",
+     "section": "overflow",
+     "thinking": {
+      "type": "none",
+      "effort_options": []
+     }
+    },
+    {
+     "id": "claude-opus-4-6",
+     "name": "Opus 4.6",
+     "short_name": "Opus",
+     "section": "overflow",
+     "thinking": {
+      "type": "effort",
+      "effort_options": [
+       {
+        "id": "low",
+        "name": "Low"
+       },
+       {
+        "id": "medium",
+        "name": "Medium"
+       },
+       {
+        "id": "high",
+        "name": "High"
+       },
+       {
+        "id": "max",
+        "name": "Max"
+       }
+      ]
+     }
+    },
+    {
+     "id": "claude-sonnet-4-6",
+     "name": "Sonnet 4.6",
+     "short_name": "Sonnet",
+     "section": "deprecated",
+     "disabled": true,
+     "thinking": {
+      "type": "effort",
+      "effort_options": [
+       {
+        "id": "low",
+        "name": "Low"
+       },
+       {
+        "id": "medium",
+        "name": "Medium"
+       },
+       {
+        "id": "high",
+        "name": "High"
+       },
+       {
+        "id": "max",
+        "name": "Max"
+       }
+      ]
+     }
+    }
+   ]
+  },
+  "state": {}
+ }
+}

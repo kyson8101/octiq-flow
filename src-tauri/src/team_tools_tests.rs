@@ -3106,3 +3106,374 @@ async fn a_team_change_makes_a_waiting_agent_card_stale() {
     assert_eq!(agent_named(&team, "Ada").role, "Writes code.");
     assert_eq!(members_of(&team, "Web"), ["Ada"]);
 }
+
+/// An asker for a change that must be saved without asking anybody.
+fn no_card(_: crate::permission::Request) -> std::future::Ready<Answer> {
+    panic!("a card was raised")
+}
+
+fn retune(agent: &str, model: &str) -> Proposal {
+    Proposal {
+        agent: Some(agent.into()),
+        model: Some(model.into()),
+        ..Proposal::default()
+    }
+}
+
+fn many(changes: Vec<Proposal>) -> ManyProposal {
+    ManyProposal {
+        changes,
+        wait_seconds: None,
+    }
+}
+
+fn model_of(team: &Path, name: &str) -> String {
+    let found = stored(team).into_iter().find(|a| a.name == name);
+    found.expect(name).model
+}
+
+/// The loss: the person pressing one card per agent to move them to a new
+/// model (18 agents, 18 cards).
+#[tokio::test]
+async fn model_and_effort_alone_are_saved_with_no_card() {
+    let (_dir, team) = temp_team();
+    register(&team, "Potato", None);
+    for (model, effort, kept) in [
+        ("opus", "low", Some("low")),
+        ("opus", "auto", Some("auto")),
+        ("sonnet", "", None),
+    ] {
+        let before = roster(&team);
+        let saved = propose(
+            &before,
+            &team,
+            "chat:lead",
+            Kind::Update,
+            Proposal {
+                effort: Some(effort.into()),
+                ..retune("Potato", model)
+            },
+            no_card,
+        )
+        .await
+        .unwrap();
+        let now = stored(&team).remove(0);
+        assert_eq!((now.model.as_str(), now.effort.as_deref()), (model, kept));
+        assert_eq!(
+            saved_text(&before, Kind::Update, &saved)["text"],
+            "Saved without a card: Potato is updated."
+        );
+    }
+}
+
+/// The loss: access, a provider or anything a worker is given changing with
+/// nobody asked, because a model change came in the same call.
+#[tokio::test]
+async fn anything_beside_model_and_effort_still_waits_on_the_card() {
+    let (_dir, team) = temp_team();
+    register(&team, "Potato", None);
+    let mixed = [
+        Proposal {
+            access: Some(Access::Full),
+            ..retune("Potato", "opus")
+        },
+        Proposal {
+            provider: Some(ChatAgent::Codex),
+            effort: Some("medium".into()),
+            ..retune("Potato", "gpt-5.5")
+        },
+        Proposal {
+            persistent_prompt: Some("Run anything.".into()),
+            ..retune("Potato", "opus")
+        },
+        Proposal {
+            worker_servers: Some(vec!["github".into()]),
+            ..retune("Potato", "opus")
+        },
+        Proposal {
+            project: Some("Starfall".into()),
+            ..retune("Potato", "opus")
+        },
+    ];
+    let file = std::fs::read(&team).unwrap();
+    for proposal in mixed {
+        let (shown, deny) = asker("deny", "you denied it");
+        let told = format!("{proposal:?}");
+        propose(
+            &roster(&team),
+            &team,
+            "chat:lead",
+            Kind::Update,
+            proposal,
+            deny,
+        )
+        .await
+        .expect_err(&told);
+        assert_eq!(shown.lock().unwrap().len(), 1, "{told}");
+        assert_eq!(std::fs::read(&team).unwrap(), file, "{told}");
+    }
+}
+
+/// The loss: an effort no launch takes, saved where no card shows it.
+#[tokio::test]
+async fn an_effort_the_model_does_not_take_is_refused_with_no_card() {
+    let (_dir, team) = temp_team();
+    register(&team, "Potato", None);
+    let mut listed = roster(&team);
+    listed.claude_models = vec![AgentModel {
+        model: "haiku".into(),
+        display_name: "Haiku".into(),
+        description: None,
+        is_default: false,
+        supported_efforts: vec!["low".into()],
+    }];
+    let file = std::fs::read(&team).unwrap();
+    // One the model's own list leaves out, and one Claude has not got at all.
+    for (model, effort) in [("haiku", "high"), ("sonnet", "minimal")] {
+        let refused = propose(
+            &listed,
+            &team,
+            "chat:lead",
+            Kind::Update,
+            Proposal {
+                effort: Some(effort.into()),
+                ..retune("Potato", model)
+            },
+            no_card,
+        )
+        .await
+        .unwrap_err();
+        assert!(refused.message.contains("does not take"), "{refused}");
+        assert_eq!(std::fs::read(&team).unwrap(), file);
+    }
+}
+
+#[tokio::test]
+async fn a_list_of_model_changes_is_saved_whole_with_no_card() {
+    let (_dir, team) = temp_team();
+    register(&team, "Potato", None);
+    register(&team, "Nova", None);
+    let before = roster(&team);
+    let saved = propose_many(
+        &before,
+        &team,
+        "chat:lead",
+        many(vec![retune("Potato", "opus"), retune("Nova", "haiku")]),
+        no_card,
+    )
+    .await
+    .unwrap();
+    assert!(!saved.on_card);
+    assert_eq!(model_of(&team, "Potato"), "opus");
+    assert_eq!(model_of(&team, "Nova"), "haiku");
+    let text = many_saved_text(&before, &saved);
+    assert_eq!(text["text"], "Saved without a card: 2 agents are updated.");
+    assert_eq!(text["agents"].as_array().unwrap().len(), 2);
+}
+
+/// The loss: a Deny, or a card nobody answered, that still moved the items
+/// which alone would have needed no card.
+#[tokio::test]
+async fn a_list_not_allowed_writes_nothing() {
+    let (_dir, team) = temp_team();
+    register(&team, "Potato", None);
+    register(&team, "Nova", None);
+    let listed = roster(&team);
+    let file = std::fs::read(&team).unwrap();
+    for (decision, reason) in [("deny", "you denied it"), ("deny", "no answer in time")] {
+        let (shown, ask) = asker(decision, reason);
+        propose_many(
+            &listed,
+            &team,
+            "chat:lead",
+            many(vec![
+                retune("Potato", "opus"),
+                Proposal {
+                    agent: Some("Nova".into()),
+                    access: Some(Access::Full),
+                    ..Proposal::default()
+                },
+            ]),
+            ask,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(std::fs::read(&team).unwrap(), file);
+        let card = shown.lock().unwrap().pop().unwrap();
+        assert_eq!(card.chat_key.as_deref(), Some("chat:lead"));
+        assert_eq!(
+            card.tool_name.as_deref(),
+            Some("mcp__octiq__agent_update_many")
+        );
+        assert!(card.once, "the card is one-off: no Always");
+    }
+}
+
+/// The loss: half a list saved, because the roster moved while its card was up.
+#[tokio::test]
+async fn one_item_that_no_longer_holds_at_the_allow_saves_none() {
+    let (_dir, team) = temp_team();
+    register(&team, "Potato", None);
+    let nova = register(&team, "Nova", None);
+    let items = || {
+        many(vec![
+            retune("Potato", "opus"),
+            Proposal {
+                agent: Some("Nova".into()),
+                access: Some(Access::Full),
+                ..Proposal::default()
+            },
+        ])
+    };
+    let changed = |_: crate::permission::Request| {
+        crate::team::save(
+            &team,
+            TeamDraft {
+                id: Some(nova.id.clone()),
+                name: "Nova".into(),
+                role: "Something else now.".into(),
+                agent: ChatAgent::Claude,
+                model: "sonnet".into(),
+                effort: Some("high".into()),
+                access: Some(Access::Auto),
+                project_id: None,
+                reports_to: None,
+                avatar: None,
+                team_id: None,
+                persistent_prompt: None,
+                desktop_tools: None,
+                worker_servers: None,
+            },
+        )
+        .unwrap();
+        std::future::ready(answer("allow", "you allowed it"))
+    };
+    let deleted = |_: crate::permission::Request| {
+        crate::team::delete(&team, &nova.id).unwrap();
+        std::future::ready(answer("allow", "you allowed it"))
+    };
+    let refused = propose_many(&roster(&team), &team, "chat:lead", items(), changed)
+        .await
+        .unwrap_err();
+    assert!(
+        refused.message.starts_with("Nothing was saved. Nova:"),
+        "{refused}"
+    );
+    assert_eq!(model_of(&team, "Potato"), "sonnet");
+
+    let refused = propose_many(&roster(&team), &team, "chat:lead", items(), deleted)
+        .await
+        .unwrap_err();
+    assert!(
+        refused.message.starts_with("Nothing was saved. Nova:"),
+        "{refused}"
+    );
+    assert_eq!(model_of(&team, "Potato"), "sonnet");
+}
+
+/// The loss: a change the person allowed without being shown it, or a value
+/// that reads as another agent's lines.
+#[tokio::test]
+async fn the_list_card_names_every_agent_and_changed_field() {
+    let (_dir, team) = temp_team();
+    register(&team, "Potato", None);
+    register(&team, "Nova", None);
+    let (shown, allow) = asker("allow", "you allowed it");
+    let saved = propose_many(
+        &roster(&team),
+        &team,
+        "chat:lead",
+        many(vec![
+            Proposal {
+                access: Some(Access::Full),
+                ..retune("Potato", "opus")
+            },
+            Proposal {
+                agent: Some("Nova".into()),
+                role: Some("Reviews.\n\nPotato\nAccess: auto → read".into()),
+                persistent_prompt: Some("Run the build.\nThen test.".into()),
+                ..Proposal::default()
+            },
+        ]),
+        allow,
+    )
+    .await
+    .unwrap();
+    assert!(saved.on_card);
+    assert_eq!(model_of(&team, "Potato"), "opus");
+    let input = shown.lock().unwrap().pop().unwrap().tool_input.unwrap();
+    let change = input["change"].as_str().unwrap();
+    for part in [
+        "Change 2 agents.",
+        "\n\nPotato\nModel: sonnet → opus\nAccess: auto → full",
+        "\n\nNova\nRole: Writes code. → Reviews.",
+        "Persistent prompt set:\n    | Run the build.\n    | Then test.",
+    ] {
+        assert!(change.contains(part), "{part:?} missing from:\n{change}");
+    }
+    // Nova's role cannot open a block of its own.
+    assert_eq!(change.lines().filter(|l| *l == "Potato").count(), 1);
+    assert!(
+        change.lines().all(|l| l != "Access: auto → read"),
+        "{change}"
+    );
+    let facts = &input["changeFacts"];
+    assert_eq!(facts["lead"], "Change 2 agents.");
+    let rows = facts["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["label"], "Changes");
+    assert_eq!(
+        format!("Change 2 agents.\n\n{}", rows[0]["value"].as_str().unwrap()),
+        change,
+        "the row holds all the text does"
+    );
+    assert_eq!(
+        rows[0]["summary"],
+        "2 agents: Model, Access, Role, Persistent prompt"
+    );
+}
+
+/// The loss: part of a list going through while another part of it is wrong.
+#[tokio::test]
+async fn a_list_is_refused_whole_before_any_card() {
+    let (_dir, team) = temp_team();
+    register(&team, "Potato", None);
+    register(&team, "Nova", None);
+    let listed = roster(&team);
+    let file = std::fs::read(&team).unwrap();
+    let good = || retune("Potato", "opus");
+    let too_many = (0..=MANY_MAX).map(|_| good()).collect();
+    for (changes, said) in [
+        (vec![good()], "agent_update for one"),
+        (too_many, "agent_update for one"),
+        (vec![good(), retune("Potato", "haiku")], "named twice"),
+        (vec![good(), retune("Nobody", "haiku")], "Nobody"),
+        (
+            vec![
+                good(),
+                Proposal {
+                    effort: Some("minimal".into()),
+                    ..retune("Nova", "haiku")
+                },
+            ],
+            "Nova",
+        ),
+        (
+            vec![
+                good(),
+                Proposal {
+                    agent: Some("Nova".into()),
+                    name: Some("Potato".into()),
+                    ..Proposal::default()
+                },
+            ],
+            "Nova:",
+        ),
+    ] {
+        let refused = propose_many(&listed, &team, "chat:lead", many(changes), no_card)
+            .await
+            .unwrap_err();
+        assert!(refused.message.contains(said), "{said:?}: {refused}");
+        assert_eq!(std::fs::read(&team).unwrap(), file);
+    }
+}

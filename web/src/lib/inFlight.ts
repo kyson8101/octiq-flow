@@ -57,3 +57,7 @@ export const gateFlight = (gateId: string) => `gate:${gateId}`;
 
 /** Starts and the person's reopen share one task, across chat and panel. */
 export const taskFlight = (taskId: string) => `task-start:${taskId}`;
+
+/** A chat's one move into its worktree, shared by the row above the composer
+ *  and the task panel. */
+export const worktreeMoveFlight = (chatId: string) => `worktree-move:${chatId}`;

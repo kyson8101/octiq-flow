@@ -9,14 +9,15 @@ import type { ModelChoice, Provider } from "./agentProviders";
 const read = new Map<Provider, ModelChoice[]>();
 const asked = new Map<Provider, Promise<ModelChoice[] | null>>();
 
-/** Pi's models are the host's to say (`pi --list-models`, for the logins that
- *  are ready), so a registered agent or a fallback offers them from there. The
- *  other providers keep their authored list here; their pickers are unchanged.
- *  Until the catalog is read, and when it cannot be, the bundled rows stand. */
+/** Pi's and Claude's models are the host's to say (`pi --list-models` for the
+ *  logins that are ready; Claude Code's own model list), so a registered agent
+ *  or a fallback offers them from there. The other providers keep their
+ *  authored list here. Until the catalog is read, and when it cannot be, the
+ *  bundled rows stand. */
 export function useTeamModels(provider: Provider): ModelChoice[] {
   const [, bump] = useState(0);
   useEffect(() => {
-    if (provider !== "pi" || read.has(provider)) return;
+    if ((provider !== "pi" && provider !== "claude") || read.has(provider)) return;
     let live = true;
     let pending = asked.get(provider);
     if (!pending) {
