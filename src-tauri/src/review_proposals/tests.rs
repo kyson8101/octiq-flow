@@ -126,7 +126,7 @@ impl Fix {
     /// The change made the ordinary way, its card allowed at once.
     fn directly(&self, action: Action, args: Value) {
         let today = LocalNow::system().date();
-        run(&self.svc, &self.chat, action, args, &today, |_| {
+        run(&self.svc, &self.chat, action, args, &today, true, |_| {
             std::future::ready(Answer {
                 decision: "allow",
                 reason: String::new(),
@@ -207,6 +207,12 @@ impl Fix {
             .map(|t| t.name)
             .collect()
     }
+}
+
+/// An `agent_update_many` setting one field of two agents to the same value.
+fn many(field: &str, value: &str, agents: [&str; 2]) -> Value {
+    let changes = agents.map(|agent| json!({ "agent": agent, field: value }));
+    json!({ "changes": changes })
 }
 
 fn lessons() -> (Action, Value) {
@@ -353,6 +359,38 @@ fn a_late_allow_applies_every_kind_of_card() {
     );
     assert_eq!(fix.agent("Dev").unwrap().role, "Reviews code.");
 
+    // Model and effort alone are saved with no card elsewhere, never here.
+    allow(
+        &mut fix,
+        Action::Update,
+        json!({ "agent": "Dev", "effort": "low" }),
+    );
+    assert_eq!(fix.agent("Dev").unwrap().effort.as_deref(), Some("low"));
+
+    allow(
+        &mut fix,
+        Action::UpdateMany,
+        many("effort", "medium", ["Dev", "Nia"]),
+    );
+    for name in ["Dev", "Nia"] {
+        assert_eq!(fix.agent(name).unwrap().effort.as_deref(), Some("medium"));
+    }
+    let told = fix
+        .svc
+        .proposals
+        .lock()
+        .unwrap()
+        .records
+        .iter()
+        .rev()
+        .find_map(|r| match &r.state {
+            State::Answered { text, .. } if r.action == Action::UpdateMany => Some(text.clone()),
+            _ => None,
+        })
+        .unwrap();
+    // The lead is told who changed, not sent every agent's whole record.
+    assert!(told.contains(r#""updated":["Dev","Nia"]"#), "{told}");
+
     allow(&mut fix, Action::Policy, json!({ "policy": "Be brief." }));
     assert_eq!(fix.policy(), "Be brief.");
 
@@ -464,6 +502,30 @@ fn a_target_that_changed_since_the_card_is_refused_for_every_kind() {
         update_dev("Changed."),
     );
 
+    // What is left of the change is effort alone, which needs no card in an
+    // ordinary chat: the stored card is still compared, not passed by.
+    let fix = Fix::new();
+    refused_as_stale(
+        &fix,
+        Action::Update,
+        json!({ "agent": "Dev", "role": "Mine.", "effort": "low" }),
+        update_dev("Mine."),
+    );
+
+    // One agent of a list changed: none of the list is saved.
+    let fix = Fix::new();
+    crate::team::save(
+        &fix.svc.handovers.team,
+        draft("Ann", Some(fix.lead.id.clone())),
+    )
+    .unwrap();
+    refused_as_stale(
+        &fix,
+        Action::UpdateMany,
+        many("role", "Mine.", ["Ann", "Dev"]),
+        update_dev("Mine."),
+    );
+
     let fix = Fix::new();
     refused_as_stale(&fix, Action::Policy, json!({ "policy": "Mine." }), |fix| {
         fix.directly(Action::Policy, json!({ "policy": "Theirs." }));
@@ -505,17 +567,24 @@ fn a_change_the_card_does_not_show_is_still_stale() {
     assert_eq!(fix.policy(), "Now.");
 
     // The record was saved again, with nothing the card shows changed.
-    let fix = Fix::new();
-    refused_as_stale(
-        &fix,
-        Action::Update,
-        json!({ "agent": "Dev", "role": "Mine." }),
-        |fix| {
+    let mut both = many("role", "Mine.", ["Ann", "Dev"]);
+    both["waitSeconds"] = json!(1);
+    for (action, args) in [
+        (Action::Update, json!({ "agent": "Dev", "role": "Mine." })),
+        (Action::UpdateMany, both),
+    ] {
+        let fix = Fix::new();
+        crate::team::save(
+            &fix.svc.handovers.team,
+            draft("Ann", Some(fix.lead.id.clone())),
+        )
+        .unwrap();
+        refused_as_stale(&fix, action, args, |fix| {
             let mut same = draft("Dev", Some(fix.lead.id.clone()));
             same.id = Some(fix.report.id.clone());
             crate::team::save(&fix.svc.handovers.team, same).unwrap();
-        },
-    );
+        });
+    }
 }
 
 #[test]
@@ -834,6 +903,45 @@ async fn a_chat_the_host_did_not_open_for_a_review_waits_on_its_card_as_ever() {
     assert!(asked.is_err(), "nobody allowed it: {asked:?}");
     assert!(fix.cards().is_empty());
     assert_eq!(fix.note(), before);
+
+    // Model and effort alone, one agent or a list, wait on nobody here.
+    let saved = propose(
+        &fix.svc,
+        &other,
+        Action::Update,
+        json!({ "agent": "Dev", "effort": "low", "waitSeconds": 1 }),
+    )
+    .await
+    .unwrap_or_else(|r| panic!("{}", r.message));
+    assert_eq!(saved["status"], "saved");
+    assert_eq!(fix.agent("Dev").unwrap().effort.as_deref(), Some("low"));
+    let mut list = many("effort", "medium", ["Head", "Dev"]);
+    list["waitSeconds"] = json!(1);
+    let saved = propose(&fix.svc, &other, Action::UpdateMany, list)
+        .await
+        .unwrap_or_else(|r| panic!("{}", r.message));
+    assert_eq!(saved["status"], "saved");
+    assert_eq!(fix.agent("Dev").unwrap().effort.as_deref(), Some("medium"));
+}
+
+/// This may be a review chat, so the change is not saved without a card.
+#[tokio::test]
+async fn an_unreadable_review_record_leaves_no_change_without_a_card() {
+    let fix = Fix::new();
+    std::fs::write(
+        crate::profile::profile_dir().join("weekly-review.json"),
+        "not json",
+    )
+    .unwrap();
+    let asked = propose(
+        &fix.svc,
+        &fix.chat,
+        Action::Update,
+        json!({ "agent": "Dev", "effort": "low", "waitSeconds": 1 }),
+    )
+    .await;
+    assert!(asked.is_err(), "nobody allowed it: {asked:?}");
+    assert_eq!(fix.agent("Dev").unwrap().effort.as_deref(), Some("high"));
 }
 
 // Review findings on the stored cards. Each holds the exact point open with
@@ -949,12 +1057,15 @@ fn authority_lost_between_the_check_and_the_roster_save_writes_nothing() {
             json!({ "name": "Nia", "provider": "claude", "model": "sonnet", "role": "Tests.", "reportsTo": mid }),
         )
     };
-    let doors: [(&str, &dyn Fn(&Fix) -> (Action, Value)); 6] = [
+    let doors: [(&str, &dyn Fn(&Fix) -> (Action, Value)); 7] = [
         ("register", &register),
         ("update", &|_| {
             (Action::Update, json!({ "agent": "Leaf", "role": "Mine." }))
         }),
         ("delete", &|_| (Action::Delete, json!({ "agent": "Leaf" }))),
+        ("update_many", &|_| {
+            (Action::UpdateMany, many("role", "Mine.", ["Leaf", "Dev"]))
+        }),
         ("policy", &|_| {
             (Action::Policy, json!({ "policy": "Mine." }))
         }),
@@ -990,12 +1101,15 @@ fn authority_lost_between_the_check_and_the_roster_save_writes_nothing() {
 #[test]
 fn a_target_moved_out_of_the_leads_part_before_the_roster_save_is_left_alone() {
     // The last two put an agent under Mid: the manager is a target too.
-    let doors: [(Action, fn(&str) -> Value); 5] = [
+    let doors: [(Action, fn(&str) -> Value); 6] = [
         (
             Action::Update,
             |_| json!({ "agent": "Leaf", "role": "Mine." }),
         ),
         (Action::Delete, |_| json!({ "agent": "Leaf" })),
+        (Action::UpdateMany, |_| {
+            many("role", "Mine.", ["Dev", "Leaf"])
+        }),
         (
             Action::TeamCreate,
             |_| json!({ "name": "Crew", "members": ["Leaf"] }),

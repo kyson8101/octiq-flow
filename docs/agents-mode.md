@@ -768,14 +768,17 @@ a peer-help team, through eight MCP tools (`team_tools.rs`,
   one the model takes in Claude Code's own list), written only if the agent is
   still the version the call read, and answered `Saved without a card: …`. It
   asks nothing at any access level: what holds it is the tool's instruction to
-  change only what the person asked. Workers have no agent-changing tool.
+  change only what the person asked. Workers have no agent-changing tool. A
+  weekly review chat is the exception: there model and effort wait on a stored
+  card too (**The weekly lead review**).
 - `agent_update_many` takes `changes`, 2 to 50 items of `agent_update`'s
   fields, each agent at most once, and saves all of them in one write or none
   (`team::save_many`). Items apply in the order given, so a later one sees the
   earlier ones (a manager moves to a project before its report does). One
   invalid item refuses the whole call, naming its agent, before any card. A
-  list of model and effort changes alone is saved with no card; any other list
-  goes on **one card** as a whole, and on Allow every item is checked again
+  list of model and effort changes alone is saved with no card (outside a
+  weekly review chat); any other list goes on **one card** as a whole, and on
+  Allow every item is checked again
   against the roster as it then is: an agent changed or removed meanwhile
   saves none.
 - `agent_delete` only **proposes** removing one agent, by id or name. The
@@ -2253,6 +2256,12 @@ a team agent that reports to nobody. The chat runs as that lead (the same
   reload or a restart, and has no time limit. The same proposal again is the
   same card; a different one for the same target is its own card. Every other
   chat keeps the card it always had.
+  - No quiet save here. A change of model and effort alone, saved with no card
+    in any other chat, is a stored card too, as is a whole `agent_update_many`
+    list of them (`Roster::card_every_change`). The later apply holds the same,
+    so a card whose change has meanwhile shrunk to model and effort is still
+    compared and refused. When the host cannot read which chats are reviews,
+    the ordinary card is asked for every change.
   - Only the person's socket answers or lists them (`permission_decide`,
     `permission_pending`). Nothing is written before an Allow. An Allow runs
     the stored call, after checking every check of the ordinary call against

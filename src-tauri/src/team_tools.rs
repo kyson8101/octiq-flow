@@ -185,6 +185,9 @@ pub struct Roster {
     pub policy: AgentPolicy,
     /// Claude Code's own model list, for the efforts each model takes.
     pub claude_models: Vec<AgentModel>,
+    /// Set in a weekly review chat (`review_proposals`), where nothing is
+    /// written without an Allow: model and effort wait on a card too.
+    pub card_every_change: bool,
 }
 
 impl Roster {
@@ -196,6 +199,7 @@ impl Roster {
             head: crate::team::head(team)?.map(|agent| agent.id),
             policy: crate::team::policy(team)?,
             claude_models: crate::agents::claude_listed(),
+            card_every_change: false,
         })
     }
 
@@ -1021,6 +1025,7 @@ pub fn policy_saved_text(policy: &AgentPolicy) -> Value {
 pub fn saved_text(roster: &Roster, kind: Kind, agent: &TeamAgent) -> Value {
     // The rule `propose` asked: what differs from the roster it read.
     let quiet = kind == Kind::Update
+        && !roster.card_every_change
         && roster
             .agents
             .iter()
@@ -1168,8 +1173,9 @@ fn many_card(roster: &Roster, changes: &[Draft], after: &[TeamAgent]) -> (String
 }
 
 /// Change several agents at once, all or none. Saved with no card when every
-/// change is of model and effort alone; otherwise one card for the whole list,
-/// and nothing is written before its Allow. Each change is held to the rules in
+/// change is of model and effort alone (`Roster::card_every_change` apart);
+/// otherwise one card for the whole list, and nothing is written before its
+/// Allow. Each change is held to the rules in
 /// the order given, so a later one sees the earlier ones.
 pub async fn propose_many<A, F>(
     roster: &Roster,
@@ -1221,10 +1227,11 @@ where
             effort_fits(roster, after).map_err(invalid)?;
         }
     }
-    let on_card = !befores
-        .iter()
-        .zip(&after)
-        .all(|(before, after)| runtime_only(before, after));
+    let on_card = roster.card_every_change
+        || !befores
+            .iter()
+            .zip(&after)
+            .all(|(before, after)| runtime_only(before, after));
     if on_card {
         let wait = wait_for(proposal.wait_seconds);
         let (change, facts) = many_card(roster, &changes, &after);
@@ -1234,6 +1241,13 @@ where
             tool_input: Some(json!({ "change": change, "changeFacts": facts })),
             once: true,
             answer_within_secs: Some(wait.as_secs()),
+            basis: format!("{drafts:?}"),
+            // As `propose`'s: each agent changed, and each manager named.
+            targets: befores
+                .iter()
+                .map(|b| b.id.clone())
+                .chain(drafts.iter().filter_map(|(d, _)| d.reports_to.clone()))
+                .collect(),
             ..Default::default()
         };
         approved(&ask(request).await, wait)?;
@@ -1259,7 +1273,8 @@ pub fn many_saved_text(roster: &Roster, saved: &ManySaved) -> Value {
 }
 
 /// Propose a change, put it to the person, and save it only on their Allow. A
-/// change of an agent's model and effort alone is saved without asking.
+/// change of an agent's model and effort alone is saved without asking, except
+/// under `Roster::card_every_change`.
 /// `ask` raises the card and waits for the answer; `save` writes the approved
 /// draft (`team::save_unchanged` and its memory note, in the running app).
 pub async fn propose<A, F>(
@@ -1281,8 +1296,10 @@ where
     let after = crate::team::check(team, change.draft.clone()).map_err(invalid)?;
     if let Some(before) = change.before.as_ref().filter(|b| runtime_only(b, &after)) {
         effort_fits(roster, &after).map_err(invalid)?;
-        return crate::team::save_unchanged(team, change.draft, before.updated_at)
-            .map_err(Refusal::from);
+        if !roster.card_every_change {
+            return crate::team::save_unchanged(team, change.draft, before.updated_at)
+                .map_err(Refusal::from);
+        }
     }
     let wait = wait_for(proposal.wait_seconds);
     let request = crate::permission::Request {

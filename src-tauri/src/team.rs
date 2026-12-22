@@ -475,8 +475,8 @@ thread_local! {
 }
 
 /// Hold every roster write `run` makes on this thread to `authority`: the
-/// four that a proposal can make (`save_checked`, `delete_checked`,
-/// `set_policy_checked`, `change_team_unchanged`) ask `still_authorised` under
+/// five that a proposal can make (`save_checked`, `save_many`,
+/// `delete_checked`, `set_policy_checked`, `change_team_unchanged`) ask `still_authorised` under
 /// `LOCK`, before they save. The second part is why one was refused.
 pub(crate) fn under<T>(authority: Authority, run: impl FnOnce() -> T) -> (T, Option<&'static str>) {
     struct Clear;
@@ -560,6 +560,7 @@ pub fn check_many(
 pub fn save_many(path: &Path, changes: &[(TeamDraft, i64)]) -> Result<Vec<TeamAgent>, ManyRefused> {
     let _guard = LOCK.lock().map_err(|e| (None, e.to_string()))?;
     let mut stored = read(path).map_err(|e| (None, e))?;
+    still_authorised(&stored).map_err(|e| (None, e))?;
     let saved = apply_all(&mut stored, changes)?;
     write(path, &stored).map_err(|e| (None, e))?;
     Ok(saved)

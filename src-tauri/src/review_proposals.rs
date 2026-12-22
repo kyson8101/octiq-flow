@@ -90,6 +90,8 @@ pub enum Action {
     Register,
     #[serde(rename = "update")]
     Update,
+    #[serde(rename = "update_many")]
+    UpdateMany,
     #[serde(rename = "delete")]
     Delete,
     #[serde(rename = "policy_update")]
@@ -561,13 +563,16 @@ fn unconfirmed_text() -> String {
 
 /// Make the proposal `action` asks for, putting it to the person with `ask`.
 /// The one body behind an ordinary chat's card, a review chat's stored one,
-/// and the later apply of it.
+/// and the later apply of it. `card_every_change` is set for the last two: a
+/// change of model and effort alone, saved with no card elsewhere, waits on
+/// one there, and a late Allow is compared with it like any other.
 pub(crate) async fn run<A, F>(
     svc: &Services,
     chat_key: &str,
     action: Action,
     args: Value,
     today: &str,
+    card_every_change: bool,
     ask: A,
 ) -> Result<Value, Refusal>
 where
@@ -627,10 +632,11 @@ where
     }
 
     use crate::team_tools::{Kind, Roster};
-    let roster = Roster::read(
+    let mut roster = Roster::read(
         &team,
         crate::workspaces::list_workspaces_impl(&svc.workspaces)?,
     )?;
+    roster.card_every_change = card_every_change;
     match action {
         // Not while anything of its is in progress: a task, a run one of its
         // chats coordinates, a turn in flight in one. Asked before the card,
@@ -688,6 +694,26 @@ where
             crate::bus::emit("team-changed", json!({ "policy": true }));
             Ok(crate::team_tools::policy_saved_text(&saved))
         }
+        Action::UpdateMany => {
+            let saved = crate::team_tools::propose_many(
+                &roster,
+                &team,
+                chat_key,
+                serde_json::from_value(args).map_err(bad)?,
+                ask,
+            )
+            .await?;
+            let mut value = crate::team_tools::many_saved_text(&roster, &saved);
+            let errors: Vec<String> = saved
+                .agents
+                .iter()
+                .filter_map(crate::team_tools::settle)
+                .collect();
+            if let (false, Some(object)) = (errors.is_empty(), value.as_object_mut()) {
+                object.insert("memoryError".into(), Value::String(errors.join("; ")));
+            }
+            Ok(value)
+        }
         _ => {
             let kind = if action == Action::Register {
                 Kind::Register
@@ -723,16 +749,22 @@ pub(crate) async fn propose(
     args: Value,
 ) -> Result<Value, Refusal> {
     let today = LocalNow::system().date();
-    // A review record that cannot be read leaves the ordinary card, which
-    // writes nothing without an Allow either.
-    let lead = crate::weekly_review::review_lead(&svc.proposals.reviews(), chat_key)
-        .unwrap_or_else(|error| {
-            eprintln!("[proposals] {chat_key}: {error}");
-            None
-        });
+    // A review record that cannot be read leaves the ordinary card, for
+    // every change: this may be a review chat, so none is saved without one.
+    let (lead, unknown) =
+        match crate::weekly_review::review_lead(&svc.proposals.reviews(), chat_key) {
+            Ok(lead) => (lead, false),
+            Err(error) => {
+                eprintln!("[proposals] {chat_key}: {error}");
+                (None, true)
+            }
+        };
     match lead {
         Some(lead) => raise(svc, lead, chat_key, action, args, today).await,
-        None => run(svc, chat_key, action, args, &today, crate::permission::ask).await,
+        None => {
+            let ask = crate::permission::ask;
+            run(svc, chat_key, action, args, &today, unknown, ask).await
+        }
     }
 }
 
@@ -745,15 +777,23 @@ async fn raise(
     today: String,
 ) -> Result<Value, Refusal> {
     let slot: Mutex<Option<Request>> = Mutex::new(None);
-    let refused = run(svc, chat_key, action, args.clone(), &today, |request| {
-        if let Ok(mut slot) = slot.lock() {
-            *slot = Some(request);
-        }
-        std::future::ready(Answer {
-            decision: "deny",
-            reason: String::new(),
-        })
-    })
+    let refused = run(
+        svc,
+        chat_key,
+        action,
+        args.clone(),
+        &today,
+        true,
+        |request| {
+            if let Ok(mut slot) = slot.lock() {
+                *slot = Some(request);
+            }
+            std::future::ready(Answer {
+                decision: "deny",
+                reason: String::new(),
+            })
+        },
+    )
     .await;
     // Refused before any card: that refusal is the answer.
     let Some(request) = slot.into_inner().ok().flatten() else {
@@ -886,6 +926,7 @@ fn apply(svc: &Services, record: &Record) -> (Outcome, String) {
             record.action,
             record.args.clone(),
             &record.today,
+            true,
             ask,
         )
         .now_or_never()
@@ -919,6 +960,11 @@ fn saved_text(mut value: Value) -> String {
     if let Some(object) = value.as_object_mut() {
         object.remove("receipt");
         object.remove("lessons");
+        // A list's agents, whole, can be longer than a message: their names.
+        if let Some(Value::Array(agents)) = object.remove("agents") {
+            let names = agents.iter().map(|a| a["name"].clone()).collect();
+            object.insert("updated".into(), Value::Array(names));
+        }
         object.remove("status");
         if let Some(said) = object.remove("text").as_ref().and_then(Value::as_str) {
             text = said.to_owned();

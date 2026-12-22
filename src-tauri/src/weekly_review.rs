@@ -614,7 +614,7 @@ You are running your weekly review. Do it yourself in this chat: do not create a
 {digest}\n\
 What to do:\n\
 1. Read each memory in the digest with vault_agent_memory_read (pass `agent` for anyone under you).\n\
-2. Write the person a short report per agent: what went well, and what to improve: the role, the briefs they get, model and effort, retries, recurring failures. Give concrete proposed changes. Change nothing until the person says to: agent_update and agent_update_many save a model or effort change at once, with no card, and every other change to an agent or a team waits on its card.\n\
+2. Write the person a short report per agent: what went well, and what to improve: the role, the briefs they get, model and effort, retries, recurring failures. Give concrete proposed changes. A change to an agent or the team goes through the agent_update, agent_update_many or team_update card, model and effort too in this chat; nothing changes until the person allows it.\n\
 3. Propose refreshed Lessons with vault_agent_memory_lessons (pass `agent` for someone under you): what still holds, short, never the task log. Put `Reviewed: {date}` in them.\n\
 4. Propose archiving entries a refreshed Lessons has absorbed with vault_agent_memory_archive. Entries from the last 14 days are never archived. Archiving never deletes: the entries move to a note beside the memory.\n\
 5. Propose a skill with skill_propose only for a reusable procedure that more than one task needed.\n\

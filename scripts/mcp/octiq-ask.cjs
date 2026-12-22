@@ -1672,7 +1672,8 @@ const FEEDBACK_TOOLS = [
 ];
 
 // The person's registered agents (agents mode). Reading is free, and so is a
-// change of model and effort alone, which the host checks and saves at once.
+// change of model and effort alone, which the host checks and saves at once
+// (not in a weekly review chat).
 // Every other change is only proposed here: the host checks it against every
 // rule of Settings → Agents, puts it on a one-off permission card in this chat,
 // and saves it only on the person's Allow.
@@ -1705,14 +1706,14 @@ const AGENT_LIST = agentTool("list", "Agents mode: list the person's registered 
   project: { type: "string", description: "Only the agents this project sees: its own and the global ones. A project id or name." },
 }, [], true);
 const AGENT_REGISTER = agentTool("register", "Agents mode: propose registering a new agent, with the same fields and the same validation as Settings → Agents." + AGENT_APPROVAL, AGENT_FIELDS, ["name", "provider", "model"], false);
-const AGENT_UPDATE = agentTool("update", "Agents mode: change one registered agent. Pass only the fields that change; the rest are kept. Validated like Settings → Agents. A change of model and/or effort alone, keeping the provider, is saved at once with no card, so make it only on the person's instruction. Any other field, or a mix, is a proposal." + AGENT_APPROVAL, {
+const AGENT_UPDATE = agentTool("update", "Agents mode: change one registered agent. Pass only the fields that change; the rest are kept. Validated like Settings → Agents. A change of model and/or effort alone, keeping the provider, is saved at once with no card (a weekly review chat cards it too), so make it only on the person's instruction. Any other field, or a mix, is a proposal." + AGENT_APPROVAL, {
   agent: { type: "string", minLength: 1, description: "The agent to change: its id or name from agent_list." },
   ...AGENT_FIELDS,
 }, ["agent"], false);
 const AGENT_UPDATE_MANY = agentTool("update_many",
   "Agents mode: change several registered agents in one call, all or none. Each item of changes takes agent_update's fields and names one agent; no agent twice. " +
   "Changes apply in the order listed, so put an agent's manager before it. One invalid item refuses the whole call. " +
-  "When every item changes only model and/or effort, keeping the provider, all are saved at once with no card. " +
+  "When every item changes only model and/or effort, keeping the provider, all are saved at once with no card (not in a weekly review chat). " +
   "Otherwise the whole list goes on ONE card in this chat, which shows each agent and changed field; only a result with status saved means it was saved. " +
   "A refusal, a decline or an unanswered card changes nothing: say so, and propose again only when the person asks. Only on the person's instruction.",
   { changes: { type: "array", minItems: 2, maxItems: 50, items: { type: "object", properties: {
