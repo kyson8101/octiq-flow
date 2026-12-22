@@ -1,4 +1,5 @@
-// Task-first navigation: one global list of chats, with project as context.
+// Task-first navigation: one list of chats, gathered under the projects that
+// have chats in it (`lib/chatProjectGroups`).
 import { StatusDismiss } from "./ChatStatus";
 import { useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type React from "react";
@@ -6,7 +7,10 @@ import { modelFromId } from "../lib/agentProviders";
 import { buildChatTree, type ChatNode } from "../lib/chatTree";
 import { recall, remember } from "../lib/remember";
 import { latestResponse, plainSnippet } from "../lib/chatPreview";
-import { conversationProjectInfo, conversationProjectSummary } from "../lib/conversationProjects";
+import { conversationProjectInfo, conversationProjectSummary, type ConversationProjectInfo } from "../lib/conversationProjects";
+import { chatProjectGroups, OTHER_CHATS, rememberCollapsedProjects, savedCollapsedProjects, type ChatProjectGroup } from "../lib/chatProjectGroups";
+import { projectColor } from "../lib/projectColor";
+import { ChatProjectGroupHead, type HiddenChats } from "./ChatProjectGroupHead";
 import { isWorkerChat, ordinaryChats, EMPTY_ORCHESTRATION, type OrchestrationSnapshot } from "../lib/orchestration";
 import { chatRunLine, chatSnapshot, rowRun, stableWorkflowFacts, workerLine, workflowChatList, type WorkflowFacts } from "../lib/chatWorkflow";
 import { workingTaskCount } from "../lib/agentsDashboard";
@@ -50,6 +54,7 @@ export type SidebarView = "search" | "settings" | "agents" | "projects" | "pulls
 const NONE: ReadonlySet<string> = new Set();
 const NO_WAITS: ReadonlyMap<string, ChatHold> = new Map();
 const NO_PARENTS: ReadonlyMap<string, string> = new Map();
+const NOTHING_HIDDEN: HiddenChats = { waiting: 0, working: 0, unread: 0 };
 const COLLAPSED_KEY = "octiq.chat.collapsed-agents";
 const FILTER_KEY = "octiq.chat.filter";
 
@@ -168,6 +173,7 @@ export function Sidebar({
   const [showArchived, setShowArchived] = useState(false);
   const [archiving, setArchiving] = useState(false);
   const [archiveError, setArchiveError] = useState<string | null>(null);
+  const [foldedProjects, setFoldedProjects] = useState(savedCollapsedProjects);
   const personaOf = useContext(ChatPersonaContext);
   const pendingView = usePendingActions();
   const hold = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -183,6 +189,16 @@ export function Sidebar({
   const knownProjects = [...projects, ...shelved];
   const projectLedger = ledgerSnapshot === undefined ? orchestration : ledgerSnapshot;
   const projectById = new Map(knownProjects.map((project) => [project.id, project]));
+  // Read once a render: the groups and the rows ask the same question.
+  const projectInfos = new Map<string, ConversationProjectInfo>();
+  const projectInfoOf = (chat: Conversation): ConversationProjectInfo => {
+    let info = projectInfos.get(chat.id);
+    if (!info) {
+      info = conversationProjectInfo(chat, projectLedger, coordinatorChatKeys, ledgerUnavailable, knownProjects);
+      projectInfos.set(chat.id, info);
+    }
+    return info;
+  };
   const conversationById = new Map(conversations.map((conversation) => [conversation.id, conversation]));
   // The chat list reads only which tasks, attempts and runs exist and which
   // attempts are archived. A running worker patches its attempt's `execution`
@@ -245,11 +261,19 @@ export function Sidebar({
   const recentNodes = showArchived
     ? archivedConversations.map((chat): ChatNode => ({ chat, children: [], descendants: [] }))
     : tree.filter((node) => !hasPin(node));
+  // Archived workers stay one flat list, and so does everything until every
+  // listed chat's project is known.
+  const groups = showArchived || !projectsReady ? null
+    : chatProjectGroups(recentNodes, projectInfoOf, (id) => projectById.has(id));
   // A chat that answers goes to the top of its list and the rows it passed
   // drop by one: each of them moves there (`lib/rowMotion`). Only the listed
-  // rows; a chat's own task chats move with the row that holds them.
-  useRowMotion(chatList, `${pinnedNodes.map((node) => node.chat.id).join(",")}|${recentNodes.map((node) => node.chat.id).join(",")}`,
-    ".task-chat-list > li.chat-row[data-row]");
+  // rows; a chat's own task chats move with the row that holds them. A
+  // project's heading moves with its rows, and folding one moves the rest.
+  const recentOrder = groups
+    ? groups.map((group) => `${group.key}${foldedProjects.has(group.key) ? "-" : "+"}${group.nodes.map((node) => node.chat.id).join(",")}`).join(";")
+    : recentNodes.map((node) => node.chat.id).join(",");
+  useRowMotion(chatList, `${pinnedNodes.map((node) => node.chat.id).join(",")}|${recentOrder}`,
+    ".task-chat-list > li.chat-row[data-row], .chat-group-head[data-row]");
   const ancestors = new Set<string>();
   let ancestor = currentConversation ? chatParents.get(currentConversation) : undefined;
   while (ancestor && !ancestors.has(ancestor)) {
@@ -264,6 +288,16 @@ export function Sidebar({
       return new Set([...before].filter((id) => !ids.includes(id)));
     });
   }, [currentConversation, ancestorKey]);
+  // Opening a chat opens the project it is listed under. Only then: folding
+  // the group again while reading the chat is the person's to do.
+  const currentGroup = groups?.find((group) => group.nodes.some((node) => node.chat.id === currentConversation
+    || ancestors.has(node.chat.id) || node.descendants.some((chat) => chat.id === currentConversation)))?.key;
+  useEffect(() => {
+    if (currentGroup === undefined) return;
+    setFoldedProjects((before) => before.has(currentGroup)
+      ? new Set([...before].filter((key) => key !== currentGroup)) : before);
+  }, [currentConversation, currentGroup]);
+  useEffect(() => { rememberCollapsedProjects(foldedProjects); }, [foldedProjects]);
   useEffect(() => { remember(COLLAPSED_KEY, JSON.stringify([...collapsed])); }, [collapsed]);
   useEffect(() => { remember(FILTER_KEY, filter); }, [filter]);
 
@@ -299,7 +333,7 @@ export function Sidebar({
   // mark, and its pending badge, which is unchanged, says what it waits for.
   const working = (id: string) => busy.has(id) && !waiting.has(id);
 
-  const renderChat = ({ chat, children, descendants }: ChatNode): ReactNode => {
+  const renderChat = ({ chat, children, descendants }: ChatNode, groupKey?: string): ReactNode => {
     const expanded = !collapsed.has(chat.id);
     const workingCount = descendants.filter((child) => working(child.id)).length;
     const unreadCount = descendants.filter((child) => isUnread(child, currentConversation)).length;
@@ -310,7 +344,7 @@ export function Sidebar({
     const unread = isUnread(chat, currentConversation);
     const done = isChatDone(chat);
     const project = projectById.get(chat.projectId);
-    const projectInfo = conversationProjectInfo(chat, projectLedger, coordinatorChatKeys, ledgerUnavailable, knownProjects);
+    const projectInfo = projectInfoOf(chat);
     const projectSummary = conversationProjectSummary(
       projectInfo,
       (id, fallback) => projectById.get(id)?.name ?? fallback ?? "Unknown project",
@@ -347,6 +381,8 @@ export function Sidebar({
     const workflowLabel = workflowLine?.text ?? null;
     const branch = projectInfo.status === "home" ? (attempt?.branch || (parent ? "" : branches[chat.projectId])) : "";
     const projectContext = branch ? `${projectName} | ${branch}` : projectName;
+    // Under its own project's heading the row does not repeat the name.
+    const projectText = groupKey === chat.projectId ? branch : projectContext;
     const model = modelFromId(chat.modelId ?? null);
     // Agents mode: a chat handed to a registered agent is named for the agent,
     // not the model it runs on; the model stays in the tooltip.
@@ -426,8 +462,8 @@ export function Sidebar({
                   <span className="chat-workflow-status" data-tone={workflowLine?.tone ?? undefined} title={workflowLabel ?? undefined}>{workflowLabel}</span>
                 </Arrive>
                 <span className="chat-meta">
-                  {projectInfo.status === "home" ? <span className="chat-project">
-                    <span className="chat-project-name" title={projectContext}>{projectContext}</span>
+                  {projectInfo.status === "home" ? !!projectText && <span className="chat-project">
+                    <span className="chat-project-name" title={projectContext}>{projectText}</span>
                   </span> : <ConversationProjects info={projectInfo} projects={knownProjects} taskCount={!run} />}
                   {persona ? (
                     <span className="chat-model chat-persona" title={`${persona.name}${model ? ` · ${model.name} ${model.model}` : ""}`}>
@@ -529,12 +565,46 @@ export function Sidebar({
         {hasChildren && (
           <div id={childListId} hidden={!expanded}>
             {expanded && otherChildren.length > 0 && <ul className="chat-children" aria-label={`Agent chats for ${chat.title}`}>
-              {otherChildren.map(renderChat)}
+              {otherChildren.map((child) => renderChat(child, groupKey))}
             </ul>}
           </div>
         )}
       </AnimatedChatRow>
     );
+  };
+
+  const toggleProject = (key: string) => setFoldedProjects((before) => {
+    const next = new Set(before);
+    if (!next.delete(key)) next.add(key);
+    return next;
+  });
+
+  // Counted in rows, as the heading counts them: a chat whose task chats are
+  // working is one working chat.
+  const hiddenIn = (nodes: readonly ChatNode[]): HiddenChats => {
+    const total = { waiting: 0, working: 0, unread: 0 };
+    for (const { chat, descendants } of nodes) {
+      const chats = [chat, ...descendants];
+      if (pendingView.forRow(chat.id).length > 0) total.waiting += 1;
+      if (chats.some((item) => working(item.id))
+        || workingTaskCount(chatSnapshot(orchestration, `chat:${chat.id}`), pendingView.held) > 0) total.working += 1;
+      if (chats.some((item) => isUnread(item, currentConversation))) total.unread += 1;
+    }
+    return total;
+  };
+
+  const renderGroup = ({ key, nodes }: ChatProjectGroup): ReactNode => {
+    const project = projectById.get(key);
+    const open = !foldedProjects.has(key);
+    const listId = `chat-group-${key || "other"}`;
+    return <div className="chat-group" key={key}>
+      <ChatProjectGroupHead groupKey={key} name={key === OTHER_CHATS ? "Other chats" : project?.name ?? "Unknown project"}
+        color={project && projectColor(project)} count={nodes.length} open={open} listId={listId}
+        hidden={open ? NOTHING_HIDDEN : hiddenIn(nodes)} onToggle={() => toggleProject(key)} />
+      <ul id={listId} className="chat-list task-chat-list" hidden={!open}>
+        {open && nodes.map((node) => renderChat(node, key))}
+      </ul>
+    </div>;
   };
 
   const closeArchived = () => { setShowArchived(false); setKeptMarked(new Set()); };
@@ -607,7 +677,7 @@ export function Sidebar({
           <div ref={chatList} className={`task-chat-content${listed === "entering" ? " enter-fade" : ""}`}>
             {pinnedNodes.length > 0 && <section className="sidebar-chat-section" aria-labelledby="sidebar-pinned-heading">
               <h2 id="sidebar-pinned-heading" className="sidebar-section-heading">Pinned</h2>
-              <ul className="chat-list task-chat-list">{pinnedNodes.map(renderChat)}</ul>
+              <ul className="chat-list task-chat-list">{pinnedNodes.map((node) => renderChat(node))}</ul>
             </section>}
             {/* The heading stays whenever there are chats, even with nothing
                 under it: it carries the only way to change the view. */}
@@ -620,7 +690,8 @@ export function Sidebar({
                   icon={<><span>{recentLabel}</span><ChevronIcon /></>}
                   items={recentMenu} />
               </div>
-              {recentNodes.length > 0 ? <ul className="chat-list task-chat-list">{recentNodes.map(renderChat)}</ul> : emptyRecent()}
+              {recentNodes.length === 0 ? emptyRecent() : groups ? groups.map(renderGroup)
+                : <ul className="chat-list task-chat-list">{recentNodes.map((node) => renderChat(node))}</ul>}
             </section>
           </div>
         ) : (
