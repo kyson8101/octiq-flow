@@ -346,6 +346,23 @@ fn history_that_cannot_be_read_is_never_taken_as_none() {
     assert!(w.started(&chat).is_none());
 }
 
+/// Removes a folder a just-ended process started in. On Windows it cannot be
+/// removed until that process and its children have exited, which `end` does
+/// not wait for, so a refused removal is tried again for a few seconds.
+fn remove_once_left(folder: &Path) {
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        match std::fs::remove_dir_all(folder) {
+            Ok(()) => return,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
+            Err(error) if std::time::Instant::now() >= until => {
+                panic!("{} could not be removed: {error}", folder.display())
+            }
+            Err(_) => std::thread::sleep(std::time::Duration::from_millis(50)),
+        }
+    }
+}
+
 #[test]
 fn a_lead_thread_starts_only_in_its_recorded_checkout() {
     let w = World::new();
@@ -377,7 +394,7 @@ fn a_lead_thread_starts_only_in_its_recorded_checkout() {
     assert_eq!(w.started(&chat).unwrap().cwd, w.folder("tree"));
     w.end(&chat);
 
-    std::fs::remove_dir_all(Path::new(&w.folder("tree"))).unwrap();
+    remove_once_left(Path::new(&w.folder("tree")));
     let error = w.say(&chat, json!({})).unwrap_err();
     assert!(error.contains("main checkout is missing"), "{error}");
 }

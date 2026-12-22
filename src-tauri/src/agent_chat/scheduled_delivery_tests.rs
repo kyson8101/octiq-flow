@@ -1,6 +1,7 @@
 //! A scheduled turn from the hook to the chat: who may schedule, what survives
 //! a restart, and what the turn runs as when it fires. The provider's command
-//! line is replaced by a shell stand-in (`launch_seam`), so no agent CLI runs.
+//! line is replaced by a shell stand-in (`launch_seam`) on every thread
+//! (`ChatManager::stands_in`), so no agent CLI runs.
 use std::sync::Arc;
 
 use serde_json::{json, Value};
@@ -80,9 +81,7 @@ impl World {
     }
 
     fn sweep(&self, now: i64) {
-        launch_seam::set("cat > /dev/null".into());
         sweep_scheduled_turns(&self.svc, now);
-        let _ = launch_seam::take();
     }
 
     fn waiting(&self, key: &str) -> usize {
@@ -98,6 +97,9 @@ fn services(home: &std::path::Path) -> Services {
         }))
         .unwrap(),
     ]));
+    svc.chats
+        .stands_in
+        .store(true, std::sync::atomic::Ordering::SeqCst);
     svc
 }
 

@@ -4,6 +4,10 @@
 // the host to start and to save.
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+// A test here waits out the page's real save delay several times over, which
+// passes the 5 s default on a slow or loaded machine.
+vi.setConfig({ testTimeout: 20_000 });
+
 const host = vi.hoisted(() => {
   const listeners = new Map<string, Set<(payload: unknown) => void>>();
   const calls: { cmd: string; args: Record<string, any> }[] = [];

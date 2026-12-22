@@ -1206,6 +1206,10 @@ pub struct ChatManager {
     /// What a test sets and reads about the wait behind a Stop.
     #[cfg(test)]
     unwind_probe: UnwindProbe,
+    /// Every start by this manager, on whichever thread, runs a shell
+    /// stand-in and probes no CLI (`launch_seam::stand_in`).
+    #[cfg(test)]
+    pub(crate) stands_in: std::sync::atomic::AtomicBool,
     /// Chats whose removed folder is being put back, each with the thread
     /// doing it — see `ChatManager::claim_start`.
     start_claims: Mutex<HashMap<String, thread::ThreadId>>,
@@ -3679,10 +3683,23 @@ pub(crate) mod start_seam {
 
 /// The command line the next start on this thread runs instead of the
 /// provider's, so a test drives the real reader and reaper over a shell
-/// stand-in.
+/// stand-in. A manager that `stands_in` runs `stand_in` for every other start,
+/// so none of them reaches an agent CLI, whichever thread makes it.
 #[cfg(test)]
 pub(crate) mod launch_seam {
     use std::cell::RefCell;
+
+    /// Over a persistent stdin it lives until that is closed. An app-server
+    /// is asked a handshake the host waits for with no limit, so there it
+    /// ends at once: a stand-in that only redirects its stdout never ends
+    /// that wait on Windows, where Git's `bin\bash.exe` keeps the pipe open.
+    pub(super) fn stand_in(app_server: bool) -> String {
+        if app_server {
+            "true".into()
+        } else {
+            "cat > /dev/null".into()
+        }
+    }
 
     thread_local! {
         static NEXT: RefCell<Option<String>> = const { RefCell::new(None) };
@@ -4236,6 +4253,10 @@ fn start_session_with_recovery(
     // Claude's predicted next prompt, for a chat the person types into.
     let suggest_prompts =
         prompt_suggestions::wanted(agent, orchestration_worker, session_key != key);
+    // The probe runs the real `claude`.
+    #[cfg(test)]
+    let suggest_prompts =
+        suggest_prompts && !manager.stands_in.load(std::sync::atomic::Ordering::SeqCst);
     // Codex has no `--strict-mcp-config`: a worker turns off each inherited
     // MCP server by name, so it has to know them. Asked before the session
     // table is locked; a list it cannot read stops the launch rather than
@@ -4625,7 +4646,13 @@ fn start_session_with_recovery(
     };
     let line = prompt_suggestions::applied(provider.build_command(&launch), suggestions_flag);
     #[cfg(test)]
-    let line = launch_seam::take().unwrap_or(line);
+    let line = launch_seam::take().unwrap_or_else(|| {
+        if manager.stands_in.load(std::sync::atomic::Ordering::SeqCst) {
+            launch_seam::stand_in(transport.is_app_server())
+        } else {
+            line
+        }
+    });
     // What the provider reads from files rather than its command line:
     // Antigravity's plugin carrying OctiqFlow's MCP server and rules. A
     // launch that would have no way to report is refused, naming the file.
