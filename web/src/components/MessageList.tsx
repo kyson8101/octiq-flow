@@ -50,7 +50,7 @@ import { WrapUpNote } from "./CompleteChat";
 import { useHasRunningJob, useJob } from "./Background";
 import { LiveRow, type LiveTurn } from "./LiveRow";
 import { isJobTurn, jobIdOfTurn, jobTurnBubble } from "../lib/jobs";
-import { isScheduledTurn, scheduledTurnBubble } from "../lib/scheduled";
+import { isScheduledMessage, scheduledTurnBubble } from "../lib/scheduled";
 import { wrapUpBubble } from "../lib/chatComplete";
 import { foldNoticeReplies, isNoticeTurn, noticeReply, noticeText, readNoticeTurn } from "../lib/hostNotice";
 import { ChatPersonaContext } from "../lib/agentRoster";
@@ -198,7 +198,7 @@ function TurnView({
   const wakeJob = useJob(jobTurn ? jobIdOfTurn(jobTurn) : null);
   const jobEnd = jobTurn ? jobTurnBubble(message, wakeJob?.job, answer) : null;
   // Nor the one that delivers what the agent scheduled for later.
-  const scheduled = role === "user" && isScheduledTurn(message.turnId)
+  const scheduled = role === "user" && isScheduledMessage(message)
     ? scheduledTurnBubble(answer, message.at ?? Date.now()) : null;
   /** One of the host's own turns: named, with its words behind a disclosure. */
   const wrapUp = completion;

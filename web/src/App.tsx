@@ -124,7 +124,7 @@ import { Arrive } from "./components/Arrive";
 import { useEntry, entryClass, useLateKeys } from "./lib/useArrival";
 import { backgroundCalls } from "./lib/background";
 import { isJobTurn } from "./lib/jobs";
-import { isScheduledTurn } from "./lib/scheduled";
+import { isScheduledMessage, isScheduledTurn } from "./lib/scheduled";
 import { ScheduledRows } from "./components/ScheduledRows";
 import { jobFeed, readChatJobs } from "./lib/jobFeed";
 import { MOBILE, useMedia, WIDE, WORKFLOW_SPLIT } from "./lib/media";
@@ -1595,7 +1595,7 @@ export default function App() {
     // Nor was an answer to the agent's question: it is never the composer's.
     // Nor the turn that tells an agent a job it registered ended, or the one
     // that delivers what it scheduled for later.
-    if (!message || isWrapUpTurn(turnId) || isAnswerTurn(turnId) || isJobTurn(turnId) || isScheduledTurn(turnId) || isNoticeTurn(turnId) || reclaimedIds.current.includes(turnId)) return;
+    if (!message || isWrapUpTurn(turnId) || isAnswerTurn(turnId) || isJobTurn(turnId) || isScheduledTurn(turnId) || isScheduledMessage(message) || isNoticeTurn(turnId) || reclaimedIds.current.includes(turnId)) return;
     const words = reclaimedMessage(message, pastedTurns.current.get(turnId));
     reclaimedIds.current = [...reclaimedIds.current.slice(-199), turnId];
     setReclaimed((prev) => ({ ...prev, [id]: [...(prev[id] ?? []), words] }));

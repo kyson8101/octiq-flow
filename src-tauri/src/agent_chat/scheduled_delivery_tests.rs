@@ -705,6 +705,47 @@ fn a_cancel_line_written_but_not_confirmed_is_not_written_twice() {
         .is_empty());
 }
 
+/// `/clear` in the middle of saying an owed line: after the lines were read,
+/// and after the record it goes into was chosen. Either way the new history
+/// says nothing and nothing stays owed.
+#[cfg(unix)]
+#[test]
+fn a_clear_in_the_middle_of_an_owed_line_keeps_it_out_of_the_new_history() {
+    use super::super::scheduled_delivery::notice_step::{self, Step};
+    for step in [Step::Snapshot, Step::Owed] {
+        let w = World::new();
+        let key = w.chat(json!({}));
+        let at = now();
+        let id = w.schedule(&key, at);
+        let shut = Unwritable::record(&key);
+        cancel_scheduled_turn(&w.svc.chats, &key, &id, "cancelled by you").unwrap();
+        drop(shut);
+        let (manager, chat) = (w.svc.chats.clone(), key.clone());
+        let cleared = std::rc::Rc::new(std::cell::Cell::new(false));
+        let done = cleared.clone();
+        notice_step::at(step, move || {
+            chat_forget_impl(&manager, chat.clone()).unwrap();
+            // The new history has a line of its own.
+            record_chat_event(&chat, json!({ "type": "octiq_test" }));
+            done.set(true);
+        });
+        w.sweep(now() + 2 * MINUTE);
+        assert!(cleared.get(), "{step:?} was reached");
+        assert!(
+            events(&key, "octiq_scheduled_turn_cancelled").is_empty(),
+            "{step:?}"
+        );
+        assert!(
+            w.svc
+                .chats
+                .scheduled
+                .owed_notices(None, i64::MAX)
+                .is_empty(),
+            "{step:?}"
+        );
+    }
+}
+
 /// `/clear` removes the history; a line owed to it stays with it.
 #[cfg(unix)]
 #[test]
@@ -719,4 +760,343 @@ fn a_cleared_chat_is_not_told_what_its_old_history_was_owed() {
     chat_forget_impl(&w.svc.chats, key.clone()).unwrap();
     w.sweep(now() + 2 * MINUTE);
     assert!(events(&key, "octiq_scheduled_turn_cancelled").is_empty());
+}
+
+// ---- Who the echo reads as, on every way to a provider --------------------
+//
+// The provider's echo is a second copy of the words with the user role. The
+// host marks it from the id it sent the words under, and a provider switch
+// sends them under an id of its own.
+
+/// A stand-in that echoes what it is given, and ends the turn holding the
+/// words once `gate` exists. A script of its own: the launch `exec`s its line.
+#[cfg(unix)]
+fn echo_then_end_at(gate: &std::path::Path) -> String {
+    let script = gate.with_extension("sh");
+    std::fs::write(
+        &script,
+        format!(
+            "while IFS= read -r line; do\n  printf '%s\\n' \"$line\"\n  case \"$line\" in\n    *'look at the build'*)\n      while [ ! -e '{}' ]; do sleep 0.02; done\n      printf '%s\\n' '{{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"ok\"}}';;\n  esac\ndone\n",
+            gate.display()
+        ),
+    )
+    .unwrap();
+    format!("sh '{}'", script.display())
+}
+
+fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
+    for _ in 0..1000 {
+        if done() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    panic!("timed out waiting until {what}");
+}
+
+/// What a provider's process wrote back. Its reader is a thread of its own,
+/// which records in the test binary's shared profile and not in this test's
+/// (`profile::started_in`), so the record is read from such a thread.
+fn heard(key: &str) -> Vec<Value> {
+    let key = key.to_string();
+    std::thread::spawn(move || {
+        crate::transcript::since(&key, 0)
+            .into_iter()
+            .map(|recorded| recorded.event)
+            .collect::<Vec<_>>()
+    })
+    .join()
+    .unwrap()
+}
+
+/// The lines the provider acknowledged, once there are `count` of them.
+fn echoes(key: &str, count: usize) -> Vec<Value> {
+    let read = || -> Vec<Value> {
+        heard(key)
+            .into_iter()
+            .filter(|event| event["octiq_user_turn_id"].is_string())
+            .collect()
+    };
+    wait_until(&format!("{count} echoes"), || read().len() >= count);
+    read()
+}
+
+/// Who `read_conversation` and search say spoke each user line: the host's own
+/// record of the turn and the provider's copy of it.
+fn speakers(key: &str) -> Vec<(String, String)> {
+    events(key, "user")
+        .into_iter()
+        .chain(
+            heard(key)
+                .into_iter()
+                .filter(|event| event["type"] == "user"),
+        )
+        .flat_map(|event| crate::conversation_tools::entries(&event, false))
+        .map(|entry| (entry.role, entry.speaker))
+        .collect()
+}
+
+fn assert_never_the_persons(key: &str) {
+    let said = speakers(key);
+    assert!(!said.is_empty());
+    for (role, speaker) in said {
+        assert_eq!(
+            (role.as_str(), speaker.as_str()),
+            ("system", "Scheduled turn")
+        );
+    }
+}
+
+fn marked(echo: &Value, id: &str) {
+    assert_eq!(echo["octiq_origin"], "scheduled", "{echo}");
+    assert_eq!(
+        echo["octiq_scheduled_turn"],
+        format!("{}{id}", crate::scheduled_turns::TURN_PREFIX),
+        "{echo}"
+    );
+}
+
+#[cfg(unix)]
+impl World {
+    fn sweep_with(&self, now: i64, stand_in: &str) {
+        launch_seam::set(stand_in.into());
+        sweep_scheduled_turns(&self.svc, now);
+        let _ = launch_seam::take();
+    }
+
+    fn busy(&self, key: &str) -> bool {
+        let session = self.svc.chats.sessions.lock().unwrap().get(key).cloned();
+        session.is_some_and(|session| session.lock().unwrap().busy)
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_new_process_echoes_a_scheduled_turn_as_scheduled() {
+    let w = World::new();
+    let key = w.chat(json!({}));
+    let at = now();
+    let id = w.schedule(&key, at);
+    w.sweep_with(at + MINUTE, "cat");
+    marked(&echoes(&key, 1)[0], &id);
+    assert_never_the_persons(&key);
+    end_process(&w.svc.chats, &key).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_queued_scheduled_turn_echoes_as_scheduled() {
+    let w = World::new();
+    let key = w.chat(json!({}));
+    let at = now();
+    let gate = w.home.join("end-turn");
+    let stand_in = echo_then_end_at(&gate);
+    w.schedule(&key, at);
+    w.sweep_with(at + MINUTE, &stand_in);
+    echoes(&key, 1);
+    let id = w.schedule(&key, at + 2 * MINUTE);
+    w.sweep_with(at + 3 * MINUTE, &stand_in);
+    assert!(
+        w.svc.chats.has_queued_turns(&key),
+        "the first turn is still on"
+    );
+    std::fs::write(&gate, "").unwrap();
+    marked(&echoes(&key, 2)[1], &id);
+    assert_never_the_persons(&key);
+    end_process(&w.svc.chats, &key).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_live_process_echoes_a_scheduled_turn_as_scheduled() {
+    let w = World::new();
+    let key = w.chat(json!({}));
+    let at = now();
+    let gate = w.home.join("end-turn");
+    std::fs::write(&gate, "").unwrap();
+    let stand_in = echo_then_end_at(&gate);
+    w.schedule(&key, at);
+    w.sweep_with(at + MINUTE, &stand_in);
+    echoes(&key, 1);
+    wait_until("the first turn is over", || !w.busy(&key));
+    let id = w.schedule(&key, at + 2 * MINUTE);
+    let _ = start_seam::take();
+    w.sweep_with(at + 3 * MINUTE, &stand_in);
+    assert!(start_seam::take().is_none(), "sent to the process it had");
+    assert!(!w.svc.chats.has_queued_turns(&key));
+    marked(&echoes(&key, 2)[1], &id);
+    assert_never_the_persons(&key);
+    end_process(&w.svc.chats, &key).unwrap();
+}
+
+/// `codex exec` never writes the words back: its `turn.started` is the echo.
+#[cfg(unix)]
+#[test]
+fn codex_exec_acknowledges_a_scheduled_turn_as_scheduled() {
+    let _exec = crate::agent_provider::tests::CommandLineCodex::on();
+    let w = World::new();
+    let key = w.chat(json!({ "modelId": "codex:sol", "sessionId": null }));
+    let at = now();
+    let id = w.schedule(&key, at);
+    w.sweep_with(
+        at + MINUTE,
+        r#"printf '%s\n' '{"type":"turn.started"}'; cat > /dev/null"#,
+    );
+    let echo = &echoes(&key, 1)[0];
+    assert_eq!(echo["type"], "turn.started");
+    marked(echo, &id);
+    assert_never_the_persons(&key);
+    let _ = end_process(&w.svc.chats, &key);
+}
+
+/// A Codex chat that is at its limit, so a turn for it goes to Claude.
+#[cfg(unix)]
+fn limited_codex_chat(w: &World) -> String {
+    let key = w.chat(json!({ "modelId": "codex:sol", "sessionId": null }));
+    w.svc
+        .chats
+        .failover
+        .limited(ChatAgent::Codex, None, None, crate::auto_resume::unix_now());
+    key
+}
+
+#[cfg(unix)]
+fn held_card(w: &World, key: &str) -> Value {
+    let runs = crate::orchestration::OrchestrationStore::default();
+    crate::failover_policy::choices(&w.svc.chats, &runs, key)
+        .unwrap()
+        .remove(0)
+}
+
+/// The card's note is the agent's words alone: no head line, no machine
+/// sentence, no lead's brief.
+#[test]
+fn a_held_note_is_read_without_the_hosts_wrapping() {
+    let turn = format!(
+        "[OctiqFlow scheduled turn] {{\"id\":\"s1\"}}\nThe machine's sentence.\n\ncheck the build\n\nthen stop{}Lead: Head\n\nbrief",
+        crate::team::BRIEF_MARK
+    );
+    let id = format!("{}s1", crate::scheduled_turns::TURN_PREFIX);
+    assert_eq!(
+        super::super::held_note(&id, &turn).as_deref(),
+        Some("check the build\n\nthen stop")
+    );
+    assert_eq!(super::super::held_note("user-1", &turn), None);
+}
+
+/// The person chooses Claude on the provider card, and Claude echoes.
+#[cfg(unix)]
+fn choose_claude_and_send(w: &World, key: &str) -> Value {
+    let manager = &w.svc.chats;
+    let card = manager.auto_resumes.scheduled().unwrap().remove(0);
+    let target =
+        crate::provider_failover::equivalent(&card.start.settings(), ChatAgent::Claude).unwrap();
+    manager
+        .auto_resumes
+        .choose_switch(key, &card.id, target)
+        .unwrap();
+    let entry = manager
+        .auto_resumes
+        .claim_due(crate::auto_resume::unix_now())
+        .unwrap()
+        .remove(0);
+    crate::agents::INSTALLED_HERE.with(|found| {
+        *found.borrow_mut() = Some(vec![("claude".into(), "/opt/bin/claude".into())])
+    });
+    launch_seam::set("cat".into());
+    super::super::resume_schedule::run_scheduled_resume(manager.clone(), &entry).unwrap();
+    let _ = launch_seam::take();
+    crate::agents::INSTALLED_HERE.with(|found| *found.borrow_mut() = None);
+    let echo = echoes(key, 1).remove(0);
+    assert_eq!(
+        echo["octiq_user_turn_id"],
+        format!("octiq-provider-switch-{}", entry.id)
+    );
+    echo
+}
+
+#[cfg(unix)]
+fn ask_before_switching() {
+    crate::failover_policy::save_rule(
+        None,
+        Some(crate::failover_policy::Rule {
+            mode: crate::failover_policy::Mode::Ask,
+            backup: None,
+        }),
+    )
+    .unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_switch_chosen_on_the_card_echoes_a_scheduled_turn_as_scheduled() {
+    let w = World::new();
+    ask_before_switching();
+    let key = limited_codex_chat(&w);
+    let at = now();
+    let id = w.schedule(&key, at);
+    w.sweep(at + MINUTE);
+    let note = held_card(&w, &key)["scheduled"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let echo = choose_claude_and_send(&w, &key);
+    marked(&echo, &id);
+    assert_eq!(note, "look at the build");
+    assert_never_the_persons(&key);
+    end_process(&w.svc.chats, &key).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_persons_turn_on_a_switch_still_reads_as_theirs() {
+    let w = World::new();
+    ask_before_switching();
+    let key = limited_codex_chat(&w);
+    chat_start_with_user_turn(
+        w.svc.chats.clone(),
+        key.clone(),
+        w.folder("tree"),
+        ChatAgent::Codex,
+        Some("sol".into()),
+        Some(Access::Read),
+        Some("look at the build".into()),
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        Some("user-1".into()),
+    )
+    .unwrap_err();
+    assert!(held_card(&w, &key).get("scheduled").is_none());
+    let echo = choose_claude_and_send(&w, &key);
+    assert!(echo.get("octiq_origin").is_none(), "{echo}");
+    let said = speakers(&key);
+    assert!(!said.is_empty());
+    for (role, speaker) in said {
+        assert_eq!((role.as_str(), speaker.as_str()), ("user", "User"));
+    }
+    end_process(&w.svc.chats, &key).unwrap();
+}
+
+/// The default policy switches without asking, under the turn's own id.
+#[cfg(unix)]
+#[test]
+fn an_automatic_switch_echoes_a_scheduled_turn_as_scheduled() {
+    let w = World::new();
+    let key = limited_codex_chat(&w);
+    let at = now();
+    let id = w.schedule(&key, at);
+    let _ = start_seam::take();
+    w.sweep_with(at + MINUTE, "cat");
+    assert_eq!(
+        start_seam::take().expect("a start").agent,
+        ChatAgent::Claude
+    );
+    marked(&echoes(&key, 1)[0], &id);
+    assert_never_the_persons(&key);
+    end_process(&w.svc.chats, &key).unwrap();
 }

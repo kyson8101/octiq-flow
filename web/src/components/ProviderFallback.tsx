@@ -11,7 +11,7 @@ type Selection = { agent: Provider; model: string; effort: string | null };
 type Rule = { mode: "auto" | "ask"; backup: Selection | null };
 type Policy = { global: Rule; agents: Record<string, Rule> };
 type Settings = { agent: Provider; model: string | null; effort: string | null; access: AccessLevel };
-type Choice = { id: string; key: string; label: string; source: Settings; preferred?: Settings; rememberLabel?: string; worker?: boolean; options: { agent: Provider; installed: boolean; limited: boolean; suggestion: Settings }[] };
+type Choice = { id: string; key: string; label: string; source: Settings; preferred?: Settings; rememberLabel?: string; worker?: boolean; scheduled?: string; options: { agent: Provider; installed: boolean; limited: boolean; suggestion: Settings }[] };
 const providers: Provider[] = ["claude", "codex", "pi", "antigravity"];
 
 export function FallbackFields({ value, onChange, disabled = false, allowed = providers, worker = false }: { value: Selection; onChange: (value: Selection) => void; disabled?: boolean; allowed?: Provider[]; worker?: boolean }) {
@@ -34,6 +34,13 @@ export function FallbackFields({ value, onChange, disabled = false, allowed = pr
   </div>;
 }
 
+/** The first words of a held scheduled note, for the card's one line. */
+function firstWords(note: string): string {
+  const all = note.trim().split(/\s+/).join(" ");
+  const head = all.split(" ").slice(0, 8).join(" ").slice(0, 60);
+  return head.length < all.length ? `${head}…` : head;
+}
+
 export function ChoiceCard({ choice, onDone }: { choice: Choice; onDone: () => void }) {
   const available = choice.options.filter(o => o.installed && !o.limited);
   const first = available.some(o => o.agent === choice.preferred?.agent) ? choice.preferred : available[0]?.suggestion;
@@ -50,6 +57,10 @@ export function ChoiceCard({ choice, onDone }: { choice: Choice; onDone: () => v
   return <section className="provider-choice" aria-label="Choose a replacement provider">
     <header><span className="provider-choice-eyebrow">Usage limit reached</span><h3>{choice.label}</h3></header>
     <p>{providerFor(choice.source.agent).name} has reached its limit. Choose how to continue with the existing work and conversation.</p>
+    {choice.scheduled !== undefined && <>
+      <p>It will send the turn this agent scheduled: “{firstWords(choice.scheduled)}”</p>
+      <details className="provider-choice-note"><summary>Full note</summary><p>{choice.scheduled}</p></details>
+    </>}
     {!!available.length && <FallbackFields value={value} onChange={setValue} disabled={busy} worker={choice.worker} allowed={available.map(o => o.agent)} />}
     {!available.length && <p role="status">No compatible provider is available right now. Install another provider or wait for its allowance to reset.</p>}
     <div className="provider-choice-footer"><span>Access stays <strong>{choice.source.access}</strong>.</span>

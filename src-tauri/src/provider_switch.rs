@@ -483,6 +483,12 @@ pub(super) fn run_provider_switch(
         turn.turn_id
             .starts_with(crate::scheduled_turns::TURN_PREFIX)
     };
+    // The prompt goes under an id of this switch. Said before the process
+    // that can echo it exists.
+    let switch_id = format!("octiq-provider-switch-{}", entry.id);
+    if let Some(turn) = &entry.pending_turn {
+        manager.scheduled.reissued(&switch_id, &turn.turn_id);
+    }
     let kept = entry
         .pending_turn
         .as_ref()
@@ -505,7 +511,7 @@ pub(super) fn run_provider_switch(
             saved.effort.clone(),
             entry.pending_turn.as_ref().map(|turn| turn.images.clone()),
             saved.lite,
-            Some(format!("octiq-provider-switch-{}", entry.id)),
+            Some(switch_id),
             false,
             None,
         )

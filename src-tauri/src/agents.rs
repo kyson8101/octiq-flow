@@ -956,8 +956,18 @@ fn install_rows(found: &[(String, String)]) -> Vec<AgentInstall> {
         .collect()
 }
 
+// One test thread's own list of installed CLIs.
+#[cfg(test)]
+thread_local!(pub(crate) static INSTALLED_HERE: std::cell::RefCell<Option<Vec<(String, String)>>> =
+    const { std::cell::RefCell::new(None) });
+
 /// The probe result, taken at most once per `AGENT_PROBE_TTL`.
 fn probe_cached() -> Vec<(String, String)> {
+    // A test's own list, which no other test's seed can replace under it.
+    #[cfg(test)]
+    if let Some(found) = INSTALLED_HERE.with(|found| found.borrow().clone()) {
+        return found;
+    }
     if let Ok(cache) = AGENT_PROBE.lock() {
         if let Some((at, found)) = cache.as_ref() {
             if at.elapsed() < AGENT_PROBE_TTL {

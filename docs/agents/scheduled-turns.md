@@ -48,6 +48,17 @@ schedules **its own chat** only.
   words sets either. A history reader that would call a user-role line the
   person's asks `scheduled_turns::is_scheduled_line` first (it also knows the
   provider's echo, by the turn id).
+- **The mark follows the words, under every id.** The provider writes back a
+  second user-role copy of them. The host stamps it with `octiq_origin`
+  (`scheduled_turns::Store::mark_echo`, the one place a provider line is
+  acknowledged). A provider switch sends the words under an id of its own, so
+  it records that id against the turn first (`reissued`). Anything that mints
+  another id for held words does the same. Readers, the page included, take the
+  speaker from the host's mark, not from an id prefix.
+- **The card that asks says so.** When the words a provider choice holds are a
+  scheduled turn, the choice carries the note as `scheduled`
+  (`scheduled_delivery::held_note`), and the card shows its first words with
+  the full note behind a disclosure.
 - **Never twice.** The entry is saved as `dispatching` before the send, and
   stays so until the chat has the turn. After a restart such an entry is sent
   again only if the chat's durable record has no receipt for its turn id.
@@ -78,7 +89,9 @@ That line, and the one for a turn that was not delivered, stays owed in the
 store (`delivery: "over"` with its `notice`, not counted as pending) until the
 chat's record confirms it. The sweep writes it, at most once a minute per turn,
 also after a restart, and never twice. `/clear` and deleting the chat for good
-drop what is owed.
+drop what is owed. The sweep picks the chat's record (its transcript
+generation) before it looks whether the line is still owed, and writes only to
+that record, so a `/clear` in between cannot put an old line in the new history.
 
 A new message from the person, Stop, `/clear` and the sidebar's manual "done"
 tick do **not** cancel.

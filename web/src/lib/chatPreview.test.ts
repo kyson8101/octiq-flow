@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { Message } from "./chat";
+import { emptyChat, reduceChat, type Message } from "./chat";
 import { hostPreview, latestResponse, plainSnippet, previewMessages, readChatPreview } from "./chatPreview";
 
 const message = (id: string, text: string, extra: Partial<Message> = {}): Message => ({
@@ -26,6 +26,23 @@ describe("chat preview", () => {
   it("does not show a turn the agent scheduled as the person's", () => {
     expect(previewMessages([message("m", "Check the build", { turnId: "octiq-scheduled-1" })])[0].speaker)
       .toBe("Scheduled turn");
+  });
+
+  // A provider switch sends the note under an id of its own; only the host's
+  // mark on the echo says who wrote it.
+  it.each([
+    ["the echo of a provider switch", { uuid: "claude-echo", octiq_user_turn_id: "octiq-provider-switch-1", octiq_origin: "scheduled" }, "Scheduled turn"],
+    ["the person's own switched turn", { uuid: "claude-echo", octiq_user_turn_id: "octiq-provider-switch-1" }, "You"],
+    ["the host's record of the turn", { uuid: "other", octiq_user_turn: true, octiq_origin: "scheduled" }, "Scheduled turn"],
+  ])("takes the speaker of %s from the host's record", (_name, line, speaker) => {
+    const state = reduceChat(emptyChat(), { type: "user", ...line, message: { role: "user", content: [{ type: "text", text: "Check the build" }] } });
+    expect(previewMessages(state.messages).map(m => m.speaker)).toEqual([speaker]);
+  });
+
+  it("marks the bubble already drawn when the host's mark arrives on it", () => {
+    const state = reduceChat({ ...emptyChat(), messages: [message("u:x", "Check the build", { turnId: "x" })] },
+      { type: "user", uuid: "x", octiq_user_turn: true, octiq_origin: "scheduled", message: { role: "user", content: [{ type: "text", text: "Check the build" }] } });
+    expect(previewMessages(state.messages)[0].speaker).toBe("Scheduled turn");
   });
 
   it("bounds long messages without losing the latest turn", () => {

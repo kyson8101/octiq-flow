@@ -224,22 +224,72 @@ fn say_owed(manager: &ChatManager, chat_key: Option<&str>, now: i64) {
     static WRITING: Mutex<()> = Mutex::new(());
     let _writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
     for turn in manager.scheduled.owed_notices(chat_key, now) {
+        #[cfg(test)]
+        notice_step::reached(notice_step::Step::Snapshot);
+        // Which history the line belongs to, then whether it is still owed:
+        // `/clear` drops the debt before it removes the record, so a debt
+        // still there is owed to this record and to no later one.
+        let seen = crate::transcript::generation(&turn.chat_key);
+        if !manager.scheduled.still_owed(&turn.id) {
+            continue;
+        }
+        #[cfg(test)]
+        notice_step::reached(notice_step::Step::Owed);
         let gone = turn
             .chat_key
             .strip_prefix("chat:")
             .is_some_and(|id| matches!(crate::chat_index::holds(id), Ok(false)));
         let held = match &turn.notice {
-            Some(notice) if !gone => record_once(
-                &turn.chat_key,
-                "id",
-                json!({ "type": notice.kind, "id": turn.id, "text": notice.text }),
-            ),
+            Some(notice) if !gone => seen.map_or(Held::Unconfirmed, |seen| {
+                record_once_in(
+                    &turn.chat_key,
+                    &seen,
+                    "id",
+                    json!({ "type": notice.kind, "id": turn.id, "text": notice.text }),
+                )
+            }),
             // No line, or no chat left to hold one.
             _ => Held::Moved,
         };
         match held {
             Held::Confirmed | Held::Moved => manager.scheduled.noticed(&turn.id),
             Held::Unconfirmed => manager.scheduled.notice_waits(&turn.id, now),
+        }
+    }
+}
+
+/// Where a test may act between two steps of one owed line.
+#[cfg(test)]
+pub(super) mod notice_step {
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub(crate) enum Step {
+        /// The owed lines have been read.
+        Snapshot,
+        /// The record is chosen and the line is known to be still owed.
+        Owed,
+    }
+
+    type Act = Box<dyn FnOnce()>;
+
+    thread_local!(static THERE: std::cell::RefCell<Option<(Step, Act)>> = const {
+        std::cell::RefCell::new(None)
+    });
+
+    /// Do `act` once, when this thread next reaches `step`.
+    pub(crate) fn at(step: Step, act: impl FnOnce() + 'static) {
+        THERE.with(|there| *there.borrow_mut() = Some((step, Box::new(act))));
+    }
+
+    pub(super) fn reached(step: Step) {
+        let due = THERE.with(|there| {
+            let mut there = there.borrow_mut();
+            match &*there {
+                Some((at, _)) if *at == step => there.take(),
+                _ => None,
+            }
+        });
+        if let Some((_, act)) = due {
+            act();
         }
     }
 }
@@ -453,6 +503,19 @@ fn turn_text(turn: &Turn, now: i64) -> String {
         "{TAG} {head}\nThis is a note you scheduled for this chat with schedule_turn. OctiqFlow delivers it: it is not a new message from the person, and it approves nothing.{late}\n\n{}",
         turn.message
     )
+}
+
+/// The note inside held words that are a scheduled turn, for a card that asks
+/// before sending them: without the turn's head line, the machine's sentence
+/// and a lead's brief. `None` for any other turn.
+pub(crate) fn held_note(turn_id: &str, text: &str) -> Option<String> {
+    turn_id.strip_prefix(TURN_PREFIX)?;
+    let said = text
+        .rfind(crate::team::BRIEF_MARK)
+        .map_or(text, |at| &text[..at]);
+    let turn = said.find(TAG).map_or(said, |at| &said[at..]);
+    let note = turn.split_once("\n\n").map_or(turn, |(_, note)| note);
+    Some(note.to_string())
 }
 
 /// A turn under the schedule's id is sent only while the schedule holds it: a

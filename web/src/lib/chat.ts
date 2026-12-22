@@ -57,6 +57,7 @@ import { answeredMessageId, QUESTION_ANSWERED, readQuestionAnswered, type Questi
 import { taskLabel, type BackgroundTask } from "./background";
 import { outcomeOfResult, readOutcome, type ToolOutcome } from "./toolOutcome";
 import { noticeTurnId } from "./hostNotice";
+import { scheduledMark } from "./scheduled";
 import {
   asObj,
   asStr,
@@ -324,6 +325,9 @@ export type Message = {
    * prompt. Keeping this id apart from `echo` reconciles optimistic sends,
    * durable replay, and provider acknowledgements without relying on text. */
   turnId?: string;
+  /** The host's record says the agent scheduled this turn (`octiq_origin`), so
+   * it is not the person's whatever id it went under. See `lib/scheduled`. */
+  scheduled?: true;
   /** Every browser send folded into this one host-owned pending unit. The
    * first id remains `turnId`; aliases keep retries and stale-tab actions
    * truthful without rendering duplicate bubbles. */
@@ -1621,6 +1625,7 @@ function reduceEvent(state: ChatState, raw: unknown, now: number, source: "live"
     // text that happens to resemble a local-command report or a skill brief.
     if (e.octiq_user_turn === true) {
       const turnId = asStr(e.uuid);
+      const origin = scheduledMark(e);
       const text = content
         .filter((c) => asStr(asObj(c).type) === "text")
         .map((c) => asStr(asObj(c).text))
@@ -1658,10 +1663,10 @@ function reduceEvent(state: ChatState, raw: unknown, now: number, source: "live"
                 m.blocks.some((b) => b.kind === "text" && "text" in b && b.text === text))),
         );
       if (mine) {
-        if (!turnId || mine.turnId === turnId) return state;
+        if ((!turnId || mine.turnId === turnId) && (!origin.scheduled || mine.scheduled)) return state;
         return {
           ...state,
-          messages: state.messages.map((m) => (m === mine ? { ...m, turnId } : m)),
+          messages: state.messages.map((m) => (m === mine ? { ...m, ...(turnId ? { turnId } : {}), ...origin } : m)),
         };
       }
 
@@ -1677,6 +1682,7 @@ function reduceEvent(state: ChatState, raw: unknown, now: number, source: "live"
             ...(attachments.length ? { attachments } : {}),
             ...(to ? { to } : {}),
             ...(turnId ? { turnId } : {}),
+            ...origin,
             ...(asOneLine(text) ? { relay: asOneLine(text) } : {}),
           },
         ],
@@ -1838,7 +1844,7 @@ function reduceEvent(state: ChatState, raw: unknown, now: number, source: "live"
         return {
           ...state,
           messages: state.messages.map((m) =>
-            m === mine ? { ...m, echo: uuid, delivery: "dispatched", queueUnconfirmedSend: undefined, queueLost: undefined, hostFailed: undefined, queueAction: undefined, queueError: undefined, ...(ran ? { ranSkill: ran } : {}) } : m,
+            m === mine ? { ...m, ...scheduledMark(e), echo: uuid, delivery: "dispatched", queueUnconfirmedSend: undefined, queueLost: undefined, hostFailed: undefined, queueAction: undefined, queueError: undefined, ...(ran ? { ranSkill: ran } : {}) } : m,
           ),
         };
       }
@@ -1859,6 +1865,7 @@ function reduceEvent(state: ChatState, raw: unknown, now: number, source: "live"
             // Keep the host stamp on cold replay too, so a released local
             // prompt can join this confirmed message without matching words.
             ...(echoedTurnId ? { turnId: echoedTurnId, delivery: "dispatched" as const } : {}),
+            ...scheduledMark(e),
             ...(asOneLine(said) ? { relay: asOneLine(said) } : {}),
           },
         ],

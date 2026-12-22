@@ -609,7 +609,16 @@ pub(crate) fn choices(
         .filter(|e| e.awaiting_choice && e.chat_key == key)
     {
         let source = entry.start.settings();
-        choices.push(serde_json::json!({ "id": entry.id, "key": entry.chat_key, "label": "Continue this conversation", "source": source, "preferred": entry.fallback, "rememberLabel": if owner(key)?.is_some() { "Save as this agent’s backup" } else { "Save as global backup" }, "options": options(manager, &source, false) }));
+        let mut choice = serde_json::json!({ "id": entry.id, "key": entry.chat_key, "label": "Continue this conversation", "source": source, "preferred": entry.fallback, "rememberLabel": if owner(key)?.is_some() { "Save as this agent’s backup" } else { "Save as global backup" }, "options": options(manager, &source, false) });
+        // The card says so when the words it holds are not the person's.
+        if let Some(note) = entry
+            .pending_turn
+            .as_ref()
+            .and_then(|turn| crate::agent_chat::held_note(&turn.turn_id, &turn.text))
+        {
+            choice["scheduled"] = note.into();
+        }
+        choices.push(choice);
     }
     let policy = load()?;
     let waiting: Vec<_> = policy

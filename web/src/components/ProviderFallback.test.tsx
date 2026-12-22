@@ -19,6 +19,25 @@ describe("provider-limit choices", () => {
     expect(html).toContain("aria-label=\"Cancel\"");
     expect(html).toContain("Continue with selection");
   });
+  it("says it holds a turn the agent scheduled, with the whole note behind a disclosure", () => {
+    const note = "Check the nightly build and report whether the Windows job passed this time.\nThen stop.";
+    const html = renderToStaticMarkup(createElement(ChoiceCard, { choice: {
+      id: "choice", key: "chat:a", label: "Continue this conversation", source, scheduled: note,
+      options: [{ agent: "codex", installed: true, limited: false, suggestion }],
+    }, onDone: () => {} }));
+    expect(html).toContain("It will send the turn this agent scheduled: “Check the nightly build and report whether the…”");
+    expect(html).toContain(`<summary>Full note</summary><p>${note}</p></details>`);
+    expect(html).not.toContain("<details class=\"provider-choice-note\" open");
+  });
+  it("adds nothing to a card that holds the person's own turn", () => {
+    const html = renderToStaticMarkup(createElement(ChoiceCard, { choice: {
+      id: "choice", key: "chat:a", label: "Continue this conversation", source,
+      options: [{ agent: "codex", installed: true, limited: false, suggestion }],
+    }, onDone: () => {} }));
+    expect(html).not.toContain("scheduled");
+    expect(html).not.toContain("<details");
+    expect(html.match(/<p[ >]/g)).toHaveLength(1);
+  });
   it("keeps cancel available when all compatible alternatives are limited", () => {
     const html = renderToStaticMarkup(createElement(ChoiceCard, { choice: {
       id: "choice", key: "chat:a", label: "Finish the task", source,

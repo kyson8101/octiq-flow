@@ -262,6 +262,18 @@ fn record_once(key: &str, name: &str, event: Value) -> crate::transcript::Held {
     let Some(seen) = crate::transcript::generation(key) else {
         return Held::Unconfirmed;
     };
+    record_once_in(key, &seen, name, event)
+}
+
+/// `record_once` for a line owed to the one history `seen`: a record that is
+/// no longer that one gets nothing, and the line is `Moved`.
+fn record_once_in(
+    key: &str,
+    seen: &crate::transcript::Generation,
+    name: &str,
+    event: Value,
+) -> crate::transcript::Held {
+    use crate::transcript::Held;
     let needle = event[name].as_str().unwrap_or_default();
     let mut said = false;
     let read = crate::transcript::walk(key, |_, line| {
@@ -272,9 +284,9 @@ fn record_once(key: &str, name: &str, event: Value) -> crate::transcript::Held {
     if read.is_err() {
         Held::Unconfirmed
     } else if said {
-        crate::transcript::receipt(key, &seen)
+        crate::transcript::receipt(key, seen)
     } else {
-        record_chat_event_in(key, Some(&seen), event)
+        record_chat_event_in(key, Some(seen), event)
     }
 }
 
@@ -5468,6 +5480,9 @@ fn start_session_with_recovery(
                                 &mut session.user_turn_id,
                             );
                         }
+                        // Words the agent scheduled are never the person's,
+                        // under whatever id they were sent.
+                        reading.scheduled.mark_echo(&mut event);
                         // A provider failure says it is the provider's, and
                         // which kind, before it is written down (`outcome`).
                         crate::outcome::annotate(stream_provider.kind(), &mut event);
@@ -7960,6 +7975,7 @@ mod resume_schedule;
 pub use resume_schedule::*;
 
 mod scheduled_delivery;
+pub(crate) use scheduled_delivery::held_note;
 pub(crate) use scheduled_delivery::{
     cancel_scheduled_turn, cancel_scheduled_turns, scheduled_turn_call, sweep_scheduled_turns,
 };

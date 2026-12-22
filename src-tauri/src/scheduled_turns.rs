@@ -139,6 +139,10 @@ struct State {
     /// disk, so it sent nothing. Never saved: after a restart such a line is
     /// read as a receipt, since nothing says the send did not follow it.
     unsent: HashSet<String>,
+    /// Ids the host sent a scheduled turn under besides its own, each with
+    /// that turn's id (`reissued`). Never saved: only the process given the
+    /// new id can echo it.
+    reissued: HashMap<String, String>,
     /// When to try an owed notice again, by entry id.
     notice_after: HashMap<String, i64>,
 }
@@ -266,6 +270,38 @@ impl Store {
         Ok(turn)
     }
 
+    /// The host is about to send `turn_id`'s words under `as_id` (a provider
+    /// switch does). A scheduled turn stays one under the new id.
+    pub(crate) fn reissued(&self, as_id: &str, turn_id: &str) {
+        let mut state = self.lock();
+        match Self::turn_of(&state, turn_id) {
+            Some(turn) => state.reissued.insert(as_id.to_string(), turn),
+            None => state.reissued.remove(as_id),
+        };
+    }
+
+    /// Say on a provider's acknowledgement that its turn is one the agent
+    /// scheduled, whatever id it went under. Readers take the speaker from
+    /// this mark, so the line needs no knowledge of the ids.
+    pub(crate) fn mark_echo(&self, event: &mut Value) {
+        let Some(id) = event["octiq_user_turn_id"].as_str() else {
+            return;
+        };
+        let Some(turn) = Self::turn_of(&self.lock(), id) else {
+            return;
+        };
+        event["octiq_origin"] = ORIGIN.into();
+        event["octiq_scheduled_turn"] = turn.into();
+    }
+
+    /// The scheduled turn that goes under `turn_id`, if one does.
+    fn turn_of(state: &State, turn_id: &str) -> Option<String> {
+        if turn_id.starts_with(TURN_PREFIX) {
+            return Some(turn_id.to_string());
+        }
+        state.reissued.get(turn_id).cloned()
+    }
+
     /// The turns waiting, of one chat or of all of them, soonest first.
     pub(crate) fn pending(&self, chat_key: Option<&str>) -> Result<Vec<Turn>, String> {
         let state = self.lock();
@@ -383,6 +419,14 @@ impl Store {
             })
             .cloned()
             .collect()
+    }
+
+    /// The ended turn `id` still owes its chat a line.
+    pub(crate) fn still_owed(&self, id: &str) -> bool {
+        self.lock()
+            .turns
+            .get(id)
+            .is_some_and(|turn| !turn.pending())
     }
 
     /// The chat's record holds the line, or there is no record to hold it.

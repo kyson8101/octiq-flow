@@ -94,6 +94,17 @@ export function isScheduledTurn(turnId?: string | null): boolean {
   return typeof turnId === "string" && turnId.startsWith(SCHEDULED_TURN_PREFIX);
 }
 
+/** What a host line says about who wrote it, as the message keeps it. */
+export function scheduledMark(event: { octiq_origin?: unknown }): { scheduled?: true } {
+  return event.octiq_origin === "scheduled" ? { scheduled: true } : {};
+}
+
+/** Whether a user message is a turn the agent scheduled. The host's mark says
+ *  it, under any id; the id covers a bubble drawn before the mark arrived. */
+export function isScheduledMessage(message: { scheduled?: boolean; turnId?: string }): boolean {
+  return message.scheduled === true || isScheduledTurn(message.turnId);
+}
+
 /** What the delivered turn's host line says: when it was due and how late it
  *  is, from the turn's own first line, and the words the agent got. A lead's
  *  brief and the machine line are left out of those words. */
