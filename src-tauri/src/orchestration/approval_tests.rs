@@ -934,6 +934,9 @@ fn the_real_task_create_command_approves_a_coordinators_child_as_its_own() {
         orchestrations: store.clone(),
         ptys: Arc::new(crate::pty::PtyManager::default()),
         handovers: wiring,
+        proposals: std::sync::Arc::new(crate::review_proposals::Proposals::at(
+            crate::profile::profile_dir(),
+        )),
     };
     let made = crate::dispatch::dispatch(
         &svc,
@@ -1263,6 +1266,9 @@ fn a_task_the_person_stopped_is_not_replaced_by_its_coordinator() {
         orchestrations: store.clone(),
         ptys: Arc::new(crate::pty::PtyManager::default()),
         handovers: wiring,
+        proposals: std::sync::Arc::new(crate::review_proposals::Proposals::at(
+            crate::profile::profile_dir(),
+        )),
     };
     let replace = |title: &str| {
         crate::dispatch::dispatch(

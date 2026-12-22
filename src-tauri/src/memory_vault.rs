@@ -114,21 +114,61 @@ pub struct Made<'a> {
     pub entry_date: Option<&'a str>,
 }
 
+/// What every call of a `Vault::pinned` one is refused with once the connected
+/// folder is another one, or none.
+pub const VAULT_CHANGED: &str = "The vault folder was changed after this was read, so nothing more is written to either folder. Read it again and propose again.";
+
 pub struct Vault {
     profile: PathBuf,
+    /// The connected folder this one is held to (`pinned`), `None` for a vault
+    /// that follows the settings.
+    pinned: Option<PathBuf>,
 }
 
 impl Vault {
     pub fn profile() -> Self {
         Self {
             profile: crate::profile::profile_dir(),
+            pinned: None,
         }
     }
 
     /// A vault whose settings live under `profile`, for other modules' tests.
     #[cfg(test)]
     pub(crate) fn at(profile: PathBuf) -> Self {
-        Self { profile }
+        Self {
+            profile,
+            pinned: None,
+        }
+    }
+
+    /// This vault held to the folder connected now, for work that reads it,
+    /// waits, and then writes. Every later call compares the settings under
+    /// the vault's lock, so nothing read from one folder is written into
+    /// another, however the settings moved in between.
+    pub fn pinned(&self) -> Result<Vault, String> {
+        let _guard = LOCK.lock().map_err(|e| e.to_string())?;
+        let config = self.load_config()?;
+        Ok(Vault {
+            profile: self.profile.clone(),
+            pinned: Some(PathBuf::from(config.path)),
+        })
+    }
+
+    /// The folder a pinned vault is held to. Host-only: never put on a card or
+    /// in an agent's reply.
+    pub(crate) fn root(&self) -> Option<&Path> {
+        self.pinned.as_deref()
+    }
+
+    /// `load_config`, refused when this vault is held to another folder than
+    /// the one now connected. Under `LOCK`, so the answer holds for the call.
+    fn connected(&self) -> Result<Config, String> {
+        let config = self.load_config()?;
+        match &self.pinned {
+            Some(root) if root != Path::new(&config.path) => Err(VAULT_CHANGED.into()),
+            _ => Ok(config),
+        }
     }
 
     fn load_config(&self) -> Result<Config, String> {
@@ -210,7 +250,7 @@ impl Vault {
         if !args.is_object() {
             return Err("Vault arguments must be an object.".into());
         }
-        let config = self.load_config()?;
+        let config = self.connected()?;
         if action == "info" {
             return Ok(json!({
                 "configured": !config.path.is_empty(), "path": config.path, "writable": config.writable,
@@ -279,7 +319,7 @@ impl Vault {
         candidates: impl Fn(&Made) -> Vec<(T, Value)>,
     ) -> Result<Earlier<T>, String> {
         let _guard = LOCK.lock().map_err(|e| e.to_string())?;
-        let config = self.load_config()?;
+        let config = self.connected()?;
         if config.path.is_empty() {
             return Err("Connect a folder in Settings → Memory Vault first.".into());
         }
@@ -315,7 +355,7 @@ impl Vault {
     /// `None` when no receipt of this vault records that content.
     pub fn receipt_for_content(&self, path: &str, revision: &str) -> Result<Option<Value>, String> {
         let _guard = LOCK.lock().map_err(|e| e.to_string())?;
-        let config = self.load_config()?;
+        let config = self.connected()?;
         if config.path.is_empty() {
             return Err("Connect a folder in Settings → Memory Vault first.".into());
         }
@@ -970,9 +1010,7 @@ mod tests {
             let base = crate::test_dir::TestDir::new("vault-test");
             let root = base.join("notes");
             fs::create_dir_all(&root).unwrap();
-            let vault = Vault {
-                profile: base.join("profile"),
-            };
+            let vault = Vault::at(base.join("profile"));
             vault
                 .configure(Config {
                     path: root.to_string_lossy().into_owned(),
@@ -1068,9 +1106,7 @@ mod tests {
     #[test]
     fn configuration_is_explicit_persistent_and_cannot_be_changed_by_a_tool() {
         let f = Fixture::new();
-        let other = Vault {
-            profile: f.vault.profile.clone(),
-        };
+        let other = Vault::at(f.vault.profile.clone());
         assert_eq!(
             other.settings().unwrap().path,
             f.root.canonical().unwrap().to_string_lossy()
@@ -1107,9 +1143,7 @@ mod tests {
         let args = json!({"path":"project/progress.md","mode":"append","content":"second\n","expectedRevision":first["revision"],"requestId":"append-1"});
         let written = f.call("write", args.clone()).unwrap();
         assert_eq!(written["status"], "saved");
-        let restarted = Vault {
-            profile: f.vault.profile.clone(),
-        };
+        let restarted = Vault::at(f.vault.profile.clone());
         assert_eq!(restarted.call("chat:a", "write", &args).unwrap(), written);
         assert_eq!(
             fs::read_to_string(f.root.join("project/progress.md")).unwrap(),
@@ -1275,9 +1309,7 @@ mod tests {
         let first = f.create("decision.md", "initial");
         let mut workers = Vec::new();
         for actor in ["chat:b", "chat:c"] {
-            let vault = Vault {
-                profile: f.vault.profile.clone(),
-            };
+            let vault = Vault::at(f.vault.profile.clone());
             let rev = first["revision"].clone();
             workers.push(std::thread::spawn(move || vault.call(actor, "write", &json!({
                 "path":"decision.md","mode":"replace","content":actor,"expectedRevision":rev,"requestId":"same-revision"

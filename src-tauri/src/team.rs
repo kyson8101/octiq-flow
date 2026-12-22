@@ -12,6 +12,7 @@
 //! deeper. The host enforces every edge of it: an assignee is resolved and
 //! checked here, never taken from the agent's word, so a lead cannot misquote a
 //! teammate's model or reach past its own reports.
+use std::cell::RefCell;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -423,6 +424,91 @@ fn can_report_to(report_project: Option<&str>, manager_project: Option<&str>) ->
     manager_project.is_none() || manager_project == report_project
 }
 
+/// What a write approved on a stored card (`review_proposals`) is made under:
+/// the chat's agent is still the lead that proposed it and still has no
+/// manager, and what was under it then is under it now. Such a card can wait
+/// for days, so this is asked again in the very `LOCK` section that saves.
+pub(crate) struct Authority {
+    pub chat_key: String,
+    pub lead_id: String,
+    pub under_lead: Vec<String>,
+}
+
+impl Authority {
+    fn lost(&self, stored: &Stored) -> Option<&'static str> {
+        let me = stored
+            .leads
+            .iter()
+            .find(|record| record.chat_key == self.chat_key)
+            .and_then(|record| stored.agents.iter().find(|a| a.id == record.lead_id));
+        let Some(me) = me else {
+            return Some("The lead that proposed it is not there any more.");
+        };
+        if me.id != self.lead_id || me.reports_to.is_some() {
+            return Some("This chat's agent is no longer the lead that proposed it.");
+        }
+        if self
+            .under_lead
+            .iter()
+            .any(|target| !in_subtree(&stored.agents, &self.lead_id, target))
+        {
+            return Some("An agent it changes is no longer under the lead that proposed it.");
+        }
+        None
+    }
+}
+
+/// Whether `authority` still stands, for a write that is not the roster's. A
+/// roster move after this answer counts as after the person's Allow.
+pub(crate) fn authority_holds(path: &Path, authority: &Authority) -> Result<(), String> {
+    let _guard = LOCK.lock().map_err(|e| e.to_string())?;
+    match authority.lost(&read(path)?) {
+        Some(why) => Err(why.into()),
+        None => Ok(()),
+    }
+}
+
+thread_local! {
+    /// The authority this thread's roster writes are held to, and why one of
+    /// them was refused for it.
+    static HELD: RefCell<Option<(Authority, Option<&'static str>)>> = const { RefCell::new(None) };
+}
+
+/// Hold every roster write `run` makes on this thread to `authority`: the
+/// four that a proposal can make (`save_checked`, `delete_checked`,
+/// `set_policy_checked`, `change_team_unchanged`) ask `still_authorised` under
+/// `LOCK`, before they save. The second part is why one was refused.
+pub(crate) fn under<T>(authority: Authority, run: impl FnOnce() -> T) -> (T, Option<&'static str>) {
+    struct Clear;
+    impl Drop for Clear {
+        fn drop(&mut self) {
+            HELD.with(|held| held.borrow_mut().take());
+        }
+    }
+    HELD.with(|held| *held.borrow_mut() = Some((authority, None)));
+    let _clear = Clear;
+    let done = run();
+    let refused = HELD.with(|held| held.borrow().as_ref().and_then(|(_, why)| *why));
+    (done, refused)
+}
+
+/// Called with `LOCK` held, on the roster about to be changed.
+fn still_authorised(stored: &Stored) -> Result<(), String> {
+    HELD.with(|held| {
+        let mut held = held.borrow_mut();
+        let Some((authority, refused)) = held.as_mut() else {
+            return Ok(());
+        };
+        match authority.lost(stored) {
+            Some(why) => {
+                *refused = Some(why);
+                Err(why.into())
+            }
+            None => Ok(()),
+        }
+    })
+}
+
 pub fn save(path: &Path, draft: TeamDraft) -> Result<TeamAgent, String> {
     save_checked(path, draft, None)
 }
@@ -446,6 +532,7 @@ pub fn check(path: &Path, draft: TeamDraft) -> Result<TeamAgent, String> {
 fn save_checked(path: &Path, draft: TeamDraft, expected: Option<i64>) -> Result<TeamAgent, String> {
     let _guard = LOCK.lock().map_err(|e| e.to_string())?;
     let mut stored = read(path)?;
+    still_authorised(&stored)?;
     let saved = apply(&mut stored, draft, expected)?;
     write(path, &stored)?;
     Ok(saved)
@@ -903,6 +990,7 @@ fn delete_checked(
 ) -> Result<TeamAgent, String> {
     let _guard = LOCK.lock().map_err(|e| e.to_string())?;
     let mut stored = read(path)?;
+    still_authorised(&stored)?;
     let gone = stored
         .agents
         .iter()
@@ -983,6 +1071,7 @@ fn set_policy_checked(
     let text = check_policy(text)?;
     let _guard = LOCK.lock().map_err(|e| e.to_string())?;
     let mut stored = read(path)?;
+    still_authorised(&stored)?;
     if expected.is_some_and(|expected| expected != stored.agent_policy_updated_at) {
         return Err("The agent policy was changed while this waited for approval, so nothing was saved. Read it again and propose the change again.".into());
     }
@@ -1314,6 +1403,7 @@ pub fn change_team_unchanged(
 ) -> Result<AgentTeam, String> {
     let _guard = LOCK.lock().map_err(|e| e.to_string())?;
     let mut stored = read(path)?;
+    still_authorised(&stored)?;
     let stale = match team_change(&stored.agents, &stored.teams, request) {
         Ok(now) => shown.changed(&now).map(str::to_owned),
         Err(why) => Some(format!(": {}", why.trim_end_matches('.'))),

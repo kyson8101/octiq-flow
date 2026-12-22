@@ -74,6 +74,9 @@ export type PendingAction = {
   /** The host says it waits on the person and the page holds no card for it
    *  yet: the list it comes in was not read, or its request failed. */
   cardMissing?: true;
+  /** A card the host stored for later: it is waiting on the person, but no
+   *  turn is waiting on it. */
+  durable?: true;
 };
 
 /** What can say that a chat waits on the person, each filled by one request
@@ -123,6 +126,7 @@ export const unreadSources = (sources: SourcesRead): WaitSource[] => WAIT_SOURCE
 type Request = {
   id?: string; batch?: string | null; status?: Question["status"]; kind?: string; provider?: string;
   rules?: readonly string[]; allow?: { project?: string; user?: string } | null;
+  durable?: boolean;
 };
 type Requests = Readonly<Record<string, readonly Request[] | undefined>>;
 
@@ -210,7 +214,7 @@ export function heldCards(input: PendingActionInput): PendingAction[] {
   const taskOf = taskOfChat(orchestration);
 
   // `prefix` is the card's own key kind: an outage card is a safety card.
-  const request = (kind: PendingActionKind, identity: string, conversationId: string, prefix: string = kind) => {
+  const request = (kind: PendingActionKind, identity: string, conversationId: string, prefix: string = kind, durable = false) => {
     const row = rowOf(conversationId);
     const task = taskOf.get(conversationId);
     add({
@@ -218,6 +222,7 @@ export function heldCards(input: PendingActionInput): PendingAction[] {
       // Worker cards are drawn in the main chat, where they are answered.
       openChatId: task ? row : conversationId, surface: "chat",
       runId: task?.runId, taskId: task?.taskId, chatId: conversationId,
+      ...(durable ? { durable: true as const } : {}),
     });
   };
   const requests = (kind: "permission" | "safety", lists: Requests | undefined) => {
@@ -226,7 +231,7 @@ export function heldCards(input: PendingActionInput): PendingAction[] {
       for (const item of list ?? []) {
         if (!item?.id) continue;
         if (kind === "safety" && worker && isQuietWorkerRefusal(item)) continue;
-        request(kind === "safety" && item.kind === "outage" ? "outage" : kind, item.id, conversationId, kind);
+        request(kind === "safety" && item.kind === "outage" ? "outage" : kind, item.id, conversationId, kind, !!item.durable);
       }
     }
   };

@@ -425,6 +425,9 @@ fn editing_in(root: &std::path::Path) -> Services {
         orchestrations: Arc::new(OrchestrationStore::default()),
         ptys: Arc::new(PtyManager::default()),
         handovers: crate::handover::Wiring::scratch(),
+        proposals: std::sync::Arc::new(crate::review_proposals::Proposals::at(
+            crate::profile::profile_dir(),
+        )),
     }
 }
 

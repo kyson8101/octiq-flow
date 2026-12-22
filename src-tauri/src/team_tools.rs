@@ -1294,6 +1294,18 @@ where
         })),
         once: true,
         answer_within_secs: Some(wait.as_secs()),
+        basis: format!(
+            "{:?}",
+            (&change.draft, change.before.as_ref().map(|b| b.updated_at))
+        ),
+        // The agent changed, and the manager it is put under: a stored card
+        // holds both to the lead's subtree until the save.
+        targets: change
+            .before
+            .iter()
+            .map(|b| b.id.clone())
+            .chain(change.draft.reports_to.clone())
+            .collect(),
         ..Default::default()
     };
     approved(&ask(request).await, wait)?;
@@ -1480,6 +1492,8 @@ where
         })),
         once: true,
         answer_within_secs: Some(wait.as_secs()),
+        basis: format!("{:?}", (&gone.id, &shown)),
+        targets: vec![gone.id.clone()],
         ..Default::default()
     };
     approved(&ask(request).await, wait)?;
@@ -1672,6 +1686,13 @@ where
         })),
         once: true,
         answer_within_secs: Some(wait.as_secs()),
+        basis: format!("{:?}", (&request, &shown)),
+        targets: shown
+            .before
+            .iter()
+            .chain(shown.after.iter())
+            .map(|member| member.id.clone())
+            .collect(),
         ..Default::default()
     };
     approved(&ask(asked).await, wait)?;
@@ -1785,6 +1806,10 @@ where
         })),
         once: true,
         answer_within_secs: Some(wait.as_secs()),
+        basis: format!(
+            "{:?}",
+            (&text, &roster.policy.text, roster.policy.updated_at)
+        ),
         ..Default::default()
     };
     approved(&ask(request).await, wait)?;

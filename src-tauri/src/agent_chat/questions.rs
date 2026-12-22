@@ -135,6 +135,40 @@ pub(crate) fn continue_origin(
     )
 }
 
+impl ChatManager {
+    /// Whether this server has settings for `key` to start it again from.
+    pub(crate) fn has_run(&self, key: &str) -> bool {
+        self.start_context(key).is_some()
+    }
+}
+
+/// Resume a chat this server has not run, from the settings saved with a
+/// request it made: only its own provider session, at the level it has now.
+pub(crate) fn resume_saved(
+    manager: Arc<ChatManager>,
+    origin: &QuestionOrigin,
+    text: String,
+    turn_id: String,
+) -> Result<(), String> {
+    let id = origin
+        .chat_key
+        .strip_prefix("chat:")
+        .unwrap_or(&origin.chat_key);
+    let meta = crate::chat_index::find(id)?.ok_or("no such chat")?;
+    if meta.session_id.is_some() && meta.session_id != origin.start.session_id {
+        return Err("This conversation now uses a different agent session.".into());
+    }
+    let mut origin = origin.clone();
+    // A level lowered since is the level it resumes at.
+    if let Some(access) = meta
+        .access
+        .and_then(|a| serde_json::from_value::<Access>(serde_json::Value::String(a)).ok())
+    {
+        origin.start.access = Some(access);
+    }
+    continue_origin(manager, &origin, text, turn_id)
+}
+
 /// Runs after a saved submission and at startup. Reconciliation keeps queued
 /// answers recoverable when a process exits before consuming its queue.
 pub(crate) fn deliver_question_answers(manager: Arc<ChatManager>) -> Result<(), String> {

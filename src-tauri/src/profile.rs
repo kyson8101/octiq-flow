@@ -228,6 +228,30 @@ pub(crate) fn started_in(home: &Path) -> Started {
 #[cfg(test)]
 pub(crate) struct Started(Option<Process>);
 
+/// The process this thread stands in for, to be joined by another thread of
+/// the same test: a server's threads share one pin, and a second
+/// `started_in` on the same folder would claim it away from the first.
+#[cfg(test)]
+pub(crate) struct SameProcess(PathBuf, Pinned);
+
+#[cfg(test)]
+pub(crate) fn this_process() -> SameProcess {
+    let pinned = tests_pin();
+    let home = STARTED.with(|started| started.borrow().as_ref().map(|p| p.home.clone()));
+    SameProcess(home.expect("this thread is no process of its own"), pinned)
+}
+
+#[cfg(test)]
+impl SameProcess {
+    pub(crate) fn join(&self) -> Started {
+        let process = Process {
+            home: self.0.clone(),
+            pinned: Some(self.1.clone()),
+        };
+        Started(STARTED.with(|started| started.replace(Some(process))))
+    }
+}
+
 #[cfg(test)]
 impl Drop for Started {
     fn drop(&mut self) {

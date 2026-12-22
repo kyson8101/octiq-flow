@@ -1913,7 +1913,10 @@ async function handle(msg) {
           const timeout = card ? (AGENT_WAIT_SECONDS + 30) * 1000 : 60 * 1000;
           const action = tool === SKILL_PROPOSE ? tool.name : msg.params.name.slice(6);
           const result = await callHook("vault", action, args, timeout, "Memory Vault operation");
-          if (msg.params.name !== "vault_receipt" && result?.status && result.status !== "saved") {
+          // A card left for the person to answer later (a weekly review's) is
+          // waiting, not failed: an error would have it proposed again.
+          const waiting = card && result?.status === "pending";
+          if (msg.params.name !== "vault_receipt" && result?.status && result.status !== "saved" && !waiting) {
             return reply(msg.id, { isError: true, content: [{ type: "text", text: JSON.stringify(result, null, 2) }] });
           }
           return reply(msg.id, { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] });

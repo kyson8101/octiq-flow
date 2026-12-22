@@ -787,3 +787,15 @@ describe("a command disclosure restored from page memory", () => {
     bothHeld(html);
   });
 });
+
+describe("a stored card", () => {
+  it("has no clock and no Always, and says it waits", () => {
+    const ask = { id: "review_1", chatKey: "chat:lead", toolName: "Bash", toolInput: { command: "ls" }, durable: true, receivedAt: 1 };
+    for (const html of [draw(ask), drawOpen(ask)]) {
+      expect(html).not.toContain("Always");
+      expect(html).not.toContain("ask-card-clock");
+      expect(html).not.toContain("counts as Deny");
+    }
+    expect(draw(ask)).toContain(askShortParts(ask, null)[0]);
+  });
+});

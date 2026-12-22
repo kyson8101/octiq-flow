@@ -1246,7 +1246,9 @@ pub(crate) fn deliver_wakes(manager: &std::sync::Arc<crate::agent_chat::ChatMana
         }
         let text = wake_text(&job, about.as_deref());
         match crate::agent_chat::wake_chat(manager, &target, &turn_id, &text) {
-            Ok(crate::agent_chat::Woken::Handed) => store.told(&job.id, true),
+            Ok(crate::agent_chat::Woken::Handed | crate::agent_chat::Woken::Queued) => {
+                store.told(&job.id, true)
+            }
             Ok(crate::agent_chat::Woken::Gone) => store.told(&job.id, false),
             // Only a chat with nothing to wake it with is parked: any other
             // "later" (a start under way, the folder away) is asked again

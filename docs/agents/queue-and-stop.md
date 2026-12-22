@@ -103,3 +103,7 @@ what `chat_interrupt` is for. Two things hold it up:
 - Two things you typed are two bubbles now (`groupTurns`), whichever agent this
   is. One bubble over several queued messages lost its clock the moment the
   first was picked up, and gave the ✕ no single message to name.
+- **A queue found empty says nothing about whether its turn was delivered.**
+  Only the record says so, read with the queue as one snapshot
+  (`host_turn_records`): a turn can have left the queue with no `dispatched`
+  or `failed` line yet, or never get one.
