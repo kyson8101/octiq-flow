@@ -120,6 +120,21 @@ It used to come back over the rows on every upward scroll
 (`lib/mobileMenuScroll`, removed). On a desktop the menu stays put above
 the list and only the list scrolls, as before.
 
+**A row of the chat list carries no project icon.** The project's heading
+does, once for all its rows. What the icon's slot used to say is said
+elsewhere: work in flight is the title itself, breathing with a wave of `--ok`
+through it (`title-wave`, `title-breath` in `ChatList.css`; one steady colour
+under reduced motion), done is a small tick before the time, and ticking a chat
+off is a button beside "⋯" for a pointer and an item in that menu for everyone.
+The title is the only thing in the column that keeps moving; do not add
+another. Projects stand in the person's own order and never move by activity.
+
+**Small answers to a hand are in `lib/touchMotion`**: a pressed button dips
+(one listener for the whole app), the highlight glides to the chat picked, the
+transcript that opens fades in, a project's chats slide shut and open. They
+ease out with no overshoot in 90 to 220 ms, nothing waits for them, and reduced
+motion goes straight to the end state.
+
 **A chat ticked done while Active lists it is pushed out by a robot**
 (`lib/donePush`, `components/DonePushRobot`, `DonePush.css`). Done is recorded
 exactly as before (`doneAt`); this only decides when the row stops being held

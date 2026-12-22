@@ -328,8 +328,8 @@ describe("the chat's row while it completes", () => {
     const html = row(new Set(["c1"]));
     expect(html).toContain("is-completing");
     expect(html).toContain(", working, completing");
-    // The logo's ring is the row's one indicator; completing draws no other.
-    expect(html.match(/chat-badge"/g)).toHaveLength(row(new Set()).match(/chat-badge"/g)!.length);
+    // The title is the row's one indicator; completing draws no other.
+    expect(html.replace(" is-completing", "").replace(", completing", "")).toBe(row(new Set()));
   });
 
   it("says nothing of it for a chat that is not completing", () => {

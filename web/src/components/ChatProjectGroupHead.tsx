@@ -1,5 +1,6 @@
 // Styled by ChatList.css, with the rows it heads.
 import type { CSSProperties } from "react";
+import { ProjectAvatar, type ProjectAppearance } from "./ProjectAvatar";
 
 /** What a folded group still has to say about the chats it hides. */
 export type HiddenChats = { waiting: number; working: number; unread: number };
@@ -7,9 +8,11 @@ export type HiddenChats = { waiting: number; working: number; unread: number };
 /** The heading of one project's chats: press it to fold them away. Folded, it
  *  speaks for what it hides; open, the rows say it themselves. The groups stand
  *  in the person's own order, so it says nothing of how recent they are. */
-export function ChatProjectGroupHead({ groupKey, name, color, branch, count, open, listId, hidden, onToggle }: {
+export function ChatProjectGroupHead({ groupKey, name, project, color, branch, count, open, listId, hidden, onToggle }: {
   groupKey: string;
   name: string;
+  /** Whose icon it wears, said here once for all its rows. */
+  project?: ProjectAppearance;
   color?: string;
   /** The project's checked-out branch, said here once for all its rows. */
   branch?: string;
@@ -30,6 +33,7 @@ export function ChatProjectGroupHead({ groupKey, name, color, branch, count, ope
       aria-label={[name, ...(branch ? [`branch ${branch}`] : []), chats, ...facts.map(([word, total]) => `${total} ${word}`)].join(", ")} onClick={onToggle}>
       <svg className="chat-group-chevron" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor"
         strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m9 5 7 7-7 7" /></svg>
+      {project && <ProjectAvatar project={project} size="small" />}
       <span className="chat-group-label">
         <span className="chat-group-name" title={name}>{name}</span>
         {branch && <span className="chat-group-branch" title={`Branch ${branch}`}>

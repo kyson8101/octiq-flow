@@ -94,7 +94,6 @@ describe("pending action badge", () => {
   it("keeps a running chat's working signal beside the badge", () => {
     const main = row(sidebar(view(asking)), "main");
     expect(main).toMatch(/class="chat [^"]*is-busy[^"]*has-pending/);
-    expect(main).toContain("chat-badge-ring");
   });
 
   it("shows on a pinned row", () => {

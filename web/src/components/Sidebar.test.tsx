@@ -262,10 +262,9 @@ describe("task-oriented Sidebar", () => {
     };
     const rowStyle = (out: string) => /<div class="chat(?: [^"]*)?"( style="[^"]*")?/.exec(out)?.[1] ?? "";
 
-    it("takes the one destination's colour and mark", () => {
+    it("takes the one destination's colour", () => {
       const out = coordinatorRow(["p1"]);
       expect(rowStyle(out)).toBe(' style="--chat-project-color:#12ab34"');
-      expect(out).toContain('project-avatar-text">OF</span>');
       expect(out).not.toContain("#aa00ff");
       expect(out).not.toContain('project-avatar-text">G</span>');
       expect(out).toContain("is-pinned");
@@ -274,7 +273,6 @@ describe("task-oriented Sidebar", () => {
     it("goes neutral across several projects, each project badge keeping its own colour", () => {
       const out = coordinatorRow(["p1", "p2"]);
       expect(rowStyle(out)).toBe("");
-      expect(out).toContain("project-avatar is-medium is-neutral is-several");
       expect(out).toContain('class="conversation-project-chip is-registered" style="--conversation-project-color:#12ab34">octiq-flow</span>');
       expect(out).toMatch(/class="conversation-project-chip is-registered" style="--conversation-project-color:#[0-9a-f]{6}">starfall-social<\/span>/);
       expect(out).not.toContain("#aa00ff");
@@ -283,11 +281,9 @@ describe("task-oriented Sidebar", () => {
     it("stays neutral while loading, in discussion, unknown or pointing at a removed project", () => {
       for (const out of [coordinatorRow(null), coordinatorRow([], false), coordinatorRow([null], true, projects), coordinatorRow(["gone"])]) {
         expect(rowStyle(out)).toBe("");
-        expect(out).toContain("project-avatar is-medium is-neutral");
         expect(out).not.toContain("#aa00ff");
         expect(out).not.toContain('project-avatar-text">G</span>');
       }
-      expect(coordinatorRow([null], true, projects)).toContain('is-neutral" aria-hidden="true">?</span>');
       expect(coordinatorRow(["gone"])).toContain('class="conversation-project-chip">Project gone</span>');
     });
 
@@ -461,12 +457,9 @@ describe("task-oriented Sidebar", () => {
     const working = html({ conversations, orchestration: ledger("executing") });
     expect(rowOf(working, "lead")).toContain("is-tasks-running");
     expect(working).toContain('aria-label="Task lead, octiq-flow, 1 task, 1 task running"');
-    // The logo stays the project's own under the ring.
-    const leadBadge = working.slice(working.indexOf('aria-label="Mark done: Task lead"'));
-    expect(leadBadge.slice(0, leadBadge.indexOf("chat-badge-ring"))).toContain('project-avatar-text">OF</span>');
     // Same project, no runs of its own: still.
     expect(rowOf(working, "neighbour")).not.toContain("is-tasks-running");
-    // The chat's own turn keeps its own marks; the task only adds the ring.
+    // The chat's own turn keeps its own marks; the task only lights the title.
     expect(rowOf(working, "lead")).not.toContain("is-busy");
 
     for (const idle of [ledger("queued"), ledger("executing", "completed")]) {
@@ -501,7 +494,6 @@ describe("task-oriented Sidebar", () => {
 
   it("keeps pin, rename, delete, and resize actions", () => {
     const out = html({ conversations: [{ ...chat("a"), pinned: true }], onResize: () => {} });
-    expect(out).toContain('class="chat-badge-pin"');
     expect(out).toContain('aria-label="Task a, octiq-flow, pinned"');
     expect(out).toContain('aria-label="Actions for Task a"');
     expect(out).toContain('aria-label="Resize the chat column"');
@@ -588,8 +580,7 @@ describe("task-oriented Sidebar", () => {
     it("offers a tick and puts the view picker beside the Recent heading", () => {
       const out = html({ conversations: [chat("a")] });
       expect(out).toContain('aria-label="Mark done: Task a"');
-      expect(out).toContain('title="Double-click or double-tap to mark done"');
-      expect(out).toContain('aria-description="Double-click or double-tap. With a keyboard, press Enter or Space."');
+      expect(out).toContain('title="Mark done"');
       expect(out).not.toContain('class="sidebar-filter"');
       const head = out.slice(out.indexOf('class="sidebar-section-head"'), out.indexOf('class="chat-list task-chat-list"'));
       expect(head).toContain('class="sidebar-section-heading">Recent</h2>');
@@ -628,7 +619,7 @@ describe("task-oriented Sidebar", () => {
       expect(out).toContain("Task b");
       expect(out).toContain("is-done");
       expect(out).toContain('aria-label="Mark not done: Task b"');
-      expect(out).toContain('title="Double-click or double-tap to mark not done"');
+      expect(out).toContain('class="chat-done-mark"');
       expect(out).toContain('aria-pressed="true"');
     });
 

@@ -22,6 +22,7 @@ import { ChatReadingProvider, ReadingScope, ReadingStateContext, useReadingState
 import { ActionIcon } from "./ActionIcon";
 import { readDeskRoute, readTaskBrief } from "../lib/taskBrief";
 import { Fragment, memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useSwitchFade } from "../lib/touchMotion";
 import type React from "react";
 import type { Attached, Message } from "../lib/chat";
 import { AgentLogo } from "./AgentLogo";
@@ -953,6 +954,7 @@ const MessageListBody = function MessageList({
     // and its timer must never belong to the next conversation or a dead pane.
     return releasePlace;
   }, [conversationId, readingState]);
+  useSwitchFade(scrollerRef, conversationId);
 
   const workLayout = useRef<{ id?: string; folds: number; busy: boolean; anchor: HTMLElement | null; bottom: number } | null>(null);
   // A collapse can leave less than one pane of content. scrollTop alone then

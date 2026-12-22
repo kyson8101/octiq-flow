@@ -32,7 +32,7 @@ import { AgentAvatar } from "./AgentAvatar";
 import { ChatPersonaContext } from "../lib/agentRoster";
 import { DeleteCountdownIcon } from "./ChatDeleteButton";
 import { ChatPreviewButton, type ChatPreviewSource } from "./ChatPreviewButton";
-import { ConversationProjectAvatar, ConversationProjects, conversationTintStyle } from "./ConversationProjects";
+import { ConversationProjects, conversationTintStyle } from "./ConversationProjects";
 import type { ProjectAppearance } from "./ProjectAvatar";
 import { SidebarMenu } from "./SidebarMenu";
 import { useHoverLabel } from "./HoverLabel";
@@ -40,6 +40,7 @@ import { PendingActionBadge, usePendingActions } from "./PendingActionBadge";
 import { pendingLabel } from "../lib/pendingActions";
 import { entryClass, useEntry } from "../lib/useArrival";
 import { useRowMotion } from "../lib/rowMotion";
+import { useFoldMotion, useHighlightGlide } from "../lib/touchMotion";
 import { useDonePush, useKeptRows, type PushPhase } from "../lib/donePush";
 import { DonePushRobot } from "./DonePushRobot";
 import { Arrive } from "./Arrive";
@@ -185,7 +186,6 @@ export function Sidebar({
   const hold = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const holdStart = useRef({ x: 0, y: 0 });
   const held = useRef(false);
-  const badgeTap = useRef<{ chatId: string; at: number } | null>(null);
   const seenChatIds = useRef<ReadonlySet<string>>(new Set(conversations.map((chat) => chat.id)));
   const identity = useEntry(projectsReady);
   // The list as a whole arrives once, as one thing. Only after that is a row
@@ -295,12 +295,14 @@ export function Sidebar({
   // A chat that answers goes to the top of its list and the rows it passed
   // drop by one: each of them moves there (`lib/rowMotion`). Only the listed
   // rows; a chat's own task chats move with the row that holds them. A
-  // project's heading moves with its rows, and folding one moves the rest.
+  // project's heading moves with its rows. Folding is not in the order: it
+  // moves what is under it by its own height (`GroupRows`).
   const recentOrder = groups
-    ? groups.map((group) => `${group.key}${foldedProjects.has(group.key) ? "-" : "+"}${group.nodes.map((node) => node.chat.id).join(",")}`).join(";")
+    ? groups.map((group) => `${group.key}:${group.nodes.map((node) => node.chat.id).join(",")}`).join(";")
     : recentNodes.map((node) => node.chat.id).join(",");
   useRowMotion(chatList, `${pinnedNodes.map((node) => node.chat.id).join(",")}|${recentOrder}`,
     ".task-chat-list > li.chat-row[data-row], .chat-group-head[data-row]");
+  useHighlightGlide(chatList, currentConversation);
   const ancestors = new Set<string>();
   let ancestor = currentConversation ? chatParents.get(currentConversation) : undefined;
   while (ancestor && !ancestors.has(ancestor)) {
@@ -370,6 +372,8 @@ export function Sidebar({
     const isLeaving = leaving.has(chat.id);
     const unread = isUnread(chat, currentConversation);
     const done = isChatDone(chat);
+    const canTick = !leadThreadAgent(chat);
+    const tickLabel = done ? "Mark not done" : "Mark done";
     const project = projectById.get(chat.projectId);
     const projectInfo = projectInfoOf(chat);
     const projectSummary = conversationProjectSummary(
@@ -487,6 +491,7 @@ export function Sidebar({
               <span className="chat-summary">
                 <span className="chat-heading">
                   <span className="chat-title">{chat.title}</span>
+                  {done && <span className="chat-done-mark" aria-hidden="true"><CheckIcon /></span>}
                   {unread && <span className="chat-unread-dot" aria-hidden="true" />}
                   <time className="chat-time" dateTime={new Date(chat.updatedAt).toISOString()} title={new Date(chat.updatedAt).toLocaleString()}>{chatTime(chat.updatedAt)}</time>
                 </span>
@@ -522,58 +527,18 @@ export function Sidebar({
             <span className="chat-pending-rest" data-tone={workflowLine?.tone ?? undefined} aria-hidden="true">{workflowLabel ?? plainSnippet(snippet)}</span>
           </Arrive>
 
-          {/* One slot on the left, answering three questions at once: whose
-              project this is, whether it is running, and whether you are
-              finished with it. They were three separate marks before —
-              a letter tile down in the meta line, a coloured dot and a pin in
-              a 14px gutter — none of them big enough to read and all of them
-              competing for the same corner.
-
-              So the project logo IS the control. A ring runs around it while a
-              turn is in flight; a tick badge sits on it once the chat has been
-              ticked off; and under the pointer the logo gives way to the tick
-              itself, which is what double-tapping does. Nothing moves when it
-              changes: every state is drawn inside the same 30px square.
-              The ring also goes round while the chat's tasks are working,
-              even with the chat itself idle between turns. */}
-          <button className="chat-badge" type="button" aria-pressed={done}
-            title={done ? "Double-click or double-tap to mark not done" : "Double-click or double-tap to mark done"}
-            aria-label={`${done ? "Mark not done" : "Mark done"}: ${chat.title}`}
-            aria-description="Double-click or double-tap. With a keyboard, press Enter or Space."
-            disabled={going || isLeaving || !!leadThreadAgent(chat)}
-            onBlur={() => { badgeTap.current = null; }}
-            onClick={(event) => {
-              event.stopPropagation();
-              const previous = badgeTap.current;
-              badgeTap.current = null;
-              // Touch browsers need not emit dblclick. Count clicks on the
-              // same badge; detail 0 preserves keyboard and assistive activation.
-              if (event.detail === 0 || (previous?.chatId === chat.id && event.timeStamp - previous.at <= 500)) {
-                toggleDone(chat);
-              } else {
-                badgeTap.current = { chatId: chat.id, at: event.timeStamp };
-              }
-            }}>
-            <ConversationProjectAvatar info={projectInfo} projects={knownProjects} />
-            {/* Three strokes on one path, all of them always rendered and
-                transparent at rest: a ring that appeared by mounting would
-                arrive a frame late and jump. The track is the still ring; the
-                snake and the pellet only have a colour while a turn or a
-                task is in flight. */}
-            <svg className="chat-badge-ring" viewBox="0 0 32 32" aria-hidden="true">
-              <rect className="chat-badge-track" x="1" y="1" width="30" height="30" rx="8" />
-              <rect className="chat-badge-snake" x="1" y="1" width="30" height="30" rx="8" />
-              <rect className="chat-badge-pellet" x="1" y="1" width="30" height="30" rx="8" />
-            </svg>
-            <span className="chat-badge-tick" aria-hidden="true"><TickIcon done={done} /></span>
-            {done && <span className="chat-badge-check" aria-hidden="true"><CheckIcon /></span>}
-            {chat.pinned && <span className="chat-badge-pin" aria-hidden="true"><PinIcon /></span>}
-          </button>
+          {/* Ticking a chat off: beside "⋯" for a pointer or a keyboard, and in
+              that menu for everyone. The project's icon used to be this
+              control; the heading over the rows carries the icon now. */}
+          {renaming !== chat.id && canTick && <button className="chat-tick" type="button" aria-pressed={done}
+            title={tickLabel} aria-label={`${tickLabel}: ${chat.title}`} disabled={going || isLeaving}
+            onClick={() => toggleDone(chat)}><TickIcon done={done} /></button>}
           {renaming !== chat.id && <SidebarMenu className="chat-actions-trigger"
             label={`Actions for ${chat.title}`} open={actionsId === chat.id}
             onOpenChange={(open) => setActionsId(open ? chat.id : null)} disabled={isLeaving}
             icon={going ? <DeleteCountdownIcon ms={deleteMs} /> : undefined}
             items={[
+              ...(canTick ? [{ id: "done", label: tickLabel, icon: <TickIcon done={done} />, disabled: going, onSelect: () => toggleDone(chat) }] : []),
               { id: "rename", label: "Rename chat", icon: <PencilIcon />, disabled: going, onSelect: () => setRenaming(chat.id) },
               { id: "pin", label: chat.pinned ? "Unpin chat" : "Pin chat", icon: <PinIcon />, disabled: going, onSelect: () => onPin(chat.id) },
               ...(attempt && onArchiveWorker ? [{ id: "archive", label: archived ? "Restore worker" : "Archive worker", icon: <ArchiveIcon />,
@@ -650,11 +615,9 @@ export function Sidebar({
     const listId = `chat-group-${key || "other"}`;
     return <div className="chat-group" key={key}>
       <ChatProjectGroupHead groupKey={key} name={key === OTHER_CHATS ? "Other chats" : project?.name ?? "Unknown project"}
-        color={project && projectColor(project)} branch={branches[key]} count={nodes.length} open={open} listId={listId}
+        project={project} color={project && projectColor(project)} branch={branches[key]} count={nodes.length} open={open} listId={listId}
         hidden={open ? NOTHING_HIDDEN : hiddenIn(nodes)} onToggle={() => toggleProject(key)} />
-      <ul id={listId} className="chat-list task-chat-list" hidden={!open}>
-        {open && nodes.map((node) => renderChat(node, key))}
-      </ul>
+      <GroupRows id={listId} open={open} rows={() => nodes.map((node) => renderChat(node, key))} />
     </div>;
   };
 
@@ -798,10 +761,8 @@ export function Sidebar({
   }
 }
 
-/** What double-tapping the logo will do: an empty ring, or a ticked one to take the
- *  tick back. A ring rather than a box because the logo behind it is already
- *  square, and a stroke rather than a fill — the accent is a tint here, never
- *  a block of colour. */
+/** Ticking a chat off: an empty ring, or a ticked one to take the tick back. A
+ *  stroke rather than a fill — the accent is a tint here, never a block. */
 function TickIcon({ done }: { done: boolean }) {
   return <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor"
     strokeWidth={done ? 2.4 : 1.8} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -810,8 +771,8 @@ function TickIcon({ done }: { done: boolean }) {
   </svg>;
 }
 
-/** The small mark left ON the logo of a chat already ticked off — what says so
- *  when the pointer is somewhere else entirely. */
+/** What says a chat is ticked off when the pointer is somewhere else: a small
+ *  mark before its time. */
 function CheckIcon() {
   return <svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor"
     strokeWidth="4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -856,6 +817,15 @@ function AnimatedChatRow({ id, entering, leaving, push, children }: { id: string
     <div className="chat-row-content">{children}</div>
     {push === "pushing" && <DonePushRobot />}
   </li>;
+}
+
+/** One project's rows, sliding shut and open under its heading. `rows` is
+ *  asked only while they are drawn: a folded project costs nothing. */
+function GroupRows({ id, open, rows }: { id: string; open: boolean; rows: () => ReactNode }) {
+  const { box, drawn } = useFoldMotion(open);
+  return <div ref={box} className="chat-group-rows">
+    <ul id={id} className="chat-list task-chat-list" hidden={!drawn} inert={!open}>{drawn && rows()}</ul>
+  </div>;
 }
 
 function SearchIcon() { return <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7" /><path d="m20 20-4-4" /></svg>; }

@@ -311,13 +311,13 @@ body {
 /* Until the project list has answered, a row of the chat list does not know
    whose project it is: that part stays out of sight in its place and comes in
    once. The action bar keeps the same gate (components/ActionBar.css). */
-.sidebar.gate-held :is(.chat-where, .conversation-projects, .chat-badge .project-avatar) { visibility: hidden; }
-.sidebar.gate-entering :is(.chat-where, .conversation-projects, .chat-badge .project-avatar) {
+.sidebar.gate-held :is(.chat-where, .conversation-projects, .chat-group-head .project-avatar) { visibility: hidden; }
+.sidebar.gate-entering :is(.chat-where, .conversation-projects, .chat-group-head .project-avatar) {
   animation: enter-fade var(--enter-duration) var(--enter-ease);
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .sidebar.gate-entering :is(.chat-where, .conversation-projects, .chat-badge .project-avatar) { animation: none; }
+  .sidebar.gate-entering :is(.chat-where, .conversation-projects, .chat-group-head .project-avatar) { animation: none; }
 }
 .topbar-workflow {
   display: flex;

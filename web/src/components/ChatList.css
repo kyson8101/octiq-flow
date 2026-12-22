@@ -12,7 +12,9 @@
    tick and pin are drawn in 02-sidebar-nav.css. */
 
 /* ---- Sections: Pinned, Recent ---------------------------------------- */
-.sidebar .task-chat-content { padding: 4px 6px 12px; }
+/* Its own layer, so the highlight on its way (`.chat-glide`) can run under
+   every row and still over the column's ground. */
+.sidebar .task-chat-content { position: relative; isolation: isolate; padding: 4px 6px 12px; }
 .sidebar .sidebar-chat-section + .sidebar-chat-section { margin-top: 18px; }
 .sidebar .sidebar-section-heading {
   margin: 0 9px;
@@ -52,10 +54,10 @@
    is happening inside is said by the rows, or by the heading once folded. */
 /* The space between projects is what groups them: clearly more than between
    two rows of one project. */
-.sidebar .chat-group + .chat-group { margin-top: 16px; }
+.sidebar .chat-group + .chat-group { margin-top: 16px; transition: margin-top 200ms var(--enter-ease); }
 /* Folded ones in a row are lines of one list, with nothing to keep apart. */
-.sidebar .chat-group:has(> .chat-list[hidden]) + .chat-group:has(> .chat-list[hidden]) { margin-top: 4px; }
-.sidebar .chat-group > .chat-list { margin-top: 2px; }
+.sidebar .chat-group:has(> .chat-group-head > [aria-expanded="false"]) + .chat-group:has(> .chat-group-head > [aria-expanded="false"]) { margin-top: 4px; }
+.sidebar .chat-group-rows > .chat-list { padding-top: 2px; }
 .sidebar .chat-group-head {
   --chat-project-color: var(--fg-3);
   position: sticky;
@@ -166,6 +168,10 @@
 }
 
 /* ---- A row ------------------------------------------------------------ */
+/* Where a row's words start: under a project's heading, level with its icon;
+   with no heading over it, level with the section's own. */
+.sidebar .task-chat-list { --row-x: 10px; }
+.sidebar .chat-group-rows > .task-chat-list { --row-x: 27px; }
 .sidebar .task-chat-list .chat-row + .chat-row { margin-top: 2px; }
 .sidebar .task-chat-list .chat {
   --chat-project-color: var(--fg-3);
@@ -181,6 +187,8 @@
   .sidebar .task-chat-list .chat:hover { background: var(--bg-1); }
 }
 /* The open chat: the project's colour as a tint, never a fill. */
+.sidebar .chat-glide { position: absolute; z-index: -1; border-radius: var(--r-sm); pointer-events: none; }
+.sidebar .chat-glide,
 .sidebar .task-chat-list .chat.is-on,
 .sidebar .task-chat-list .chat.is-on:hover {
   background: color-mix(in srgb, var(--chat-project-color) 13%, var(--bg-1));
@@ -197,13 +205,13 @@
   width: 100%;
   height: auto;
   min-height: 56px;
-  padding: 9px 8px 9px 45px;
+  padding: 9px 8px 9px var(--row-x);
   transition:
     opacity 160ms ease-out,
     min-height var(--enter-reveal-duration) var(--enter-ease),
     padding-bottom var(--enter-reveal-duration) var(--enter-ease);
 }
-.sidebar .task-chat-list .chat-rename { grid-column: 1 / -1; height: 56px; padding: 0 8px 0 45px; }
+.sidebar .task-chat-list .chat-rename { grid-column: 1 / -1; height: 56px; padding: 0 8px 0 calc(var(--row-x) - 6px); }
 .sidebar .task-chat-list .chat-summary { display: block; }
 
 .sidebar .task-chat-list .chat-heading { display: flex; align-items: center; gap: 6px; min-width: 0; height: 18px; }
@@ -219,6 +227,31 @@
 /* Unread is weight and a dot at the END of the line: the titles keep one
    left edge down the list. */
 .sidebar .task-chat-list .chat.is-unread .chat-title { color: var(--fg-0); font-weight: 650; }
+/* Working: the title breathes, and a wave of the colour of work travels through
+   it. The chat's own turn, or a task it handed out (`is-tasks-running`): the
+   one thing in the column that moves, so it is found at a glance.
+
+   The wave is three titles wide with its colour in the middle third, so it is
+   out of sight at both ends of the run and the loop has no seam. Both keep one
+   beat: the breath is fullest as the wave is in the middle. */
+.sidebar .task-chat-list .chat { --title-ink: var(--fg-1); }
+.sidebar .task-chat-list .chat:is(.is-on, .is-unread) { --title-ink: var(--fg-0); }
+.sidebar .task-chat-list .chat:is(.is-busy, .is-tasks-running) > .chat-btn .chat-title {
+  background: linear-gradient(100deg,
+    var(--title-ink) 36%,
+    color-mix(in srgb, var(--ok) 70%, var(--title-ink)) 43%,
+    var(--ok) 50%,
+    color-mix(in srgb, var(--ok) 70%, var(--title-ink)) 57%,
+    var(--title-ink) 64%) 100% 0 / 300% 100% no-repeat;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: title-wave 2.8s linear infinite, title-breath 2.8s ease-in-out infinite;
+}
+@keyframes title-wave { from { background-position-x: 100%; } to { background-position-x: 0; } }
+@keyframes title-breath { 0%, 100% { opacity: 0.72; } 50% { opacity: 1; } }
+.sidebar .task-chat-list .chat-done-mark { display: inline-flex; flex: none; color: var(--ok); }
+.sidebar .task-chat-list .chat-done-mark svg { width: 11px; height: 11px; }
 .sidebar .task-chat-list .chat-unread-dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
 .sidebar .task-chat-list .chat-time {
   flex: none;
@@ -255,7 +288,7 @@
    person must decide and what failed keep a colour (`data-tone`). */
 .sidebar .task-chat-list .chat-workflow-status:not([data-tone]) { color: var(--fg-2); }
 .sidebar .task-chat-list .chat-workflow-status { animation: enter-fade var(--enter-duration) var(--enter-ease); }
-/* The ring says working. The words stay the colour of words. */
+/* The title says working. The other words stay the colour of words. */
 .sidebar .task-chat-list .chat.is-busy .chat-snippet { color: var(--fg-2); }
 .sidebar .task-chat-list .chat.is-busy .chat-time { color: var(--fg-3); }
 .sidebar .task-chat-list .chat:hover .chat-snippet,
@@ -293,10 +326,6 @@
 }
 .sidebar .task-chat-list .chat-meta { min-height: 18px; margin-top: 2px; }
 
-/* The logo keeps to the row's two lines: a row that grows (the badge, the
-   agents line under it) grows below the logo, not round it. (56 - 30) / 2. */
-.sidebar .task-chat-list .chat-badge { top: 13px; transform: none; }
-
 /* What waits on the person takes the second line: the badge, then what the
    line said. Laid over the line it replaces, so the row grows by 2px for the
    badge's height and by nothing else. Only the badge takes a press. */
@@ -305,7 +334,7 @@
 .sidebar .task-chat-list .chat-pending-slot {
   position: absolute;
   top: 29px;
-  left: 45px;
+  left: var(--row-x);
   right: 8px;
   grid-area: auto;
   max-width: none;
@@ -338,6 +367,8 @@
    mouse it takes the time's place while the row is pointed at, focused by
    keyboard, or its menu is open: the time keeps its box, so nothing moves. */
 .sidebar .task-chat-list .chat-actions-trigger { color: var(--fg-2); }
+/* A thumb ticks a chat off from the menu; the button is a pointer's. */
+.sidebar .task-chat-list .chat-tick { display: none; }
 @media (min-width: 860px) and (hover: hover) and (pointer: fine) {
   .sidebar .task-chat-list .chat-actions-trigger {
     --chat-actions-mark: 22px;
@@ -350,6 +381,32 @@
     opacity: 0;
     transition: opacity 120ms ease-out;
   }
+  .sidebar .task-chat-list .chat-tick {
+    position: absolute;
+    top: 8px;
+    right: 34px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 26px;
+    height: 20px;
+    padding: 0;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--fg-2);
+    cursor: pointer;
+    opacity: 0;
+    transition: opacity 120ms ease-out, background-color 140ms ease-out, color 140ms ease-out;
+  }
+  .sidebar .task-chat-list .chat-tick svg { width: 15px; height: 15px; }
+  .sidebar .task-chat-list .chat-tick:is(:hover, [aria-pressed="true"]) { color: var(--ok); }
+  .sidebar .task-chat-list .chat-tick:hover { background: var(--bg-2); }
+  .sidebar .task-chat-list .chat-tick:focus-visible { outline: 2px solid var(--accent); outline-offset: -1px; }
+  .sidebar .task-chat-list .chat:is(:hover, :has(> :focus-visible), :has(> .chat-actions-trigger[aria-expanded="true"])) > .chat-tick:not(:disabled) { opacity: 1; }
+  /* Room for the two of them: the title is cut a little sooner, never moved. */
+  .sidebar .task-chat-list .chat:is(:hover, :has(> :focus-visible), :has(> .chat-actions-trigger[aria-expanded="true"])) > .chat-btn .chat-heading { padding-right: 24px; }
+  .sidebar .task-chat-list .chat:is(:hover, :has(> :focus-visible)) > .chat-btn .chat-heading > :is(.chat-unread-dot, .chat-done-mark) { opacity: 0; }
   .sidebar .task-chat-list .chat-actions-trigger::before { width: 28px; height: 20px; border-radius: 6px; }
   .sidebar .task-chat-list .chat:hover > .chat-actions-trigger,
   .sidebar .task-chat-list .chat:has(> :focus-visible) > .chat-actions-trigger,
@@ -361,15 +418,12 @@
   .sidebar .task-chat-list .chat:has(> .chat-actions-trigger[aria-expanded="true"]) > .chat-btn .chat-time { opacity: 0; }
 }
 
-/* Under "Pinned" the pin says nothing the heading has not. */
-.sidebar .sidebar-chat-section[aria-labelledby="sidebar-pinned-heading"] > .chat-list > .chat-row > .chat-row-content > .chat > .chat-badge > .chat-badge-pin { display: none; }
-
 /* A chat's own agents: a slim line under it, lined up with the title. */
 .sidebar .chat-children-toggle {
   grid-column: 1 / -1;
   gap: 5px;
   min-height: 22px;
-  margin: 0 4px 3px 39px;
+  margin: 0 4px 3px calc(var(--row-x) - 6px);
   padding: 0 6px;
   border-radius: 6px;
   color: var(--fg-3);
@@ -377,7 +431,7 @@
   transition: background-color 140ms ease-out, color 140ms ease-out;
 }
 .sidebar .chat-children-toggle svg { width: 10px; height: 10px; transition: transform 160ms ease-out; }
-.sidebar .chat-children { margin: 1px 0 4px 21px; padding: 0 0 0 5px; border-left: 1px solid var(--border); }
+.sidebar .chat-children { margin: 1px 0 4px var(--row-x); padding: 0 0 0 2px; border-left: 1px solid var(--border); }
 
 /* ---- Phone, and any thumb -------------------------------------------- */
 /* Here the whole column scrolls, and its scroller has no padding to cover. */
@@ -395,8 +449,8 @@
 
   /* 9 + 20 + 4 + 18 + 9 = 60. */
   .sidebar .task-chat-list .chat { grid-template-columns: minmax(0, 1fr) 44px; }
-  .sidebar .task-chat-list .chat-btn { min-height: 60px; padding: 9px 0 9px 54px; }
-  .sidebar .task-chat-list .chat-rename { height: 60px; padding-left: 54px; }
+  .sidebar .task-chat-list .chat-btn { min-height: 60px; padding: 9px 0 9px var(--row-x); }
+  .sidebar .task-chat-list .chat-rename { height: 60px; }
   .sidebar .task-chat-list .chat-heading { height: 20px; }
   .sidebar .task-chat-list .chat-title { font-size: 15px; line-height: 20px; }
   .sidebar .task-chat-list .chat-time { font-size: 11.5px; line-height: 20px; }
@@ -406,27 +460,23 @@
   .sidebar .task-chat-list .chat-where { height: 18px; font-size: 13px; line-height: 18px; }
   .sidebar .task-chat-list .chat-model { font-size: 11.5px; line-height: 18px; }
 
-  /* The logo is a 44px target; the ring and the logo keep their size in it. */
-  .sidebar .task-chat-list .chat-badge { top: 8px; left: 4px; width: 44px; height: 44px; }
-  .sidebar .chat-badge-ring { inset: 6px; }
-  .sidebar .chat-badge-check { right: 3px; bottom: 3px; }
-  .sidebar .chat-badge-pin { right: 2px; top: 2px; }
-
   /* 9 + 20 + 2 + 26 + 9 = 66. The badge is drawn 26px tall and takes a
      press over 44px, none of it outside its own row. */
   .sidebar .task-chat-list .chat.has-pending .chat-btn { min-height: 66px; padding-bottom: 15px; }
-  .sidebar .task-chat-list .chat-pending-slot { top: 31px; left: 54px; right: 48px; }
+  .sidebar .task-chat-list .chat-pending-slot { top: 31px; right: 48px; }
   .sidebar .task-chat-list .chat-pending { height: 26px; margin: 0; padding: 0 10px 0 8px; font-size: 12px; line-height: 24px; }
   .sidebar .task-chat-list .chat-pending::after { content: ""; position: absolute; inset: -12px -4px -6px; }
   .sidebar .task-chat-list .chat-pending-rest { font-size: 13px; line-height: 26px; }
 
   /* Drawn 36px tall, pressed over 44. */
-  .sidebar .chat-children-toggle { position: relative; min-height: 36px; margin-left: 48px; font-size: 12px; }
+  .sidebar .chat-children-toggle { position: relative; min-height: 36px; font-size: 12px; }
   .sidebar .chat-children-toggle::after { content: ""; position: absolute; inset: -4px 0; }
 }
 
 @media (prefers-reduced-motion: reduce) {
   .sidebar .task-chat-list .chat-workflow-status { animation: none; }
+  /* Still says "working", with nothing moving: the whole title is lit. */
+  .sidebar .task-chat-list .chat:is(.is-busy, .is-tasks-running) > .chat-btn .chat-title { background: none; color: var(--ok); animation: none; }
   .sidebar .chat-group-toggle,
   .sidebar .chat-group-chevron,
   .sidebar .task-chat-list .chat,
