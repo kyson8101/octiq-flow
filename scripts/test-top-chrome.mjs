@@ -53,6 +53,7 @@ await mkdir(artifacts, { recursive: true });
 const now = Date.now();
 const root = "/Users/kyson/03-projects/octiq-flow";
 const title = "Quieten the area above the chat composer in the OctiqFlow web client: fix the removed-folder banner whose text spills out of its box, shorten it and the background-task notice to one short line each with the detail behind a disclosure or tooltip, and make the stacked rows read as one calm group.";
+const chatName = "Calmer rows above the composer";
 const head = {
   id: "head", name: "OCTIQ HEAD", role: "Lead", agent: "claude", model: "opus",
   effort: "high", access: "auto", projectId: "octiq", createdAt: now - 900_000, updatedAt: now - 900_000,
@@ -62,7 +63,7 @@ const filler = Array.from({ length: 40 }, (_, i) => ({
   access: "auto", sessionId: `session-${i}`, createdAt: now - 2_000_000 + i, updatedAt: now - 100_000 - 1_000 * i,
 }));
 const main = {
-  id: "main", projectId: "octiq", title, customTitle: true, modelId: "claude:opus", access: "auto",
+  id: "main", projectId: "octiq", title: chatName, customTitle: true, modelId: "claude:opus", access: "auto",
   sessionId: "session-main", cwd: root, createdAt: now - 500_000, updatedAt: now - 1_000, coordinatesRun: true,
 };
 const chats = [main, ...filler];
@@ -264,6 +265,40 @@ async function desktop(browser, name, out) {
   assert.equal(await page.locator(".topbar .waiting-entry").count(), 1, "the waiting entry is in the top bar");
   assert.equal(await page.locator(".topbar .usage, .topbar .mobile-actions").count(), 0);
 
+  // The title is the chat's name on one line; the mission's brief opens under it.
+  assert.equal(await page.locator(".topbar .workflow-title").innerText(), chatName, "the title is the name the chat list shows");
+  assert.equal((await box(page, ".topbar .workflow-title")).h, 20, "the title is one line");
+  assert(await page.locator(".topbar .topbar-name").evaluate((el) => el.scrollWidth <= el.clientWidth), "the project's name is whole");
+  await page.getByRole("button", { name: "Show the mission brief" }).click();
+  assert.equal(await page.locator(".topbar .workflow-brief").innerText(), title);
+  await page.waitForTimeout(250);
+  // Read in one go: the app may draw between two questions.
+  const lines = await page.evaluate(() => [".topbar-name", ".workflow-title", ".workflow-title-toggle"].map((each) => {
+    const at = document.querySelector(`.topbar ${each}`).getBoundingClientRect(); return at.top + at.height / 2;
+  }));
+  assert(Math.max(...lines) - Math.min(...lines) <= 4, `the project, the name and the arrow are on one line (${lines})`);
+  await page.screenshot({ path: join(artifacts, `${name}-1280-brief.png`), clip: { x: 0, y: 0, width: 1280, height: 200 } });
+  await page.getByRole("button", { name: "Hide the mission brief" }).click();
+  assert.equal((await box(page, ".shell-main > .topbar")).h, top.h, "the bar is back to its height");
+
+  // Resting on an icon says what it is, once: the browser's own tooltip is off.
+  const said = page.locator(".actionbar .hover-label");
+  for (const [selector, words] of [[".actionbar .topbar-delete", "Delete this chat"], [".actionbar .chat-task-action", "Task details"]]) {
+    await page.locator(selector).hover();
+    await said.filter({ hasText: words }).waitFor();
+    assert.equal(await page.locator(selector).getAttribute("title"), null, "one label at a time");
+  }
+  await page.screenshot({ path: join(artifacts, `${name}-1280-hover-label.png`), clip: { x: 0, y: 0, width: 1280, height: 160 } });
+  assert.equal((await box(page, ".shell-main > .actionbar")).h, 36, "a label adds nothing to the bar's height");
+  await page.mouse.move(900, 600);
+  await said.waitFor({ state: "detached" });
+  assert.equal(await page.locator(".actionbar .chat-task-action").getAttribute("title"), "Task details", "the title is put back");
+  const ink = (selector) => page.locator(selector).evaluate((el) => getComputedStyle(el).color);
+  const token = (value) => page.evaluate((each) => { const probe = document.createElement("i"); probe.style.color = `var(${each})`; document.body.append(probe); const colour = getComputedStyle(probe).color; probe.remove(); return colour; }, value);
+  await page.waitForTimeout(200);
+  assert.equal(await ink(".actionbar .topbar-delete"), await token("--danger"), "Delete is red at rest");
+  if (!await page.locator(".actionbar .complete-chat").isDisabled()) assert.equal(await ink(".actionbar .complete-chat"), await token("--ok"), "Complete is green at rest");
+
   // Every action is a button with an icon and an accessible name, in one line.
   const row = await buttons(page);
   out.buttons = row.map((each) => `${each.id}:${each.name}`);
@@ -461,6 +496,8 @@ async function phone(browser, name, out) {
     assert.equal(bar.y, top.y + top.h, "directly under the top bar");
     assert.equal(await page.locator(".usage-strip").count(), 0, "a phone has no usage row");
     assert.equal(await page.locator(".actionbar .mobile-actions").count(), 0, "a phone has no More: the row scrolls");
+    const [name, arrow] = await Promise.all([".workflow-title", ".workflow-title-toggle"].map((each) => page.locator(each).boundingBox()));
+    assert(Math.abs(name.y + name.height / 2 - arrow.y - arrow.height / 2) <= 2, "the arrow stands beside the title");
     const row = await buttons(page);
     out.buttons = row.map((each) => `${each.id}:${each.name}`);
     for (const each of row) {

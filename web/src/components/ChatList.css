@@ -23,7 +23,28 @@
   letter-spacing: 0.06em;
   text-transform: uppercase;
 }
-.sidebar .sidebar-section-head { margin: 0; }
+.sidebar .sidebar-section-head { position: relative; gap: 2px; margin: 0; }
+.sidebar .sidebar-section-head .sidebar-section-heading { margin-right: auto; }
+.sidebar .sidebar-fold-all {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 26px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--fg-3);
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  transition: background-color 140ms ease-out, color 140ms ease-out;
+}
+@media (hover: hover) {
+  .sidebar .sidebar-fold-all:hover { background: var(--bg-2); color: var(--fg-0); }
+}
+.sidebar .sidebar-fold-all:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 
 /* ---- A project's heading --------------------------------------------- */
 /* The order of the groups is the person's own and says nothing of recency,
@@ -365,6 +386,7 @@
 }
 @media (max-width: 859.98px), (pointer: coarse) {
   .sidebar .sidebar-section-heading { line-height: 30px; font-size: 11px; }
+  .sidebar .sidebar-fold-all { width: 44px; height: 44px; }
   .sidebar .chat-group-toggle { min-height: 44px; font-size: 13.5px; gap: 7px; }
   .sidebar .chat-group-label, .sidebar .chat-group-branch { height: 20px; line-height: 20px; }
   .sidebar .chat-group-branch { font-size: 11.5px; }

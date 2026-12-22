@@ -1,0 +1,24 @@
+.hover-label {
+  position: absolute;
+  z-index: 5;
+  left: 0;
+  width: max-content;
+  max-width: min(320px, calc(100% - 12px));
+  padding: 4px 8px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r-sm);
+  background: var(--bg-1);
+  box-shadow: var(--shadow);
+  color: var(--fg-0);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 16px;
+  /* Git says one repository a line. */
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+  pointer-events: none;
+  animation: enter-fade 130ms ease-out;
+}
+@media (prefers-reduced-motion: reduce) {
+  .hover-label { animation: none; }
+}

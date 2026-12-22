@@ -16,7 +16,10 @@ const HELD_TITLE = String.fromCharCode(160);
  *  Progress and approvals stay in the task details. A chat with no run draws
  *  nothing here; the agent decides how to work, and a run exists only once
  *  one is explicitly started. */
-export function ChatWorkflowBar({ snapshot, orchestrated, view, onView, split = false, unified = false, selectedRun, onBackToMain, onOpenBeside, besideTitle = "this task", readOnly = false, held = false, history = false }: {
+export function ChatWorkflowBar({ snapshot, orchestrated, view, onView, split = false, unified = false, selectedRun, onBackToMain, onOpenBeside, besideTitle = "this task", readOnly = false, held = false, history = false, chatTitle }: {
+  /** The open chat's own name, as the chat list has it: the title. Without
+   *  one, the mission's objective stands in. */
+  chatTitle?: string;
   /** The ledger has not been read yet and the page is holding this chat's
    *  run column (`lib/runColumn`): the line holds its place too, with no
    *  title in it, so the run's arrival fills it in rather than adding it. */
@@ -49,14 +52,17 @@ export function ChatWorkflowBar({ snapshot, orchestrated, view, onView, split = 
   // flight, so they stay in focus mode too. A normal chat has neither, so the
   // bar itself goes rather than leaving an empty rule across the column.
   if (!views && !run && !held) return null;
+  const chatName = chatTitle?.trim();
+  const objective = run?.objective.trim() || undefined;
   const title = unified && <>
     {onBackToMain && <button type="button" className="workflow-back-main" title="Back to main chat" aria-label="Back to main chat" onClick={onBackToMain} data-icon-action>
       <ActionIcon name="back" />
     </button>}
     {onOpenBeside && <OpenBesideButton className="is-bar" title={besideTitle} onClick={onOpenBeside} />}
-    {held && !run
+    {held && !run && !chatName
       ? <div className="workflow-heading" aria-hidden="true"><h1 className="workflow-title">{HELD_TITLE}</h1></div>
-      : <RunTitle text={run?.objective ?? (history ? "Missions" : "New mission")} />}
+      : <RunTitle name={chatName || objective || (history ? "Missions" : "New mission")}
+        brief={chatName && objective !== chatName ? objective : undefined} />}
     {readOnly && <ReadOnlyBadge className="workflow-read-only" />}
   </>;
   const nav = views ? <nav className="chat-workflow-bar" aria-label="Chat workflow">
@@ -91,32 +97,36 @@ export function TasksButton({ tasks, decisions, open, onToggle }: {
   );
 }
 
-/** An objective is written for the agent, and can run to a paragraph. It gets
- *  two lines above the work; the rest opens on request, in place. */
-function RunTitle({ text }: { text: string }) {
+/** The chat's name on one line, and its mission's brief behind the arrow. The
+ *  objective is written for the agent and can run to a paragraph: as the title
+ *  it filled the bar and squeezed the project beside it to a letter. */
+function RunTitle({ name, brief }: { name: string; brief?: string }) {
   const ref = useRef<HTMLHeadingElement>(null);
   const id = useId();
   const [open, setOpen] = useState(false);
   const [clipped, setClipped] = useState(false);
-  useEffect(() => setOpen(false), [text]);
-  // Measured, not guessed from the length: two lines hold very different
-  // amounts of text in a 380px column and across a 1400px one. Only while
-  // shut — an open title is never clipped, and would hide its own "Less".
+  useEffect(() => setOpen(false), [name, brief]);
+  // Measured, not guessed from the length. Only while shut — an open title is
+  // never clipped, and would hide its own way back.
   useLayoutEffect(() => {
     const title = ref.current;
     if (!title || open) return;
-    const measure = () => setClipped(title.scrollHeight > title.clientHeight + 1);
+    const measure = () => setClipped(title.scrollWidth > title.clientWidth + 1);
     measure();
     if (typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(measure);
     observer.observe(title);
     return () => observer.disconnect();
-  }, [text, open]);
+  }, [name, open]);
+  const label = brief ? (open ? "Hide the mission brief" : "Show the mission brief")
+    : open ? "Show less of the title" : "Show the full title";
   return <div className={`workflow-heading${open ? " is-open" : ""}`}>
-    <h1 className="workflow-title" id={id} ref={ref} tabIndex={open ? 0 : undefined}>{text}</h1>
-    <button type="button" className="workflow-title-toggle" hidden={!clipped && !open} aria-expanded={open} aria-controls={id}
-      aria-label={open ? "Show less of the objective" : "Show full objective details"}
-      onClick={() => setOpen(!open)} data-icon-action title={open ? "Show less of the objective" : "Show full objective details"}>
+    <div className="workflow-title-body" id={id} tabIndex={open ? 0 : undefined}>
+      <h1 className="workflow-title" ref={ref} title={open ? undefined : name}>{name}</h1>
+      {open && brief && <p className="workflow-brief">{brief}</p>}
+    </div>
+    <button type="button" className="workflow-title-toggle" hidden={!brief && !clipped && !open} aria-expanded={open} aria-controls={id}
+      aria-label={label} onClick={() => setOpen(!open)} data-icon-action title={label}>
       <ActionIcon name={open ? "collapse" : "expand"} />
     </button>
   </div>;

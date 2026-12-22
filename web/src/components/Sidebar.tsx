@@ -35,6 +35,7 @@ import { ChatPreviewButton, type ChatPreviewSource } from "./ChatPreviewButton";
 import { ConversationProjectAvatar, ConversationProjects, conversationTintStyle } from "./ConversationProjects";
 import type { ProjectAppearance } from "./ProjectAvatar";
 import { SidebarMenu } from "./SidebarMenu";
+import { useHoverLabel } from "./HoverLabel";
 import { PendingActionBadge, usePendingActions } from "./PendingActionBadge";
 import { pendingLabel } from "../lib/pendingActions";
 import { entryClass, useEntry } from "../lib/useArrival";
@@ -180,6 +181,7 @@ export function Sidebar({
   const [foldedProjects, setFoldedProjects] = useState(savedCollapsedProjects);
   const personaOf = useContext(ChatPersonaContext);
   const pendingView = usePendingActions();
+  const headLabel = useHoverLabel();
   const hold = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const holdStart = useRef({ x: 0, y: 0 });
   const held = useRef(false);
@@ -615,6 +617,19 @@ export function Sidebar({
     return next;
   });
 
+  // One button for every listed project: it folds them while any is open, and
+  // opens them once none is. A project that is not listed keeps its own state.
+  const anyOpen = !!groups?.some((group) => !foldedProjects.has(group.key));
+  const toggleAllProjects = () => setFoldedProjects((before) => {
+    const next = new Set(before);
+    for (const { key } of groups ?? []) {
+      if (anyOpen) next.add(key);
+      else next.delete(key);
+    }
+    return next;
+  });
+  const allLabel = anyOpen ? "Collapse all projects" : "Expand all projects";
+
   // Counted in rows, as the heading counts them: a chat whose task chats are
   // working is one working chat.
   const hiddenIn = (nodes: readonly ChatNode[]): HiddenChats => {
@@ -718,13 +733,16 @@ export function Sidebar({
             {/* The heading stays whenever there are chats, even with nothing
                 under it: it carries the only way to change the view. */}
             <section className="sidebar-chat-section" aria-labelledby="sidebar-recent-heading">
-              <div className="sidebar-section-head">
+              <div className="sidebar-section-head" {...headLabel.handlers}>
                 <h2 id="sidebar-recent-heading" className="sidebar-section-heading">{showArchived ? "Archived workers" : "Recent"}</h2>
+                {groups && groups.length > 1 && <button type="button" className="sidebar-fold-all" data-icon-action
+                  aria-label={allLabel} title={allLabel} onClick={toggleAllProjects}><FoldAllIcon open={anyOpen} /></button>}
                 <SidebarMenu className="sidebar-filter-trigger"
                   label={`Show chats: ${recentLabel}`}
                   open={filterOpen} onOpenChange={setFilterOpen}
                   icon={<><span>{recentLabel}</span><ChevronIcon /></>}
                   items={recentMenu} />
+                {headLabel.label}
               </div>
               {recentNodes.length === 0 ? emptyRecent() : groups ? groups.map(renderGroup)
                 // Flat because the groups are on their way: a row drawn as it
@@ -846,6 +864,12 @@ function NewChatIcon() { return <svg width="20" height="20" viewBox="0 0 24 24" 
 function ArchiveIcon() { return <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M4 7h16" /><path d="M6 7v12h12V7" /><path d="M3 4h18v3H3z" /><path d="M10 11h4" /></svg>; }
 function TrashIcon() { return <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M3 6h18" /><path d="M8 6V4h8v2" /><path d="m6 6 1 14h10l1-14" /><path d="M10 10v6M14 10v6" /></svg>; }
 function PinIcon() { return <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M12 17v5" /><path d="M5 17h14v-1.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V6h1a2 2 0 0 0 0-4H8a2 2 0 0 0 0 4h1v4.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24Z" /></svg>; }
+/** Two chevrons that meet to fold and part to open: what a press will do. */
+function FoldAllIcon({ open }: { open: boolean }) {
+  return <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <path d={open ? "m7 4 5 5 5-5M7 20l5-5 5 5" : "m7 9 5-5 5 5M7 15l5 5 5-5"} />
+  </svg>;
+}
 function ChevronIcon() { return <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>; }
 function SettingsIcon() { return <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3" /><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.6 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.6a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" /></svg>; }
 function AgentsIcon() { return <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><rect x="9" y="3" width="6" height="5" rx="1" /><rect x="3" y="16" width="6" height="5" rx="1" /><rect x="15" y="16" width="6" height="5" rx="1" /><path d="M12 8v4M6 16v-2h12v2" /></svg>; }

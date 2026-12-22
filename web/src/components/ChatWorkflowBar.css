@@ -1,8 +1,8 @@
 /* Workflow navigation stays in the conversation; the transcript keeps its width. */
-/* One band: the objective, held to two lines, and the controls beside it. The
+/* One band: the chat's name on one line, and the controls beside it. The
    band wraps rather than squeezing either, so a narrow column stacks them. */
 .workflow-header { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 16px; flex: 0 0 auto; min-width: 0; padding: 10px 20px; border-bottom: 1px solid var(--border); background: var(--bg-0); }
-.workflow-heading { display: flex; align-items: flex-end; gap: 6px; flex: 1 1 360px; min-width: 0; }
+.workflow-heading { display: flex; align-items: center; gap: 6px; flex: 1 1 360px; min-width: 0; }
 .workflow-back-main {
   display: grid; place-items: center; width: 30px; height: 30px; flex: 0 0 auto;
   padding: 0; border: 1px solid var(--border); border-radius: var(--r-sm);
@@ -10,11 +10,18 @@
 }
 .workflow-back-main:hover { background: var(--bg-2); color: var(--fg-0); }
 .workflow-back-main:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
-.workflow-title { display: -webkit-box; flex: 1 1 auto; min-width: 0; margin: 0; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; color: var(--fg-0); font-size: 15px; font-weight: 620; line-height: 1.4; overflow-wrap: anywhere; }
-/* Opened, it is whole — up to a bound, past which it scrolls in place rather
-   than pushing the tasks and the conversation off the screen. */
-.workflow-heading.is-open .workflow-title { display: block; max-height: min(40vh, 360px); overflow-y: auto; -webkit-line-clamp: unset; }
-.workflow-title:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: var(--r-sm); }
+/* As wide as the name, so the arrow stands beside it and not across the bar. */
+.workflow-title-body { flex: 0 1 auto; min-width: 0; }
+.workflow-title { min-width: 0; margin: 0; overflow: hidden; color: var(--fg-0); font-size: 15px; font-weight: 620; line-height: 1.4; white-space: nowrap; text-overflow: ellipsis; }
+/* Opened, the name is whole and the mission's brief is under it — up to a
+   bound, past which it scrolls in place rather than pushing the tasks and the
+   conversation off the screen. */
+.workflow-heading.is-open { align-items: flex-start; }
+.workflow-heading.is-open .workflow-title-body { max-height: min(40vh, 360px); overflow-y: auto; }
+.workflow-heading.is-open .workflow-title { white-space: normal; overflow-wrap: anywhere; }
+.workflow-brief { max-width: 76ch; margin: 4px 0 2px; color: var(--fg-2); font-size: 13px; font-weight: 400; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; animation: enter-fade var(--enter-duration) var(--enter-ease); }
+@media (prefers-reduced-motion: reduce) { .workflow-brief { animation: none; } }
+.workflow-title-body:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: var(--r-sm); }
 .workflow-title-toggle { flex: 0 0 auto; min-height: 24px; padding: 0 7px; border: 0; border-radius: var(--r-sm); background: transparent; color: var(--fg-2); font: inherit; font-size: 12px; cursor: pointer; transition: background 130ms ease-out, color 130ms ease-out; }
 .workflow-title-toggle:hover { background: var(--bg-2); color: var(--fg-0); }
 .workflow-title-toggle:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }

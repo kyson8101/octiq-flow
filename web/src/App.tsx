@@ -5589,6 +5589,7 @@ export default function App() {
             onOpenBeside={workerChat && conversationId && !focusMode && canOpenBeside(keyFor(conversationId))
               ? () => openBeside(keyFor(conversationId)) : undefined}
             besideTitle={openRecord?.title}
+            chatTitle={openRecord?.title}
             readOnly={workerChat}
             pendingApprovals={pendingApprovals}
             onView={showWorkflowView} />}
