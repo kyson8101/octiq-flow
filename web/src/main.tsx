@@ -7,6 +7,7 @@ import "@fontsource-variable/inter";
 import "./design-system.css";
 import "./styles.css";
 import { applyTheme, savedThemeId } from "./lib/themeStore";
+import { installPressMotion } from "./lib/touchMotion";
 
 // Old pane URLs now open the same single workspace as every other chat link.
 const launchUrl = new URL(window.location.href);
@@ -19,6 +20,7 @@ if (launchUrl.searchParams.has("pane") || launchUrl.searchParams.has("side")) {
 // Before render, not in an effect: the variables have to be on the root
 // element by the first paint or a themed app flashes the built-in colours.
 applyTheme(savedThemeId());
+installPressMotion();
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>

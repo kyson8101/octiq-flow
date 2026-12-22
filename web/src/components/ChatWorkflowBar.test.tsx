@@ -8,13 +8,25 @@ describe("ChatWorkflowBar", () => {
     const run = { id: "run", coordinatorChatKey: "chat:main", objective: "Ship the unified workspace", status: "running" as const, workspaceId: "project", rootPath: "/repo", createdAt: 1, updatedAt: 1, maxConcurrent: 2 };
     const html = renderToStaticMarkup(<ChatWorkflowBar unified worker selectedRun={run}
       snapshot={{ ...EMPTY_ORCHESTRATION, runs: [run] }} orchestrated view="chat" onView={() => {}} />);
-    expect(html).toMatch(/<h1 class="workflow-title" id="[^"]+">Ship the unified workspace<\/h1>/);
-    expect(html).toMatch(/<button[^>]+workflow-title-toggle[^>]+hidden=""[^>]+aria-expanded="false"[^>]+aria-controls="[^"]+"[^>]+aria-label="Show full objective details"/);
-    expect(html).toContain('aria-label="Show full objective details"');
+    // No chat name to hand: the objective stands in, with nothing behind it.
+    expect(html).toContain('<h1 class="workflow-title" title="Ship the unified workspace">Ship the unified workspace</h1>');
+    expect(html).toMatch(/<button[^>]+workflow-title-toggle[^>]+hidden=""[^>]+aria-expanded="false"/);
     expect(html).toContain('aria-pressed="false">Tasks');
     expect(html).toContain('aria-pressed="true">Chat');
     expect(html).not.toContain('aria-label="Execution mode"');
     expect(html.indexOf("Ship the unified workspace")).toBeLessThan(html.indexOf('aria-label="Conversation view"'));
+  });
+
+  it("is titled by the chat's name, and keeps the mission's brief behind the arrow", () => {
+    const run = { id: "run", coordinatorChatKey: "chat:main", objective: "Scheduled turns v1: an agent can schedule a one-shot turn.", status: "running" as const, workspaceId: "project", rootPath: "/repo", createdAt: 1, updatedAt: 1, maxConcurrent: 2 };
+    const bar = (over: object) => renderToStaticMarkup(<ChatWorkflowBar unified selectedRun={run} chatTitle="Agent scheduling"
+      snapshot={{ ...EMPTY_ORCHESTRATION, runs: [run] }} orchestrated view="chat" onView={() => {}} {...over} />);
+    const html = bar({});
+    expect(html).toContain(">Agent scheduling</h1>");
+    expect(html).not.toContain("Scheduled turns v1");
+    expect(html).toMatch(/<button type="button" class="workflow-title-toggle" aria-expanded="false" aria-controls="[^"]+" aria-label="Show the mission brief"/);
+    // The name is known before the ledger is, so the line is not held blank.
+    expect(bar({ selectedRun: null, held: true })).toContain(">Agent scheduling</h1>");
   });
 
   it("offers a full-width task chat the way back beside its main chat, next to Back", () => {

@@ -265,6 +265,7 @@ browser ──HTTP/WS──► web.rs ──► dispatch.rs ──► the backen
 | agent diagnostics | `~/.octiqflow/logs/agent-diagnostics.jsonl` (one rotated predecessor) | `diagnostics.rs` |
 | worktree lifespan settings, pins, archives, sweep intents/history | `<profile dir>/worktree-lifespan.json` | `worktree_lifespan.rs` |
 | weekly lead review settings, per-lead last run and pending intent | `<profile dir>/weekly-review.json` | `weekly_review.rs` — see `docs/agents-mode.md` |
+| weekly review proposals waiting for an answer, or for their outcome to be told | `<profile dir>/review-proposals.json` | `review_proposals.rs` — see `docs/agents-mode.md` |
 | turns an agent scheduled for later | `<profile dir>/scheduled-turns.json` | `scheduled_turns.rs` — see `docs/agents/scheduled-turns.md` |
 | chat task status | `<chats dir>/task-status.json` | `chat_task.rs` |
 | registered agents (agents mode) | `<profile dir>/team.json` | `team.rs` — see `docs/agents-mode.md` |

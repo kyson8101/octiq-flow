@@ -93,6 +93,14 @@ Moved verbatim from AGENTS.md on 2026-11-24.
   skill into `~/.claude/skills` through `paths::home_dir()`) are the tools its
   prompt names; all three writes wait for the person's Allow. See **The weekly
   lead review** in `docs/agents-mode.md`.
+- `review_proposals.rs` — the cards of a weekly review chat: stored, not held
+  in memory, and answered whenever the person gets to them.
+  `review_proposals::propose` is the door the four write tools' hooks go
+  through; in any other chat it asks on the ordinary card (`permission::ask`)
+  as before. A new card-raising tool gets an `Action` here and gives its
+  `permission::Request` a `basis` and `targets`, or a late Allow cannot tell
+  that its target moved. State: `<profile dir>/review-proposals.json`; tests in
+  `review_proposals/tests.rs`.
 - `memory.rs` — what this app holds in RAM, and which chat or terminal holds it.
   One `ps` sweep, then a walk DOWN from the server's own pid, carrying the
   nearest claimed ancestor: a chat claims its pid (`ChatManager::chat_pids`), a

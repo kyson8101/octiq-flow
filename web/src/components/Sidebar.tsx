@@ -1,4 +1,5 @@
-// Task-first navigation: one global list of chats, with project as context.
+// Task-first navigation: one list of chats, gathered under the projects that
+// have chats in it (`lib/chatProjectGroups`).
 import { StatusDismiss } from "./ChatStatus";
 import { useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type React from "react";
@@ -6,7 +7,14 @@ import { modelFromId } from "../lib/agentProviders";
 import { buildChatTree, type ChatNode } from "../lib/chatTree";
 import { recall, remember } from "../lib/remember";
 import { latestResponse, plainSnippet } from "../lib/chatPreview";
-import { conversationProjectInfo, conversationProjectSummary } from "../lib/conversationProjects";
+import { conversationColorProjectId, conversationProjectInfo, conversationProjectSummary, type ConversationProjectInfo } from "../lib/conversationProjects";
+import {
+  chatProjectGroups, OTHER_CHATS, placedInfo, rememberChatPlaces, rememberCollapsedProjects, savedChatPlaces, savedCollapsedProjects,
+  type ChatProjectGroup,
+} from "../lib/chatProjectGroups";
+import { projectColor } from "../lib/projectColor";
+import { BranchIcon, ChatProjectGroupHead, type HiddenChats } from "./ChatProjectGroupHead";
+import { shortBranch } from "../lib/chatBranches";
 import { isWorkerChat, ordinaryChats, EMPTY_ORCHESTRATION, type OrchestrationSnapshot } from "../lib/orchestration";
 import { chatRunLine, chatSnapshot, rowRun, stableWorkflowFacts, workerLine, workflowChatList, type WorkflowFacts } from "../lib/chatWorkflow";
 import { workingTaskCount } from "../lib/agentsDashboard";
@@ -25,17 +33,20 @@ import { AgentAvatar } from "./AgentAvatar";
 import { ChatPersonaContext } from "../lib/agentRoster";
 import { DeleteCountdownIcon } from "./ChatDeleteButton";
 import { ChatPreviewButton, type ChatPreviewSource } from "./ChatPreviewButton";
-import { ConversationProjectAvatar, ConversationProjects, conversationTintStyle } from "./ConversationProjects";
+import { ConversationProjects, conversationTintStyle } from "./ConversationProjects";
 import type { ProjectAppearance } from "./ProjectAvatar";
 import { SidebarMenu } from "./SidebarMenu";
+import { useHoverLabel } from "./HoverLabel";
 import { PendingActionBadge, usePendingActions } from "./PendingActionBadge";
 import { pendingLabel } from "../lib/pendingActions";
 import { entryClass, useEntry } from "../lib/useArrival";
 import { useRowMotion } from "../lib/rowMotion";
+import { useFoldMotion, useHighlightGlide } from "../lib/touchMotion";
 import { useDonePush, useKeptRows, type PushPhase } from "../lib/donePush";
 import { DonePushRobot } from "./DonePushRobot";
 import { Arrive } from "./Arrive";
 import "./MobileSidebar.css";
+import "./ChatList.css";
 import { AppearanceToggle } from "./AppearanceToggle";
 import "./SidebarArchive.css";
 
@@ -50,6 +61,7 @@ export type SidebarView = "search" | "settings" | "agents" | "projects" | "pulls
 const NONE: ReadonlySet<string> = new Set();
 const NO_WAITS: ReadonlyMap<string, ChatHold> = new Map();
 const NO_PARENTS: ReadonlyMap<string, string> = new Map();
+const NOTHING_HIDDEN: HiddenChats = { waiting: 0, working: 0, unread: 0 };
 const COLLAPSED_KEY = "octiq.chat.collapsed-agents";
 const FILTER_KEY = "octiq.chat.filter";
 
@@ -80,7 +92,7 @@ export function Sidebar({
   conversations: everyChat, currentConversation, running, busy, waiting = NO_WAITS, completing = NONE, deleting = NONE,
   leaving = NONE, deleteMs = 2000, onPickConversation, getPreviewMessages,
   loadPreview, onNewChat, newLabel = "New task", allowEmptyCreate = true, onDelete, onPin, onToggleDone, onRename, onArchiveWorker,
-  branches = {}, chatParents = NO_PARENTS, onResize, onCollapse,
+  branches = {}, chatBranches = {}, chatParents = NO_PARENTS, onResize, onCollapse,
   onSearch, onSettings, onAgents, onProjects, onPullRequests, onDisk, activeView = null,
   projectsReady = true, chatsReady = true,
   leadsOnly = false, leadReading = { threads: null, error: null, freshness: "cached" }, onOpenLead, openingLead, leadOpenError, navigationReady = true,
@@ -139,6 +151,8 @@ export function Sidebar({
   onRename: (id: string, title: string) => void;
   onArchiveWorker?: (attemptId: string, archived: boolean) => Promise<void>;
   branches?: Readonly<Record<string, string>>;
+  /** Folder to branch, for chats with a worktree of their own (`lib/chatBranches`). */
+  chatBranches?: Readonly<Record<string, string>>;
   chatParents?: ReadonlyMap<string, string>;
   onResize?: (event: React.PointerEvent<HTMLElement>) => void;
   /** Put the column away. Only given where the sidebar is a column. */
@@ -168,21 +182,37 @@ export function Sidebar({
   const [showArchived, setShowArchived] = useState(false);
   const [archiving, setArchiving] = useState(false);
   const [archiveError, setArchiveError] = useState<string | null>(null);
+  const [foldedProjects, setFoldedProjects] = useState(savedCollapsedProjects);
   const personaOf = useContext(ChatPersonaContext);
   const pendingView = usePendingActions();
+  const headLabel = useHoverLabel();
   const hold = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const holdStart = useRef({ x: 0, y: 0 });
   const held = useRef(false);
-  const badgeTap = useRef<{ chatId: string; at: number } | null>(null);
   const seenChatIds = useRef<ReadonlySet<string>>(new Set(conversations.map((chat) => chat.id)));
   const identity = useEntry(projectsReady);
   // The list as a whole arrives once, as one thing. Only after that is a row
   // that turns up a new row, with an entry of its own: forty rows each opening
   // their own height at the same moment is a stampede, not an arrival.
   const listed = useEntry(chatsReady || everyChat.length > 0);
-  const knownProjects = [...projects, ...shelved];
+  // Where this browser last listed each chat: what the list is grouped by until
+  // the project list and the ledger answer (`lib/chatProjectGroups`).
+  const [placesAtLoad] = useState(savedChatPlaces);
+  const placed = useRef(placesAtLoad);
+  const knownProjects: Project[] = projectsReady ? [...projects, ...shelved] : placed.current?.projects ?? [];
   const projectLedger = ledgerSnapshot === undefined ? orchestration : ledgerSnapshot;
   const projectById = new Map(knownProjects.map((project) => [project.id, project]));
+  // Read once a render: the groups and the rows ask the same question.
+  const projectInfos = new Map<string, ConversationProjectInfo>();
+  const projectInfoOf = (chat: Conversation): ConversationProjectInfo => {
+    let info = projectInfos.get(chat.id);
+    if (!info) {
+      info = conversationProjectInfo(chat, projectLedger, coordinatorChatKeys, ledgerUnavailable, knownProjects);
+      if (!projectLedger || !coordinatorChatKeys) info = placedInfo(info, placed.current?.places[chat.id], (id) => projectById.has(id));
+      projectInfos.set(chat.id, info);
+    }
+    return info;
+  };
   const conversationById = new Map(conversations.map((conversation) => [conversation.id, conversation]));
   // The chat list reads only which tasks, attempts and runs exist and which
   // attempts are archived. A running worker patches its attempt's `execution`
@@ -245,11 +275,37 @@ export function Sidebar({
   const recentNodes = showArchived
     ? archivedConversations.map((chat): ChatNode => ({ chat, children: [], descendants: [] }))
     : tree.filter((node) => !hasPin(node));
+  // Archived workers stay one flat list. So does a browser's very first load,
+  // until every listed chat's project is known: with nothing remembered, each
+  // chat would be drawn under one heading and move to another.
+  const settling = !projectsReady || recentNodes.some((node) => projectInfoOf(node.chat).status === "loading");
+  const groups = showArchived || (settling && !placed.current) ? null
+    : chatProjectGroups(recentNodes, projectInfoOf, knownProjects.map((project) => project.id));
+  // Remembered only from real answers, never from what was remembered.
+  const answered = projectsReady && chatsReady && !!projectLedger && !!coordinatorChatKeys && !settling && knownProjects.length > 0;
+  const placesNow = answered && groups ? JSON.stringify([
+    knownProjects.map(({ id, name, color, initial }) => ({ id, name, color, initial })),
+    [...pinnedNodes, ...recentNodes].map((node) => [node.chat.id, conversationColorProjectId(projectInfoOf(node.chat), (id) => projectById.has(id)) ?? OTHER_CHATS]),
+  ]) : null;
+  useEffect(() => {
+    if (!placesNow) return;
+    const [known, listed] = JSON.parse(placesNow) as [Project[], [string, string][]];
+    // The other views' chats keep the place they had, while they still exist.
+    const kept = Object.entries(placed.current?.places ?? {}).filter(([id]) => conversationById.has(id));
+    placed.current = { projects: known, places: Object.fromEntries([...kept, ...listed]) };
+    rememberChatPlaces(placed.current);
+  }, [placesNow]);
   // A chat that answers goes to the top of its list and the rows it passed
   // drop by one: each of them moves there (`lib/rowMotion`). Only the listed
-  // rows; a chat's own task chats move with the row that holds them.
-  useRowMotion(chatList, `${pinnedNodes.map((node) => node.chat.id).join(",")}|${recentNodes.map((node) => node.chat.id).join(",")}`,
-    ".task-chat-list > li.chat-row[data-row]");
+  // rows; a chat's own task chats move with the row that holds them. A
+  // project's heading moves with its rows. Folding is not in the order: it
+  // moves what is under it by its own height (`GroupRows`).
+  const recentOrder = groups
+    ? groups.map((group) => `${group.key}:${group.nodes.map((node) => node.chat.id).join(",")}`).join(";")
+    : recentNodes.map((node) => node.chat.id).join(",");
+  useRowMotion(chatList, `${pinnedNodes.map((node) => node.chat.id).join(",")}|${recentOrder}`,
+    ".task-chat-list > li.chat-row[data-row], .chat-group-head[data-row]");
+  useHighlightGlide(chatList, currentConversation);
   const ancestors = new Set<string>();
   let ancestor = currentConversation ? chatParents.get(currentConversation) : undefined;
   while (ancestor && !ancestors.has(ancestor)) {
@@ -264,6 +320,16 @@ export function Sidebar({
       return new Set([...before].filter((id) => !ids.includes(id)));
     });
   }, [currentConversation, ancestorKey]);
+  // Opening a chat opens the project it is listed under. Only then: folding
+  // the group again while reading the chat is the person's to do.
+  const currentGroup = groups?.find((group) => group.nodes.some((node) => node.chat.id === currentConversation
+    || ancestors.has(node.chat.id) || node.descendants.some((chat) => chat.id === currentConversation)))?.key;
+  useEffect(() => {
+    if (currentGroup === undefined) return;
+    setFoldedProjects((before) => before.has(currentGroup)
+      ? new Set([...before].filter((key) => key !== currentGroup)) : before);
+  }, [currentConversation, currentGroup]);
+  useEffect(() => { rememberCollapsedProjects(foldedProjects); }, [foldedProjects]);
   useEffect(() => { remember(COLLAPSED_KEY, JSON.stringify([...collapsed])); }, [collapsed]);
   useEffect(() => { remember(FILTER_KEY, filter); }, [filter]);
 
@@ -299,7 +365,7 @@ export function Sidebar({
   // mark, and its pending badge, which is unchanged, says what it waits for.
   const working = (id: string) => busy.has(id) && !waiting.has(id);
 
-  const renderChat = ({ chat, children, descendants }: ChatNode): ReactNode => {
+  const renderChat = ({ chat, children, descendants }: ChatNode, groupKey?: string): ReactNode => {
     const expanded = !collapsed.has(chat.id);
     const workingCount = descendants.filter((child) => working(child.id)).length;
     const unreadCount = descendants.filter((child) => isUnread(child, currentConversation)).length;
@@ -309,8 +375,10 @@ export function Sidebar({
     const isLeaving = leaving.has(chat.id);
     const unread = isUnread(chat, currentConversation);
     const done = isChatDone(chat);
+    const canTick = !leadThreadAgent(chat);
+    const tickLabel = done ? "Mark not done" : "Mark done";
     const project = projectById.get(chat.projectId);
-    const projectInfo = conversationProjectInfo(chat, projectLedger, coordinatorChatKeys, ledgerUnavailable, knownProjects);
+    const projectInfo = projectInfoOf(chat);
     const projectSummary = conversationProjectSummary(
       projectInfo,
       (id, fallback) => projectById.get(id)?.name ?? fallback ?? "Unknown project",
@@ -345,8 +413,20 @@ export function Sidebar({
     // it is a decision of the person's or a failure (`lib/chatWorkflow`).
     const workflowLine = task && attempt ? workerLine(task, attempt) : run ? chatRunLine(workflow, run, pendingView.held) : null;
     const workflowLabel = workflowLine?.text ?? null;
-    const branch = projectInfo.status === "home" ? (attempt?.branch || (parent ? "" : branches[chat.projectId])) : "";
+    // The branch of the one worktree this chat has. A worker shares its chat's.
+    const ownBranch = !parent && chat.cwd ? chatBranches[chat.cwd] ?? "" : "";
+    const branch = ownBranch || (projectInfo.status === "home" ? (attempt?.branch || (parent ? "" : branches[chat.projectId])) : "");
     const projectContext = branch ? `${projectName} | ${branch}` : projectName;
+    // A row whose heading already names its one project has no project line.
+    const headingSaysProject = groupKey !== undefined && groupKey === (projectInfo.status === "home" ? projectInfo.homeProjectId
+      : projectInfo.destinations.length === 1 ? projectInfo.destinations[0].projectId : undefined);
+    // What a row no heading speaks for says of its project, at the head of its
+    // second line. A project that is gone has the "?" tile and says no more.
+    const where = headingSaysProject ? null
+      : projectInfo.status === "home" ? project?.name ?? null
+      : projectInfo.status === "discussion" ? "Discussion"
+      : projectInfo.status === "unknown" ? "Project unknown"
+      : projectInfo.status === "loading" ? "Projects loading…" : null;
     const model = modelFromId(chat.modelId ?? null);
     // Agents mode: a chat handed to a registered agent is named for the agent,
     // not the model it runs on; the model stays in the tooltip.
@@ -415,91 +495,58 @@ export function Sidebar({
               }}>
               <span className="chat-summary">
                 <span className="chat-heading">
-                  {unread && <span className="chat-unread-dot" aria-hidden="true" />}
                   <span className="chat-title">{chat.title}</span>
+                  {done && <span className="chat-done-mark" aria-hidden="true"><CheckIcon /></span>}
+                  {unread && <span className="chat-unread-dot" aria-hidden="true" />}
                   <time className="chat-time" dateTime={new Date(chat.updatedAt).toISOString()} title={new Date(chat.updatedAt).toLocaleString()}>{chatTime(chat.updatedAt)}</time>
                 </span>
-                <span className="chat-snippet">{plainSnippet(snippet)}</span>
-                {/* The ledger answers after the list does, so this line turns
-                    up under a row already drawn: it opens its own height. */}
-                <Arrive inline when={!!workflowLabel}>
-                  <span className="chat-workflow-status" data-tone={workflowLine?.tone ?? undefined} title={workflowLabel ?? undefined}>{workflowLabel}</span>
-                </Arrive>
-                <span className="chat-meta">
-                  {projectInfo.status === "home" ? <span className="chat-project">
-                    <span className="chat-project-name" title={projectContext}>{projectContext}</span>
-                  </span> : <ConversationProjects info={projectInfo} projects={knownProjects} taskCount={!run} />}
+                {/* One second line, always: where (only with no heading to say
+                    it), then the run's status when a run speaks for the row,
+                    else the reply; then whoever the chat is with. */}
+                <span className="chat-line">
+                  {where && <span className="chat-where" title={projectContext}>{where}</span>}
+                  {workflowLabel
+                    ? <span key="status" className="chat-workflow-status" data-tone={workflowLine?.tone ?? undefined} title={workflowLabel}>{workflowLabel}</span>
+                    : <span key="snippet" className="chat-snippet">{plainSnippet(snippet)}</span>}
+                  {ownBranch && <span className="chat-branch" title={`Own worktree, on branch ${ownBranch}`}>
+                    <BranchIcon /><span>{shortBranch(ownBranch)}</span>
+                  </span>}
                   {persona ? (
                     <span className="chat-model chat-persona" title={`${persona.name}${model ? ` · ${model.name} ${model.model}` : ""}`}>
-                      <AgentAvatar name={persona.name} avatar={persona.avatar} id={persona.id ?? persona.name} size={28} removed={persona.removed} decorative />
-                      <span>{persona.name}</span>
+                      <AgentAvatar name={persona.name} avatar={persona.avatar} id={persona.id ?? persona.name} size={14} removed={persona.removed} decorative />
+                      {!ownBranch && <span>{persona.name}</span>}
                     </span>
                   ) : model && (
                     <span className="chat-model" title={`Active model: ${model.name} · ${model.model}`}>
                       <AgentLogo agent={model.agent} size={10} />
-                      <span>{model.model}</span>
+                      {!ownBranch && <span>{model.model}</span>}
                     </span>
                   )}
                 </span>
+                {!headingSaysProject && projectInfo.status === "projects" && <span className="chat-meta">
+                  <ConversationProjects info={projectInfo} projects={knownProjects} taskCount={!run} />
+                </span>}
               </span>
             </ChatPreviewButton>
           )}
           <Arrive when={renaming !== chat.id && pending.length > 0} className="chat-pending-slot">
             <PendingActionBadge className="chat-pending" actions={pending} subject={chat.title} />
+            {/* What the second line said, beside the badge that took its place. */}
+            <span className="chat-pending-rest" data-tone={workflowLine?.tone ?? undefined} aria-hidden="true">{workflowLabel ?? plainSnippet(snippet)}</span>
           </Arrive>
 
-          {/* One slot on the left, answering three questions at once: whose
-              project this is, whether it is running, and whether you are
-              finished with it. They were three separate marks before —
-              a letter tile down in the meta line, a coloured dot and a pin in
-              a 14px gutter — none of them big enough to read and all of them
-              competing for the same corner.
-
-              So the project logo IS the control. A ring runs around it while a
-              turn is in flight; a tick badge sits on it once the chat has been
-              ticked off; and under the pointer the logo gives way to the tick
-              itself, which is what double-tapping does. Nothing moves when it
-              changes: every state is drawn inside the same 30px square.
-              The ring also goes round while the chat's tasks are working,
-              even with the chat itself idle between turns. */}
-          <button className="chat-badge" type="button" aria-pressed={done}
-            title={done ? "Double-click or double-tap to mark not done" : "Double-click or double-tap to mark done"}
-            aria-label={`${done ? "Mark not done" : "Mark done"}: ${chat.title}`}
-            aria-description="Double-click or double-tap. With a keyboard, press Enter or Space."
-            disabled={going || isLeaving || !!leadThreadAgent(chat)}
-            onBlur={() => { badgeTap.current = null; }}
-            onClick={(event) => {
-              event.stopPropagation();
-              const previous = badgeTap.current;
-              badgeTap.current = null;
-              // Touch browsers need not emit dblclick. Count clicks on the
-              // same badge; detail 0 preserves keyboard and assistive activation.
-              if (event.detail === 0 || (previous?.chatId === chat.id && event.timeStamp - previous.at <= 500)) {
-                toggleDone(chat);
-              } else {
-                badgeTap.current = { chatId: chat.id, at: event.timeStamp };
-              }
-            }}>
-            <ConversationProjectAvatar info={projectInfo} projects={knownProjects} />
-            {/* Three strokes on one path, all of them always rendered and
-                transparent at rest: a ring that appeared by mounting would
-                arrive a frame late and jump. The track is the still ring; the
-                snake and the pellet only have a colour while a turn or a
-                task is in flight. */}
-            <svg className="chat-badge-ring" viewBox="0 0 32 32" aria-hidden="true">
-              <rect className="chat-badge-track" x="1" y="1" width="30" height="30" rx="8" />
-              <rect className="chat-badge-snake" x="1" y="1" width="30" height="30" rx="8" />
-              <rect className="chat-badge-pellet" x="1" y="1" width="30" height="30" rx="8" />
-            </svg>
-            <span className="chat-badge-tick" aria-hidden="true"><TickIcon done={done} /></span>
-            {done && <span className="chat-badge-check" aria-hidden="true"><CheckIcon /></span>}
-            {chat.pinned && <span className="chat-badge-pin" aria-hidden="true"><PinIcon /></span>}
-          </button>
+          {/* Ticking a chat off: beside "⋯" for a pointer or a keyboard, and in
+              that menu for everyone. The project's icon used to be this
+              control; the heading over the rows carries the icon now. */}
+          {renaming !== chat.id && canTick && <button className="chat-tick" type="button" aria-pressed={done}
+            title={tickLabel} aria-label={`${tickLabel}: ${chat.title}`} disabled={going || isLeaving}
+            onClick={() => toggleDone(chat)}><TickIcon done={done} /></button>}
           {renaming !== chat.id && <SidebarMenu className="chat-actions-trigger"
             label={`Actions for ${chat.title}`} open={actionsId === chat.id}
             onOpenChange={(open) => setActionsId(open ? chat.id : null)} disabled={isLeaving}
             icon={going ? <DeleteCountdownIcon ms={deleteMs} /> : undefined}
             items={[
+              ...(canTick ? [{ id: "done", label: tickLabel, icon: <TickIcon done={done} />, disabled: going, onSelect: () => toggleDone(chat) }] : []),
               { id: "rename", label: "Rename chat", icon: <PencilIcon />, disabled: going, onSelect: () => setRenaming(chat.id) },
               { id: "pin", label: chat.pinned ? "Unpin chat" : "Pin chat", icon: <PinIcon />, disabled: going, onSelect: () => onPin(chat.id) },
               ...(attempt && onArchiveWorker ? [{ id: "archive", label: archived ? "Restore worker" : "Archive worker", icon: <ArchiveIcon />,
@@ -529,12 +576,57 @@ export function Sidebar({
         {hasChildren && (
           <div id={childListId} hidden={!expanded}>
             {expanded && otherChildren.length > 0 && <ul className="chat-children" aria-label={`Agent chats for ${chat.title}`}>
-              {otherChildren.map(renderChat)}
+              {otherChildren.map((child) => renderChat(child, groupKey))}
             </ul>}
           </div>
         )}
       </AnimatedChatRow>
     );
+  };
+
+  const toggleProject = (key: string) => setFoldedProjects((before) => {
+    const next = new Set(before);
+    if (!next.delete(key)) next.add(key);
+    return next;
+  });
+
+  // One button for every listed project: it folds them while any is open, and
+  // opens them once none is. A project that is not listed keeps its own state.
+  const anyOpen = !!groups?.some((group) => !foldedProjects.has(group.key));
+  const toggleAllProjects = () => setFoldedProjects((before) => {
+    const next = new Set(before);
+    for (const { key } of groups ?? []) {
+      if (anyOpen) next.add(key);
+      else next.delete(key);
+    }
+    return next;
+  });
+  const allLabel = anyOpen ? "Collapse all projects" : "Expand all projects";
+
+  // Counted in rows, as the heading counts them: a chat whose task chats are
+  // working is one working chat.
+  const hiddenIn = (nodes: readonly ChatNode[]): HiddenChats => {
+    const total = { waiting: 0, working: 0, unread: 0 };
+    for (const { chat, descendants } of nodes) {
+      const chats = [chat, ...descendants];
+      if (pendingView.forRow(chat.id).length > 0) total.waiting += 1;
+      if (chats.some((item) => working(item.id))
+        || workingTaskCount(chatSnapshot(orchestration, `chat:${chat.id}`), pendingView.held) > 0) total.working += 1;
+      if (chats.some((item) => isUnread(item, currentConversation))) total.unread += 1;
+    }
+    return total;
+  };
+
+  const renderGroup = ({ key, nodes }: ChatProjectGroup): ReactNode => {
+    const project = projectById.get(key);
+    const open = !foldedProjects.has(key);
+    const listId = `chat-group-${key || "other"}`;
+    return <div className="chat-group" key={key}>
+      <ChatProjectGroupHead groupKey={key} name={key === OTHER_CHATS ? "Other chats" : project?.name ?? "Unknown project"}
+        project={project} color={project && projectColor(project)} branch={branches[key]} count={nodes.length} open={open} listId={listId}
+        hidden={open ? NOTHING_HIDDEN : hiddenIn(nodes)} onToggle={() => toggleProject(key)} />
+      <GroupRows id={listId} open={open} rows={() => nodes.map((node) => renderChat(node, key))} />
+    </div>;
   };
 
   const closeArchived = () => { setShowArchived(false); setKeptMarked(new Set()); };
@@ -607,20 +699,26 @@ export function Sidebar({
           <div ref={chatList} className={`task-chat-content${listed === "entering" ? " enter-fade" : ""}`}>
             {pinnedNodes.length > 0 && <section className="sidebar-chat-section" aria-labelledby="sidebar-pinned-heading">
               <h2 id="sidebar-pinned-heading" className="sidebar-section-heading">Pinned</h2>
-              <ul className="chat-list task-chat-list">{pinnedNodes.map(renderChat)}</ul>
+              <ul className="chat-list task-chat-list">{pinnedNodes.map((node) => renderChat(node))}</ul>
             </section>}
             {/* The heading stays whenever there are chats, even with nothing
                 under it: it carries the only way to change the view. */}
             <section className="sidebar-chat-section" aria-labelledby="sidebar-recent-heading">
-              <div className="sidebar-section-head">
+              <div className="sidebar-section-head" {...headLabel.handlers}>
                 <h2 id="sidebar-recent-heading" className="sidebar-section-heading">{showArchived ? "Archived workers" : "Recent"}</h2>
+                {groups && groups.length > 1 && <button type="button" className="sidebar-fold-all" data-icon-action
+                  aria-label={allLabel} title={allLabel} onClick={toggleAllProjects}><FoldAllIcon open={anyOpen} /></button>}
                 <SidebarMenu className="sidebar-filter-trigger"
                   label={`Show chats: ${recentLabel}`}
                   open={filterOpen} onOpenChange={setFilterOpen}
                   icon={<><span>{recentLabel}</span><ChevronIcon /></>}
                   items={recentMenu} />
+                {headLabel.label}
               </div>
-              {recentNodes.length > 0 ? <ul className="chat-list task-chat-list">{recentNodes.map(renderChat)}</ul> : emptyRecent()}
+              {recentNodes.length === 0 ? emptyRecent() : groups ? groups.map(renderGroup)
+                // Flat because the groups are on their way: a row drawn as it
+                // will be under its heading does not change height then.
+                : <ul className="chat-list task-chat-list">{recentNodes.map((node) => renderChat(node, showArchived ? undefined : node.chat.projectId))}</ul>}
             </section>
           </div>
         ) : (
@@ -671,10 +769,8 @@ export function Sidebar({
   }
 }
 
-/** What double-tapping the logo will do: an empty ring, or a ticked one to take the
- *  tick back. A ring rather than a box because the logo behind it is already
- *  square, and a stroke rather than a fill — the accent is a tint here, never
- *  a block of colour. */
+/** Ticking a chat off: an empty ring, or a ticked one to take the tick back. A
+ *  stroke rather than a fill — the accent is a tint here, never a block. */
 function TickIcon({ done }: { done: boolean }) {
   return <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor"
     strokeWidth={done ? 2.4 : 1.8} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -683,8 +779,8 @@ function TickIcon({ done }: { done: boolean }) {
   </svg>;
 }
 
-/** The small mark left ON the logo of a chat already ticked off — what says so
- *  when the pointer is somewhere else entirely. */
+/** What says a chat is ticked off when the pointer is somewhere else: a small
+ *  mark before its time. */
 function CheckIcon() {
   return <svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor"
     strokeWidth="4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -731,12 +827,27 @@ function AnimatedChatRow({ id, entering, leaving, push, children }: { id: string
   </li>;
 }
 
+/** One project's rows, sliding shut and open under its heading. `rows` is
+ *  asked only while they are drawn: a folded project costs nothing. */
+function GroupRows({ id, open, rows }: { id: string; open: boolean; rows: () => ReactNode }) {
+  const { box, drawn } = useFoldMotion(open);
+  return <div ref={box} className="chat-group-rows">
+    <ul id={id} className="chat-list task-chat-list" hidden={!drawn} inert={!open}>{drawn && rows()}</ul>
+  </div>;
+}
+
 function SearchIcon() { return <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7" /><path d="m20 20-4-4" /></svg>; }
 function CollapseIcon() { return <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2" /><path d="M9 4v16M15 10l-2 2 2 2" /></svg>; }
 function NewChatIcon() { return <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M20 12.5V18a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h5.5" /><path d="m12 12 7.5-7.5a2.12 2.12 0 0 1 3 3L15 15l-4 1 1-4Z" /></svg>; }
 function ArchiveIcon() { return <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M4 7h16" /><path d="M6 7v12h12V7" /><path d="M3 4h18v3H3z" /><path d="M10 11h4" /></svg>; }
 function TrashIcon() { return <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M3 6h18" /><path d="M8 6V4h8v2" /><path d="m6 6 1 14h10l1-14" /><path d="M10 10v6M14 10v6" /></svg>; }
 function PinIcon() { return <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M12 17v5" /><path d="M5 17h14v-1.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V6h1a2 2 0 0 0 0-4H8a2 2 0 0 0 0 4h1v4.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24Z" /></svg>; }
+/** Two chevrons that meet to fold and part to open: what a press will do. */
+function FoldAllIcon({ open }: { open: boolean }) {
+  return <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <path d={open ? "m7 4 5 5 5-5M7 20l5-5 5 5" : "m7 9 5-5 5 5M7 15l5 5 5-5"} />
+  </svg>;
+}
 function ChevronIcon() { return <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>; }
 function SettingsIcon() { return <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3" /><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.6 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.6a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" /></svg>; }
 function AgentsIcon() { return <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><rect x="9" y="3" width="6" height="5" rx="1" /><rect x="3" y="16" width="6" height="5" rx="1" /><rect x="15" y="16" width="6" height="5" rx="1" /><path d="M12 8v4M6 16v-2h12v2" /></svg>; }

@@ -566,6 +566,8 @@ pub fn chat_forget_impl(manager: &ChatManager, key: String) -> Result<(), String
     manager.revoke_launch(&key);
     let scheduled_ids = manager.auto_resumes.session_ids(&key);
     chat_stop_impl(manager, key.clone())?;
+    #[cfg(test)]
+    crate::test_hook::reach("forget.stopped");
     // A cleared chat starts over: no switch waits and no history is owed.
     manager.forget_runtime(&key);
     let mut ids = Vec::new();

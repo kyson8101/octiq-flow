@@ -335,6 +335,24 @@ impl ChatManager {
         self.start_context(key).and_then(|start| start.access)
     }
 
+    /// Let go of `key`'s queue and write no line about what was in it.
+    pub(crate) fn test_drop_queued(&self, key: &str) {
+        self.take_all_queued_turns(key);
+    }
+
+    /// Whether the queue and the carried mark are both held right now.
+    pub(crate) fn test_queue_is_held(&self) -> bool {
+        self.queued_turns.try_lock().is_err() && self.handoffs.try_lock().is_err()
+    }
+
+    /// Make `turn_id` the first prompt the stand-in under `key` still holds.
+    pub(crate) fn test_hold_first_turn(&self, key: &str, turn_id: &str) {
+        let session = self.sessions.lock().unwrap().get(key).cloned().unwrap();
+        let mut session = session.lock().unwrap();
+        session.first_turn_held = true;
+        session.user_turn_id = Some(turn_id.into());
+    }
+
     /// The process under `key`, to ask after once the chat has let go of it.
     pub(crate) fn test_child(&self, key: &str) -> TestChild {
         TestChild(self.sessions.lock().unwrap().get(key).cloned().unwrap())

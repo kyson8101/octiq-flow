@@ -67,11 +67,13 @@ export const notKnown = (hold: ChatHold | null | undefined): hold is "unknown" |
  *  - an auto-mode refusal the agent carried on past (`folded`) stopped
  *    nothing, and a safety-check outage did not judge the call: the agent
  *    goes on either way;
+ *  - a card the host stored for later (`durable`): the call that raised it
+ *    has returned;
  *  - an answer that could not be delivered, and a handover to confirm, are
  *    not something a running tool call is blocked on. */
 function parks(action: PendingAction, folded: ReadonlySet<string>): { chat: string; wait: ChatWait } | null {
   if (!action.chatId || action.cardMissing) return null;
-  if (action.kind === "permission" || action.kind === "cleanup") return { chat: action.chatId, wait: "approval" };
+  if ((action.kind === "permission" && !action.durable) || action.kind === "cleanup") return { chat: action.chatId, wait: "approval" };
   if (action.kind === "question") return { chat: action.chatId, wait: "answer" };
   if (action.kind === "safety" && !folded.has(action.key)) return { chat: action.chatId, wait: "answer" };
   return null;

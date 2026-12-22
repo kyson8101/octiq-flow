@@ -2204,6 +2204,9 @@ fn worker_chat_mutations_are_rejected_before_any_side_effect() {
         orchestrations: store.clone(),
         ptys: Arc::new(crate::pty::PtyManager::default()),
         handovers: crate::handover::Wiring::scratch(),
+        proposals: std::sync::Arc::new(crate::review_proposals::Proposals::at(
+            crate::profile::profile_dir(),
+        )),
     };
     let commands = [
         "chat_start",

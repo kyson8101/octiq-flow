@@ -201,6 +201,8 @@ fn only_the_coordinator_confirms_the_current_proposal_with_its_own_verdict() {
     );
     let held = current(&store, &run, &attempt);
     assert_eq!(held.status, AttemptStatus::Completed);
+    // The confirmed verdict stays with the attempt it judged.
+    assert_eq!(held.verdict, Some(Verdict::Fail));
     assert!(held.files_modified.is_empty());
     let proposal_after = held.proposed_report.unwrap();
     assert_eq!(proposal_after.confirmed_by.as_deref(), Some("chat:master"));

@@ -2329,6 +2329,9 @@ fn cleared_then_written_to(chat: &str) {
         orchestrations: Arc::new(OrchestrationStore::default()),
         ptys: Arc::new(crate::pty::PtyManager::default()),
         handovers: crate::handover::Wiring::scratch(),
+        proposals: std::sync::Arc::new(crate::review_proposals::Proposals::at(
+            crate::profile::profile_dir(),
+        )),
     };
     crate::dispatch::dispatch(&services, "chat_forget", json!({ "key": chat })).unwrap();
     let said = json!({ "type": "assistant", "message": { "content": "After the clear" } });

@@ -278,6 +278,8 @@ import { modelHandoff } from "./lib/modelHandoff";
 import { filterVisibleChatNotices, shouldShowChatStatus } from "./lib/chatStatus";
 import { workingSurface } from "./lib/liveRow";
 import { useProjectBranches } from "./lib/useProjectBranches";
+import { useChatBranches } from "./lib/useChatBranches";
+import { projectPrimaryPaths } from "./lib/projectGit";
 import { useCommandCatalog } from "./lib/useCommandCatalog";
 import { FocusFontSizeControl, FocusModeButton, focusFontStyle, useFocusFontSize, useFocusMode } from "./components/FocusMode";
 import {
@@ -2057,6 +2059,8 @@ export default function App() {
   );
   const { commands, codexSkillsStatus, loadCodexSkills } = useCommandCatalog({ chats, meta, agent: choice.agent, projectId, project });
   const taskList = useMemo(() => byTask(conversations), [conversations]);
+  const checkoutPaths = useMemo(() => projectPrimaryPaths([...workspaces, ...shelved]), [workspaces, shelved]);
+  const chatBranches = useChatBranches(conn, conversations, checkoutPaths, chatParents);
   const searchChats = useCallback(
     (query: string) => bridge.invoke<ChatSearchHit[]>("chat_search", { query, limit: 50 }),
     [],
@@ -5342,6 +5346,7 @@ export default function App() {
           });
         }}
         branches={projectBranches}
+        chatBranches={chatBranches}
         onResize={isMobile ? undefined : nav.startDrag}
         onCollapse={isMobile ? undefined : () => {
           showNav(false);
@@ -5592,6 +5597,7 @@ export default function App() {
             onOpenBeside={workerChat && conversationId && !focusMode && canOpenBeside(keyFor(conversationId))
               ? () => openBeside(keyFor(conversationId)) : undefined}
             besideTitle={openRecord?.title}
+            chatTitle={openRecord?.title}
             readOnly={workerChat}
             pendingApprovals={pendingApprovals}
             onView={showWorkflowView} />}

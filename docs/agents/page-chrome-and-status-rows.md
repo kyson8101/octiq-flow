@@ -10,8 +10,10 @@ page is a row of its own under it, and on a desktop plan usage is a third
 against desktop (`lib/media` `MOBILE`), never the operating system: a
 narrow Windows window gets the phone's layout.
 
-- **The top bar** (48px): the project, the title and the status. A run's
-  title may wrap to two lines there. No action of the page is in it. One
+- **The top bar** (48px): the project, the title and the status. The
+  title is the chat's own name, as the chat list has it, on one line; a
+  mission's objective is written for the agent and is behind the arrow beside
+  the name (`ChatWorkflowBar`, `RunTitle`). No action of the page is in it. One
   entry is at its end on every page and width: what is waiting on the person
   (`WaitingEntry`, `docs/agents/action-drawer.md`). It is there because it is
   about all chats and not about the page; do not add another. Two more things
@@ -22,6 +24,10 @@ narrow Windows window gets the phone's layout.
   `components/ActionIcon`, with any count badge kept. The original action
   words stay in `aria-label`; no visible label is needed.
   An icon-only button keeps its detailed wording in `title`; `aria-description` never substitutes for `title`.
+  That `title` is what `HoverLabel` shows under the button when a mouse rests
+  on it or the keyboard reaches it; it takes the attribute off meanwhile, so
+  the browser does not say it a second time. `Complete` is always `--ok` and
+  `Delete` always `--danger`, in the row and behind More.
   Desktop targets are 28px; phone and coarse-pointer targets are 44px.
   Inline prose file actions are an exception: use 20px icon-only boxes, hide their `.action-label` only in touch mode, and keep hit areas within their own line box without covering neighbouring text, links or actions, including wrapped lines.
   `Tasks`, `Git`, `Focus`, `New task`, `Details`, `Agents`, `Pinned`,
@@ -113,6 +119,23 @@ top, or by the keyboard, whose focus scrolls it into view the native way.
 It used to come back over the rows on every upward scroll
 (`lib/mobileMenuScroll`, removed). On a desktop the menu stays put above
 the list and only the list scrolls, as before.
+
+**A row of the chat list carries no project icon.** The project's heading
+does, once for all its rows. What the icon's slot used to say is said
+elsewhere: work in flight is the title itself, breathing with a wave of `--ok`
+through it (`title-wave`, `title-breath` in `ChatList.css`; one steady colour
+under reduced motion), done is a small tick before the time, and ticking a chat
+off is a button beside "⋯" for a pointer and an item in that menu for everyone.
+The title is the only thing in the column that keeps moving; do not add
+another. A chat with a worktree of its own names that branch on its second line
+(`lib/chatBranches`), where the agent's name would be; one that works in the
+project's checkout does not, because the heading names that. Projects stand in the person's own order and never move by activity.
+
+**Small answers to a hand are in `lib/touchMotion`**: a pressed button dips
+(one listener for the whole app), the highlight glides to the chat picked, the
+transcript that opens fades in, a project's chats slide shut and open. They
+ease out with no overshoot in 90 to 220 ms, nothing waits for them, and reduced
+motion goes straight to the end state.
 
 **A chat ticked done while Active lists it is pushed out by a robot**
 (`lib/donePush`, `components/DonePushRobot`, `DonePush.css`). Done is recorded

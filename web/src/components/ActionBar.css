@@ -113,7 +113,12 @@
 
 .actionbar .actionbar-item > .icon-btn:disabled { opacity: 0.45; cursor: default; }
 .actionbar .actionbar-item > .icon-btn:disabled:hover { background: transparent; color: var(--fg-2); }
-.actionbar .actionbar-item > .topbar-delete:is(:hover, .is-going) { color: var(--danger); }
+/* The two that end a chat are told apart at a glance, in the row and behind
+   More: finished well is green, thrown away is red. */
+.actionbar .complete-chat.complete-chat:is(:not(:disabled), :hover) { color: var(--ok); }
+.actionbar .topbar-delete.topbar-delete:is(:not(:disabled), :hover) { color: var(--danger); }
+.actionbar .complete-chat.complete-chat:hover:not(:disabled) { background: color-mix(in srgb, var(--ok) 14%, transparent); }
+.actionbar .topbar-delete.topbar-delete:hover:not(:disabled) { background: color-mix(in srgb, var(--danger) 14%, transparent); }
 
 .actionbar .actionbar-row > .actionbar-item svg,
 .actionbar .actionbar-row > .mobile-actions > .mobile-actions-trigger > svg {

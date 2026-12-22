@@ -50,6 +50,9 @@ pub struct Services {
     pub ptys: Arc<PtyManager>,
     /// Where handovers are kept and what starts their chats (`handover.rs`).
     pub handovers: crate::handover::Wiring,
+    /// The cards a weekly review raised, kept until the person answers
+    /// (`review_proposals.rs`).
+    pub proposals: Arc<crate::review_proposals::Proposals>,
 }
 
 /// The schedule lives in the profile folder itself, not beside the chats.
@@ -104,6 +107,9 @@ impl Services {
             orchestrations,
             ptys: Arc::new(PtyManager::default()),
             handovers: crate::handover::Wiring::profile(),
+            proposals: Arc::new(crate::review_proposals::Proposals::at(
+                crate::profile::profile_dir(),
+            )),
         };
         // What a Stop or an answer could not record is written once the
         // profile folder is back (`settle_owed`).
@@ -632,6 +638,9 @@ impl Services {
             orchestrations,
             ptys: Arc::new(PtyManager::default()),
             handovers: crate::handover::Wiring::scratch(),
+            proposals: Arc::new(crate::review_proposals::Proposals::at(
+                crate::profile::profile_dir(),
+            )),
         }
     }
 }
@@ -677,6 +686,9 @@ pub fn settle_owed(svc: &Services) -> Vec<&'static str> {
     if svc.chats.usage.settle().is_err() {
         owed.push(crate::agent_usage::OWED);
     }
+    if svc.proposals.settle().is_err() {
+        owed.push(crate::review_proposals::OWED);
+    }
     owed
 }
 
@@ -691,6 +703,9 @@ fn owed(svc: &Services) -> Vec<&'static str> {
     }
     if crate::worktree_lifespan::owes() {
         owed.push(crate::worktree_lifespan::OWED);
+    }
+    if svc.proposals.owes() {
+        owed.push(crate::review_proposals::OWED);
     }
     owed
 }
@@ -714,6 +729,8 @@ fn start_owed_saves(svc: Services) {
             // And what could not be STARTED while the folder was away: the
             // first message of each queue a Stop left waiting.
             crate::agent_chat::start_waiting_queues(&svc.chats);
+            // The answers to kept cards that have not reached their chat yet.
+            crate::review_proposals::deliver(&svc);
             if owed != still {
                 if owed.is_empty() {
                     println!("[unsaved] everything that was owed is on disk now");
@@ -1126,6 +1143,13 @@ pub fn dispatch(svc: &Services, cmd: &str, args: Value) -> Result<Value, String>
         "chat_complete" => {
             crate::profile::available()?;
             let key: String = arg(&args, "chatKey")?;
+            // A completed chat leaves the list, and its cards with it.
+            let waiting = svc.proposals.waiting_in(&key)?;
+            if waiting > 0 {
+                return Err(format!(
+                    "This chat has {waiting} proposal card(s) waiting for your answer. Answer them first."
+                ));
+            }
             let text = completion_wrap_up(svc, &key)?;
             if let Some(completing) =
                 crate::agent_chat::chat_complete_impl(&svc.chats, &key, &text)?
@@ -1492,7 +1516,9 @@ pub fn dispatch(svc: &Services, cmd: &str, args: Value) -> Result<Value, String>
         "chat_index_restore" => to_value(crate::agent_chat::chat_index_restore(arg(&args, "id")?)),
         "chat_forget" => {
             let key: String = arg(&args, "key")?;
-            crate::agent_chat::chat_forget_impl(&svc.chats, key)?;
+            svc.proposals.clearing(&key, || {
+                crate::agent_chat::chat_forget_impl(&svc.chats, key.clone())
+            })?;
             Ok(Value::Null)
         }
         "media_comments_list" => {
@@ -1579,7 +1605,13 @@ pub fn dispatch(svc: &Services, cmd: &str, args: Value) -> Result<Value, String>
         // connects: a permission is announced once, over a broadcast with no
         // replay, so without this a reload lost the card and left the agent
         // waiting out its timeout on a question nobody could still see.
-        "permission_pending" => Ok(json!(crate::permission::pending())),
+        "permission_pending" => {
+            let mut pending = crate::permission::pending();
+            // And the kept cards, which no call is waiting on.
+            let listed = crate::chat_index::listed_ids().ok();
+            pending.extend(svc.proposals.cards(listed.as_ref()));
+            Ok(json!(pending))
+        }
         // Answering a question an agent is currently blocked on.
         "permission_decide" => {
             let id: String = arg(&args, "id")?;
@@ -1590,6 +1622,11 @@ pub fn dispatch(svc: &Services, cmd: &str, args: Value) -> Result<Value, String>
                 .get("remember")
                 .and_then(serde_json::Value::as_bool)
                 .unwrap_or(false);
+            // A kept card is answered from its stored proposal, and never
+            // remembered: the next proposal asks again.
+            if id.starts_with(crate::review_proposals::ID_PREFIX) {
+                return Ok(json!(crate::review_proposals::decide(svc, &id, decision)?));
+            }
             Ok(json!(crate::permission::decide(&id, decision, remember)))
         }
 

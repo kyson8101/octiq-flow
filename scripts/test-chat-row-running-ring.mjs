@@ -1,17 +1,19 @@
-// App-shell regression for the running ring round a chat row's project logo.
+// App-shell regression for the running mark of a chat row: its title breathes
+// and a wave of colour travels through it. (It was a ring round the project's
+// logo, which the rows no longer carry; the file keeps its name.)
 // The socket is mocked, but every frame goes through App.tsx, the tab's one
 // orchestration feed and the Sidebar, and host events arrive the way the real
 // server sends them.
 //
 // A main chat sits idle between turns while its workers run. Its row used to
-// look exactly like a finished one; now the logo's ring goes round for as long
-// as one of ITS tasks is executing. This checks, at 1440, 430 and 375 wide:
+// look exactly like a finished one; now its title is lit for as long as one of
+// ITS tasks is executing. This checks, at 1440, 430 and 375 wide:
 //   * only that row moves — a finished chat in the same project, a run with
 //     only queued work and a worker parked on a decision all keep still;
-//   * a pinned main chat gets the ring too;
-//   * the ring follows `orchestration-changed` both ways, with no polling;
+//   * a pinned main chat's title is lit too;
+//   * the mark follows `orchestration-changed` both ways, with no polling;
 //   * the row does not change size, and nothing scrolls sideways;
-//   * with reduced motion the ring is lit whole and nothing moves.
+//   * with reduced motion the title is one steady colour and nothing moves.
 import assert from "node:assert/strict";
 import { mkdir, mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -103,7 +105,7 @@ function resultFor(request) {
     case "chat_list": return [];
     case "chat_activity": return [];
     case "chat_queue_state": return { live: false, queuedTurnIds: [] };
-    case "orchestration_snapshot": return snapshot;
+    case "orchestration_snapshot": case "orchestration_summary": case "orchestration_run_detail": return snapshot;
     case "permission_pending": return [];
     case "memory_usage": return { totalMb: 0, procs: 0, rows: [] };
     case "usage_summary": return {};
@@ -121,9 +123,17 @@ const row = (page, title) => page.locator(".sidebar .chat").filter({ has: page.l
 const running = async (page, title) => (await row(page, title).getAttribute("class")).split(/\s+/).includes("is-tasks-running");
 const box = async (page, title) => {
   const r = row(page, title);
-  const [rowBox, badge] = await Promise.all([r.boundingBox(), r.locator(".chat-badge").boundingBox()]);
-  return { height: rowBox.height, badge };
+  // Rows on their way to a place are not in it yet: only the wave may be going.
+  await page.waitForFunction(() => document.getAnimations().every((each) => each.playState !== "running"
+    || each.effect?.getComputedTiming().iterations === Infinity));
+  const [rowBox, words] = await Promise.all([r.boundingBox(), r.locator(".chat-title").boundingBox()]);
+  const whole = (each) => Object.fromEntries(Object.entries(each).map(([side, value]) => [side, Math.round(value)]));
+  return { height: Math.round(rowBox.height), title: whole(words) };
 };
+const look = (page, title) => row(page, title).locator(".chat-title").evaluate((el) => {
+  const style = getComputedStyle(el);
+  return { animation: style.animationName, color: style.color };
+});
 async function waitFor(page, check, what) {
   for (let index = 0; index < 100; index += 1) {
     if (await check()) return;
@@ -188,25 +198,20 @@ try {
     assert.equal(await page.locator(".sidebar .chat.is-busy").count(), 0);
     const label = await row(page, "Agent levels and experience").locator(".chat-btn").getAttribute("aria-label");
     assert.match(label, /, 1 task running/, `accessible status: ${label}`);
-    const snake = row(page, "Agent levels and experience").locator(".chat-badge-snake");
-    assert.equal(await snake.evaluate((el) => getComputedStyle(el).animationName), "chat-badge-snake");
-    assert.equal(await row(page, "Compact mobile agent welcome").locator(".chat-badge-snake")
-      .evaluate((el) => getComputedStyle(el).animationName), "none", "a still row runs no animation");
-    // The logo under the ring is still the project's own tile.
-    assert.equal(await row(page, "Agent levels and experience").locator(".chat-badge .project-avatar-text").innerText(),
-      await row(page, "Compact mobile agent welcome").locator(".chat-badge .project-avatar-text").innerText());
+    assert.equal((await look(page, "Agent levels and experience")).animation, "title-wave, title-breath");
+    assert.equal((await look(page, "Compact mobile agent welcome")).animation, "none", "a still row runs no animation");
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
     await page.locator(".sidebar").screenshot({ path: join(artifacts, "desktop-1440-running.png") });
 
     // ── Live, both ways, from events alone.
     const before = await box(page, "Agent levels and experience");
-    const reads = () => calls.filter((call) => call.cmd === "orchestration_snapshot").length;
+    const reads = () => calls.filter((call) => /^orchestration_(snapshot|summary|run_detail)$/.test(call.cmd)).length;
     const readsBefore = reads();
     send("orchestration-changed", { attemptId: "a-xp", execution: { state: "awaiting_report", retryCount: 0 } });
     await waitFor(page, async () => !(await running(page, "Agent levels and experience")), "the ring to stop");
     assert.equal(reads(), readsBefore, "an execution patch needs no ledger read");
     const after = await box(page, "Agent levels and experience");
-    assert.deepEqual(after, before, "the row keeps its size and the badge its place when the ring stops");
+    assert.deepEqual(after, before, "the row keeps its size and the title its place when the wave stops");
     await page.locator(".sidebar").screenshot({ path: join(artifacts, "desktop-1440-stopped.png") });
     send("orchestration-changed", { attemptId: "a-xp", execution: { state: "executing", retryCount: 0 } });
     await waitFor(page, () => running(page, "Agent levels and experience"), "the ring to start again");
@@ -232,17 +237,15 @@ try {
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, `${width}: no sideways scroll`);
       const lit = await box(page, "Agent levels and experience");
       const still = await box(page, "Compact mobile agent welcome");
-      assert.equal(lit.badge.width, still.badge.width, `${width}: the ring draws inside the badge`);
-      assert.equal(lit.badge.height, still.badge.height);
-      const r = row(page, "Agent levels and experience");
-      const snake = await r.locator(".chat-badge-snake").evaluate((el) => getComputedStyle(el).animationName);
-      const track = await r.locator(".chat-badge-track").evaluate((el) => getComputedStyle(el).stroke);
+      assert.equal(lit.height, still.height, `${width}: a running row is no taller`);
+      assert.equal(lit.title.height, still.title.height);
+      const mark = await look(page, "Agent levels and experience");
       if (reducedMotion === "reduce") {
-        assert.equal(snake, "none", `${width}: nothing moves with reduced motion`);
-        assert.notEqual(track, "none", `${width}: the whole ring is lit instead`);
-        assert.doesNotMatch(track, /rgba\(.*, 0\)|transparent/, `${width}: lit track ${track}`);
+        assert.equal(mark.animation, "none", `${width}: nothing moves with reduced motion`);
+        assert.notEqual(mark.color, (await look(page, "Compact mobile agent welcome")).color, `${width}: the whole title is lit instead`);
+        assert.doesNotMatch(mark.color, /rgba\(.*, 0\)|transparent/, `${width}: a lit title is ink, not a hole: ${mark.color}`);
       } else {
-        assert.equal(snake, "chat-badge-snake", `${width}: the snake goes round`);
+        assert.equal(mark.animation, "title-wave, title-breath", `${width}: the title is lit`);
       }
       await page.screenshot({ path: join(artifacts, `phone-${width}-${reducedMotion}.png`) });
       await context.close();

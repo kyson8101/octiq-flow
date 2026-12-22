@@ -119,7 +119,7 @@ describe("task-oriented Sidebar", () => {
       conversations: [chat("cto", "p2")], orchestration: ledger,
       coordinatorChatKeys: new Set(["chat:cto"]),
     });
-    expect(out).toContain('aria-label="Work projects: octiq-flow, 2 tasks"');
+    expect(out).toContain('data-row="group:p1"');
     expect(out).toContain('aria-label="Task cto, octiq-flow, 2 tasks');
     expect(out).toContain('--chat-project-color:#12ab34');
     expect(out).toContain('project-avatar-text">OF</span>');
@@ -166,15 +166,81 @@ describe("task-oriented Sidebar", () => {
     expect(loading).not.toContain(">General</span>");
   });
 
-  it("shows the checked-out branch beside the project name", () => {
-    const out = html({
-      conversations: [chat("a"), chat("b", "p2")],
-      branches: { p1: "feature/chat-list-branch", p2: "" },
-    });
-    expect(out).toContain('title="octiq-flow | feature/chat-list-branch">octiq-flow | feature/chat-list-branch</span>');
+  it("says the branch on the project's heading, and names the project on a row only where no heading does", () => {
+    const branches = { p1: "feature/chat-list-branch", p2: "" };
+    const out = html({ conversations: [chat("a"), chat("b", "p2")], branches });
+    expect(out).toContain('aria-label="octiq-flow, branch feature/chat-list-branch, 1 chat"');
+    expect(out).toContain('aria-label="starfall-social, 1 chat"');
     expect(out).toContain('aria-label="Task a, octiq-flow, branch feature/chat-list-branch"');
-    expect(out).toContain('title="starfall-social">starfall-social</span>');
-    expect(out).not.toContain("starfall-social | ");
+    expect(out).not.toContain("chat-where");
+    // Pinned mixes projects under one heading, so its rows name theirs.
+    expect(html({ conversations: [{ ...chat("a"), pinned: true }], branches }))
+      .toContain('class="chat-where" title="octiq-flow | feature/chat-list-branch">octiq-flow</span>');
+  });
+
+  it("keeps a waiting row's reply beside its badge", () => {
+    const asks = [{ kind: "question" } as unknown as PendingAction];
+    const out = html({ conversations: [{ ...chat("a"), latestResponse: "Which port?" }] },
+      { ...NO_PENDING_ACTIONS, forRow: () => asks });
+    expect(out).toContain('class="chat-pending-rest" aria-hidden="true">Which port?</span>');
+  });
+
+  describe("project groups", () => {
+    afterEach(() => { vi.unstubAllGlobals(); });
+    const fold = (...keys: string[]) => vi.stubGlobal("localStorage", {
+      getItem: (key: string) => key === "octiq.chat.collapsed-projects" ? JSON.stringify(keys) : null,
+      setItem: () => {}, removeItem: () => {},
+    });
+    const headings = (out: string) => [...out.matchAll(/class="chat-group-toggle"[^>]*aria-label="([^"]*)"/g)].map((match) => match[1]);
+
+    it("lists a chat under the project of its heading, and gives no heading to a project with nothing listed", () => {
+      const out = html({
+        projects: [...projects, { id: "p3", name: "quiet" }],
+        conversations: [chat("b", "p2"), chat("a"), chat("c", "p2"), { ...chat("d", "p3"), doneAt: 5 }],
+      });
+      expect(headings(out)).toEqual(["octiq-flow, 1 chat", "starfall-social, 2 chats"]);
+      const order = ['data-row="group:p1"', 'data-row="a"', 'data-row="group:p2"', 'data-row="b"', 'data-row="c"'].map((mark) => out.indexOf(mark));
+      expect(order.every((at) => at > 0)).toBe(true);
+      expect([...order].sort((a, b) => a - b)).toEqual(order);
+    });
+
+    it("groups at once on a page load, by where each chat was last listed", () => {
+      vi.stubGlobal("localStorage", {
+        getItem: (key: string) => key === "octiq.chat.project-places" ? JSON.stringify({
+          projects: [{ id: "p1", name: "octiq-flow" }, { id: "p2", name: "starfall-social" }], places: { a: "p1", cto: "p2" },
+        }) : null,
+        setItem: () => {}, removeItem: () => {},
+      });
+      const conversations = [chat("cto", "general"), chat("a")];
+      const grouped = ["octiq-flow, 1 chat", "starfall-social, 1 chat"];
+      // Nothing answered; then the project list alone, the ledger still out.
+      expect(headings(html({ conversations, projects: [], projectsReady: false, ledgerSnapshot: null, coordinatorChatKeys: null }))).toEqual(grouped);
+      const waiting = html({ conversations, ledgerSnapshot: null, coordinatorChatKeys: new Set(["chat:cto"]) });
+      expect(headings(waiting)).toEqual(grouped);
+      expect(waiting).not.toContain("Projects loading…");
+      // The ledger's answer wins over what was remembered.
+      expect(headings(html({ conversations, orchestration: coordinatorLedger(["p1"]), coordinatorChatKeys: new Set(["chat:cto"]) })))
+        .toEqual(["octiq-flow, 2 chats"]);
+    });
+
+    it("stays flat on a browser's first load until the projects and every chat's work are known", () => {
+      expect(headings(html({ conversations: [chat("a")], projectsReady: false }))).toEqual([]);
+      const loading = html({ conversations: [chat("a"), chat("cto", "p2")], ledgerSnapshot: null, coordinatorChatKeys: new Set(["chat:cto"]) });
+      expect(headings(loading)).toEqual([]);
+      expect(loading).toContain("Task cto");
+    });
+
+    it("keeps a folded project's waiting, working and unread chats on its heading", () => {
+      fold("p1");
+      const asks = [{ kind: "question" } as unknown as PendingAction];
+      const out = html({
+        conversations: [{ ...chat("a"), readAt: 1 }, { ...chat("b"), updatedAt: 9 }, { ...chat("c"), readAt: 1 }, chat("d", "p2")],
+        busy: new Set(["c"]),
+      }, { ...NO_PENDING_ACTIONS, forRow: (id: string) => id === "a" ? asks : [] });
+      expect(headings(out)[0]).toBe("octiq-flow, 3 chats, 1 waiting, 1 working, 1 unread");
+      expect(out).not.toContain("Task a");
+      expect(out).toContain("Task d");
+    });
   });
 
   it("puts the owning project's colour on each chat row", () => {
@@ -196,10 +262,9 @@ describe("task-oriented Sidebar", () => {
     };
     const rowStyle = (out: string) => /<div class="chat(?: [^"]*)?"( style="[^"]*")?/.exec(out)?.[1] ?? "";
 
-    it("takes the one destination's colour and mark", () => {
+    it("takes the one destination's colour", () => {
       const out = coordinatorRow(["p1"]);
       expect(rowStyle(out)).toBe(' style="--chat-project-color:#12ab34"');
-      expect(out).toContain('project-avatar-text">OF</span>');
       expect(out).not.toContain("#aa00ff");
       expect(out).not.toContain('project-avatar-text">G</span>');
       expect(out).toContain("is-pinned");
@@ -208,7 +273,6 @@ describe("task-oriented Sidebar", () => {
     it("goes neutral across several projects, each project badge keeping its own colour", () => {
       const out = coordinatorRow(["p1", "p2"]);
       expect(rowStyle(out)).toBe("");
-      expect(out).toContain("project-avatar is-medium is-neutral is-several");
       expect(out).toContain('class="conversation-project-chip is-registered" style="--conversation-project-color:#12ab34">octiq-flow</span>');
       expect(out).toMatch(/class="conversation-project-chip is-registered" style="--conversation-project-color:#[0-9a-f]{6}">starfall-social<\/span>/);
       expect(out).not.toContain("#aa00ff");
@@ -217,11 +281,9 @@ describe("task-oriented Sidebar", () => {
     it("stays neutral while loading, in discussion, unknown or pointing at a removed project", () => {
       for (const out of [coordinatorRow(null), coordinatorRow([], false), coordinatorRow([null], true, projects), coordinatorRow(["gone"])]) {
         expect(rowStyle(out)).toBe("");
-        expect(out).toContain("project-avatar is-medium is-neutral");
         expect(out).not.toContain("#aa00ff");
         expect(out).not.toContain('project-avatar-text">G</span>');
       }
-      expect(coordinatorRow([null], true, projects)).toContain('is-neutral" aria-hidden="true">?</span>');
       expect(coordinatorRow(["gone"])).toContain('class="conversation-project-chip">Project gone</span>');
     });
 
@@ -395,12 +457,9 @@ describe("task-oriented Sidebar", () => {
     const working = html({ conversations, orchestration: ledger("executing") });
     expect(rowOf(working, "lead")).toContain("is-tasks-running");
     expect(working).toContain('aria-label="Task lead, octiq-flow, 1 task, 1 task running"');
-    // The logo stays the project's own under the ring.
-    const leadBadge = working.slice(working.indexOf('aria-label="Mark done: Task lead"'));
-    expect(leadBadge.slice(0, leadBadge.indexOf("chat-badge-ring"))).toContain('project-avatar-text">OF</span>');
     // Same project, no runs of its own: still.
     expect(rowOf(working, "neighbour")).not.toContain("is-tasks-running");
-    // The chat's own turn keeps its own marks; the task only adds the ring.
+    // The chat's own turn keeps its own marks; the task only lights the title.
     expect(rowOf(working, "lead")).not.toContain("is-busy");
 
     for (const idle of [ledger("queued"), ledger("executing", "completed")]) {
@@ -433,9 +492,16 @@ describe("task-oriented Sidebar", () => {
     expect(out).toContain('class="chat-snippet">I am checking the routes now.</span>');
   });
 
+  it("names the branch of a chat's own worktree, and none for a chat in the project's checkout", () => {
+    const out = html({ conversations: [{ ...chat("a"), cwd: "/trees/a" }, { ...chat("b"), cwd: "/repo" }], chatBranches: { "/trees/a": "octiq/fix-a" } });
+    expect(out.match(/class="chat-branch"/g)).toHaveLength(1);
+    expect(out).toContain('title="Own worktree, on branch octiq/fix-a"');
+    expect(out).toContain("<span>fix-a</span>");
+    expect(out).toContain('aria-label="Task a, octiq-flow, branch octiq/fix-a');
+  });
+
   it("keeps pin, rename, delete, and resize actions", () => {
     const out = html({ conversations: [{ ...chat("a"), pinned: true }], onResize: () => {} });
-    expect(out).toContain('class="chat-badge-pin"');
     expect(out).toContain('aria-label="Task a, octiq-flow, pinned"');
     expect(out).toContain('aria-label="Actions for Task a"');
     expect(out).toContain('aria-label="Resize the chat column"');
@@ -522,8 +588,7 @@ describe("task-oriented Sidebar", () => {
     it("offers a tick and puts the view picker beside the Recent heading", () => {
       const out = html({ conversations: [chat("a")] });
       expect(out).toContain('aria-label="Mark done: Task a"');
-      expect(out).toContain('title="Double-click or double-tap to mark done"');
-      expect(out).toContain('aria-description="Double-click or double-tap. With a keyboard, press Enter or Space."');
+      expect(out).toContain('title="Mark done"');
       expect(out).not.toContain('class="sidebar-filter"');
       const head = out.slice(out.indexOf('class="sidebar-section-head"'), out.indexOf('class="chat-list task-chat-list"'));
       expect(head).toContain('class="sidebar-section-heading">Recent</h2>');
@@ -562,7 +627,7 @@ describe("task-oriented Sidebar", () => {
       expect(out).toContain("Task b");
       expect(out).toContain("is-done");
       expect(out).toContain('aria-label="Mark not done: Task b"');
-      expect(out).toContain('title="Double-click or double-tap to mark not done"');
+      expect(out).toContain('class="chat-done-mark"');
       expect(out).toContain('aria-pressed="true"');
     });
 

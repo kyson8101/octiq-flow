@@ -78,65 +78,20 @@
   .sidebar .chat-rename-input { font-size: 16px; }
 }
 
-/* The primary list is task-first now; these more specific rules keep the
-   three-line row intact regardless of the older project-folder overrides
-   above while themes and mobile bundles migrate. */
+/* The rows of the chat list itself are ChatList.css, loaded after this. */
 @media (max-width: 859.98px) {
   .sidebar .task-chat-scroll { flex: 1 1 auto; overflow-y: auto; }
   .sidebar .task-chat-content { flex: 0 0 auto; overflow-y: visible; padding: 8px 6px 12px; }
 }
-.sidebar .task-chat-list .chat { grid-template-columns: minmax(0, 1fr) 34px; }
-/* The left gutter holds the tick as well as the state dot, at a fixed width
-   whether or not the tick is showing: a control that appears on hover must not
-   move the title beside it. */
-.sidebar .task-chat-list .chat-btn { height: auto; min-height: 78px; padding: 9px 6px 9px 45px; }
-.sidebar .task-chat-list .chat-rename { height: 78px; padding-left: 12px; }
-.sidebar .task-chat-list .chat-snippet { margin: 1px 0 0; padding: 0; line-height: 18px; }
-/* What the chat is waiting on you for: its own line under the row, lined up
-   with the title, so it outranks the snippet without pushing anything aside.
-   The row's own button gives up the room it would have padded with. */
-.sidebar .task-chat-list .chat.has-pending .chat-btn { min-height: 66px; padding-bottom: 3px; }
-/* The badge turns up after the row was drawn, so its line opens rather than
-   appearing (`.arrive`), and the room the button gives up goes over the same
-   time on the same curve: together the row only ever grows. */
-.sidebar .task-chat-list .chat-btn {
-  transition:
-    opacity 160ms ease-out,
-    min-height var(--enter-reveal-duration) var(--enter-ease),
-    padding-bottom var(--enter-reveal-duration) var(--enter-ease);
-}
-.sidebar .task-chat-list .chat-pending-slot {
-  grid-column: 1;
-  grid-row: 2;
-  justify-self: start;
-  max-width: 100%;
-}
-.sidebar .task-chat-list .chat-pending {
-  margin: 0 6px 9px 45px;
-}
-
-.sidebar .chat-children {
-  list-style: none;
-  margin: 4px 0 6px 14px;
-  padding: 0 0 0 8px;
-  border-left: 1px solid var(--border-strong);
-}
+.sidebar .chat-children { list-style: none; }
 .sidebar .chat-children[hidden] { display: none; }
 .sidebar .chat-children-toggle {
-  grid-column: 1 / -1;
   display: flex;
   align-items: center;
-  gap: 7px;
   min-width: 0;
-  min-height: 30px;
-  margin: 0 4px 4px;
-  padding: 4px 9px;
   border: 0;
-  border-radius: var(--r-sm);
   background: transparent;
-  color: var(--fg-2);
   font: inherit;
-  font-size: 11px;
   cursor: pointer;
 }
 .sidebar .chat-children-toggle:hover { background: var(--bg-2); color: var(--fg-0); }
@@ -150,20 +105,5 @@
 .sidebar .chat-children-unread::before { content: "·"; margin-right: 7px; color: var(--fg-3); }
 
 @media (max-width: 859.98px), (pointer: coarse) {
-  .sidebar .chat-children-toggle { min-height: 44px; }
-  .sidebar .task-chat-list .chat { grid-template-columns: minmax(0, 1fr) 44px; }
-  .sidebar .task-chat-list .chat-btn { min-height: 82px; }
-  .sidebar .task-chat-list .chat-rename { height: 82px; }
-  /* Nothing hovers here, so the tick is always out — and wide enough to hit
-     with a thumb, which the gutter widens to make room for. */
-  /* Nothing hovers here, so the logo never becomes the tick on its own: the
-     badge is a 40px target that toggles on tap, and the tick badge on a ticked
-     chat is the only thing that says so. */
-  .sidebar .task-chat-list .chat-btn { padding-left: 56px; }
-  .sidebar .task-chat-list .chat.has-pending .chat-btn { min-height: 68px; }
-  .sidebar .task-chat-list .chat-pending { height: 28px; margin-left: 56px; }
-  .sidebar .task-chat-list .chat::after { left: 56px; }
-  .sidebar .chat-badge { left: 8px; width: 40px; height: 40px; }
-  .sidebar .chat-badge-ring { inset: 4px; }
   .sidebar .chat-done svg { width: 17px; height: 17px; }
 }

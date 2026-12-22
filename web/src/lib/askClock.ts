@@ -26,6 +26,8 @@ export function askWaitSecs(ask: Ask): number {
  *  when the page did not see the question arrive, and for a question the host
  *  does not wait on at all: there is no time to count. */
 export function askDeadline(ask: Ask): number | null {
+  // A card the host stored has no deadline at all.
+  if (ask.durable) return null;
   const wait = askWaitSecs(ask);
   return typeof ask.receivedAt === "number" && wait > 0 ? ask.receivedAt + wait * 1000 : null;
 }

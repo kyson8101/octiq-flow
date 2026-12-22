@@ -19,6 +19,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { BAR_SEEN_KEY, cutEdges, overflowing } from "../lib/actionBar";
 import { remember } from "../lib/remember";
+import { useHoverLabel } from "./HoverLabel";
 import { TopbarActionsMenu } from "./TopbarActionsMenu";
 import "./ActionBar.css";
 
@@ -72,6 +73,7 @@ export function ActionBar({
   initiallyOpen?: boolean;
 }) {
   const row = useRef<HTMLDivElement>(null);
+  const hover = useHoverLabel();
   useEffect(() => {
     if (seen !== null) remember(BAR_SEEN_KEY, seen);
   }, [seen]);
@@ -131,7 +133,7 @@ export function ActionBar({
 
   return (
     <div className={`actionbar${scrolls ? " is-scrolling" : ""}${reserved ? " is-held" : ""}${className ? ` ${className}` : ""}`}
-      role="group" aria-label="Actions">
+      role="group" aria-label="Actions" {...hover.handlers}>
       {lead}
       <div className="actionbar-scroll">
         <div className="actionbar-row" ref={row} onScroll={scrolls ? measure : undefined}>
@@ -150,6 +152,7 @@ export function ActionBar({
         </div>
       </div>
       {end}
+      {hover.label}
     </div>
   );
 }
