@@ -89,7 +89,19 @@ fn skill(s: String) -> String {
         _ => format!("Ran /{name}"),
     }
 }
+/// A user-role line without the lead's brief the host appends to a turn.
+fn without_brief(body: &str) -> String {
+    body.split("\n\n=== OctiqFlow agents mode ===\n")
+        .next()
+        .unwrap_or_default()
+        .to_string()
+}
+
 fn user(event: &Value, body: String) -> Entry {
+    // A turn the agent scheduled: the person neither wrote nor approved it.
+    if crate::scheduled_turns::is_scheduled_line(event) {
+        return entry("system", "Scheduled turn".into(), without_brief(&body));
+    }
     if event["octiq_user_turn"] != true {
         if event["parent_tool_use_id"]
             .as_str()
@@ -145,15 +157,10 @@ fn user(event: &Value, body: String) -> Entry {
             return entry("assistant", "Agent report".into(), body);
         }
     }
-    let body = body
-        .split("\n\n=== OctiqFlow agents mode ===\n")
-        .next()
-        .unwrap_or_default()
-        .to_string();
     entry(
         "user",
         named(string(&event["octiq_speaker"]["name"]), "User"),
-        skill(body),
+        skill(without_brief(&body)),
     )
 }
 

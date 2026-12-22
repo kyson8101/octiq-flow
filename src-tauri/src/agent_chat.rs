@@ -178,22 +178,52 @@ fn record_durable_user_turn_with_append(
     images: &[String],
     append_to: Option<&str>,
 ) {
-    let mut event = durable_user_event(turn_id, text, images);
-    if let Some(target) = append_to {
-        event["octiq_append_to"] = Value::String(target.to_string());
-    }
+    let mut event = user_turn_line(key, turn_id, text, images, append_to);
     // The time the person sent it (a queued turn is recorded when it is
     // queued), on the line and on the live event alike.
     crate::transcript::stamp(&mut event);
     let seq = crate::transcript::append(key, &event);
-    crate::bus::emit(
-        "chat-event",
-        ChatEvent {
-            key: key.to_string(),
-            seq,
-            event,
-        },
-    );
+    fan_out(key, seq, event);
+}
+
+/// The record of a turn on the door that is about to hand its words to a
+/// provider. A person's turn is recorded as ever, saved or not. A scheduled
+/// turn's line is its receipt and is confirmed first
+/// (`scheduled_delivery::keep_receipt`); an error means send nothing.
+fn record_turn_before_sending(
+    manager: &ChatManager,
+    key: &str,
+    turn_id: &str,
+    text: &str,
+    images: &[String],
+    append_to: Option<&str>,
+) -> Result<(), String> {
+    if turn_id.starts_with(crate::scheduled_turns::TURN_PREFIX) {
+        let line = user_turn_line(key, turn_id, text, images, append_to);
+        return scheduled_delivery::keep_receipt(manager, key, turn_id, line);
+    }
+    record_durable_user_turn_with_append(key, turn_id, text, images, append_to);
+    Ok(())
+}
+
+fn user_turn_line(
+    key: &str,
+    turn_id: &str,
+    text: &str,
+    images: &[String],
+    append_to: Option<&str>,
+) -> Value {
+    let mut event = durable_user_event(turn_id, text, images);
+    if let Some(target) = append_to {
+        event["octiq_append_to"] = Value::String(target.to_string());
+    }
+    // Who wrote it, for every reader of the history. Said by the turn's id,
+    // which only the schedule sends under (`require_scheduled_turn`).
+    if turn_id.starts_with(crate::scheduled_turns::TURN_PREFIX) {
+        event["octiq_origin"] = Value::String(crate::scheduled_turns::ORIGIN.into());
+        event["octiq_scheduled_by"] = Value::String(key.to_string());
+    }
+    event
 }
 
 /// Persist and fan out an OctiqFlow-owned lifecycle event. Auto-resume uses
@@ -214,30 +244,37 @@ pub(crate) fn record_chat_event(key: &str, mut event: Value) -> Option<u64> {
 /// the disk; an error says nothing is confirmed, and the caller still owes
 /// the line.
 pub(crate) fn record_start_failure(key: &str, note: &str, message: &str) -> Result<(), String> {
+    let line =
+        serde_json::json!({ "type": "octiq_start_failed", "octiq_note": note, "message": message });
+    match record_once(key, "octiq_note", line) {
+        crate::transcript::Held::Confirmed => Ok(()),
+        _ => Err(format!("the failure could not be saved in the chat {key}")),
+    }
+}
+
+/// `record_chat_event_in` for a line that is said once: a record that already
+/// holds one of `event`'s type with its value of `name` is confirmed, not
+/// written to again. `Unconfirmed` leaves the line owed.
+fn record_once(key: &str, name: &str, event: Value) -> crate::transcript::Held {
     use crate::transcript::Held;
-    const KIND: &str = "octiq_start_failed";
-    let unsaved = || format!("the failure could not be saved in the chat {key}");
     // Asked before the record is read: what is confirmed below is the
     // record that was looked in.
-    let seen = crate::transcript::generation(key).ok_or_else(unsaved)?;
+    let Some(seen) = crate::transcript::generation(key) else {
+        return Held::Unconfirmed;
+    };
+    let needle = event[name].as_str().unwrap_or_default();
     let mut said = false;
-    crate::transcript::walk(key, |_, line| {
-        said |= memchr::memmem::find(line, note.as_bytes()).is_some()
+    let read = crate::transcript::walk(key, |_, line| {
+        said |= memchr::memmem::find(line, needle.as_bytes()).is_some()
             && serde_json::from_slice::<Value>(line)
-                .is_ok_and(|event| event["type"] == KIND && event["octiq_note"] == note);
-    })?;
-    let held = if said {
+                .is_ok_and(|held| held["type"] == event["type"] && held[name] == event[name]);
+    });
+    if read.is_err() {
+        Held::Unconfirmed
+    } else if said {
         crate::transcript::receipt(key, &seen)
     } else {
-        record_chat_event_in(
-            key,
-            Some(&seen),
-            serde_json::json!({ "type": KIND, "octiq_note": note, "message": message }),
-        )
-    };
-    match held {
-        Held::Confirmed => Ok(()),
-        Held::Unconfirmed | Held::Moved => Err(unsaved()),
+        record_chat_event_in(key, Some(&seen), event)
     }
 }
 
@@ -4667,6 +4704,21 @@ fn start_session_with_recovery(
     // The person's `!` command, if this launch's prompt is one: noted before
     // the process can act on it.
     crate::write_guard::turn_delivered(&key, user_turn_id.as_deref());
+    // A scheduled turn goes to the provider only once its receipt is on the
+    // disk. A one-shot command carries the words on its launch line.
+    let keep_scheduled = || match user_turn_id.as_deref() {
+        Some(id)
+            if record_user_turn
+                && has_prompt
+                && id.starts_with(crate::scheduled_turns::TURN_PREFIX) =>
+        {
+            record_turn_before_sending(&manager, &key, id, durable_prompt, &images, None)
+        }
+        _ => Ok(()),
+    };
+    if !transport.accepts_stdin() {
+        keep_scheduled()?;
+    }
     let mut command = shell.command(&format!("{shim}exec {line}"));
     command.current_dir(&process_cwd);
     // The project's own environment, so a chat agent picks up the same
@@ -4842,6 +4894,14 @@ fn start_session_with_recovery(
         && has_prompt
         && (!wire_prompt.trim().is_empty() || !images.is_empty());
 
+    if transport.accepts_stdin() {
+        if let Err(why) = keep_scheduled() {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(why);
+        }
+    }
+
     let session = Arc::new(Mutex::new(ChatSession {
         launch_id: launch_id.clone(),
         user_turn_id: user_turn_id.clone(),
@@ -4893,7 +4953,11 @@ fn start_session_with_recovery(
     // All providers share a durable prompt identity. Write it before the
     // reader can forward an acknowledgement or a following enqueue can land.
     if record_user_turn && has_prompt {
-        if let Some(turn_id) = user_turn_id.as_deref() {
+        // A scheduled turn's was confirmed before the provider got anything.
+        if let Some(turn_id) = user_turn_id
+            .as_deref()
+            .filter(|id| !id.starts_with(crate::scheduled_turns::TURN_PREFIX))
+        {
             record_durable_user_turn(&key, turn_id, durable_prompt, &images);
         }
     }
@@ -7068,7 +7132,9 @@ fn send_turn_once(
         // after the first unit has already left the queue. A record that
         // cannot be read cannot say, and the words are not sent on a guess.
         let already = match user_turn_id.as_deref() {
-            Some(turn_id) => durable_user_turn_exists(&key, turn_id)?,
+            Some(turn_id) => {
+                durable_user_turn_exists(&key, turn_id)? && !manager.scheduled.unsent(turn_id)
+            }
             None => false,
         };
         if already {
@@ -7155,7 +7221,7 @@ fn send_turn_once(
                 return Ok(Sent::Queued);
             }
             if let Some(turn_id) = user_turn_id.as_deref() {
-                record_durable_user_turn(&key, turn_id, &text, &images);
+                record_turn_before_sending(&manager, &key, turn_id, &text, &images, None)?;
             }
             let result = write_user_message_locked(
                 &manager,
@@ -7211,7 +7277,13 @@ fn queue_waiting_turn(
         QueueTurnResult::Appended { target, .. } => Some(target.as_str()),
         _ => None,
     };
-    record_durable_user_turn_with_append(stream_key, turn_id, text, images, append_to);
+    if let Err(why) =
+        record_turn_before_sending(manager, stream_key, turn_id, text, images, append_to)
+    {
+        // No receipt, so not queued either: it would be sent from there.
+        manager.cancel_queued_turn(session_key, turn_id);
+        return Err(why);
+    }
     record_delivery(stream_key, Some(turn_id), "queued");
     if let QueueTurnResult::Appended { target, source } = outcome {
         record_appended_turn(stream_key, &target, &source);

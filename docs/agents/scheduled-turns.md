@@ -43,9 +43,23 @@ schedules **its own chat** only.
 - Delivery goes through `send_turn` with the id `octiq-scheduled-<id>`: a busy
   chat queues it and is never interrupted. The text says it is the agent's own
   note and approves nothing.
+- **Never read back as the person's.** The host marks the recorded turn
+  `octiq_origin: "scheduled"` with `octiq_scheduled_by`; nothing in the agent's
+  words sets either. A history reader that would call a user-role line the
+  person's asks `scheduled_turns::is_scheduled_line` first (it also knows the
+  provider's echo, by the turn id).
 - **Never twice.** The entry is saved as `dispatching` before the send, and
   stays so until the chat has the turn. After a restart such an entry is sent
   again only if the chat's durable record has no receipt for its turn id.
+- **The receipt is confirmed before the send**
+  (`scheduled_delivery::keep_receipt`), on every door that hands words to a
+  provider: a live process, the queue, a new process, a provider switch. If it
+  cannot be confirmed nothing is sent and the turn is tried again. A line this
+  process wrote and could not confirm is not yet a receipt (`hold_unsent`, in
+  memory only). After a restart that line counts as one: the turn is reported
+  not delivered and is never sent twice. A one-shot command carries the words
+  on its launch line, so its receipt comes before the start, and a start that
+  then fails is reported, not retried.
 - A send that cannot go (the chat is completing, no recorded access, the start
   is refused) is tried again every 60 s; the row says why. There is no limit on
   tries.
@@ -55,10 +69,16 @@ schedules **its own chat** only.
 ## What cancels
 
 The row's Cancel, `schedule_cancel`, completing the chat, deleting the chat and
-its folder being gone. Each removes the entry and writes one line in the chat
-saying why. A cancel never waits on a save: a save that fails is owed
+its folder being gone. Each ends the turn and owes the chat one line saying
+why. A cancel never waits on a save: a save that fails is owed
 (`ChatManager::settle_owed`), and if the server stops before it lands the turn
 is back.
+
+That line, and the one for a turn that was not delivered, stays owed in the
+store (`delivery: "over"` with its `notice`, not counted as pending) until the
+chat's record confirms it. The sweep writes it, at most once a minute per turn,
+also after a restart, and never twice. `/clear` and deleting the chat for good
+drop what is owed.
 
 A new message from the person, Stop, `/clear` and the sidebar's manual "done"
 tick do **not** cancel.

@@ -7,7 +7,8 @@
 use chrono::TimeZone;
 
 use super::*;
-use crate::scheduled_turns::{Turn, TURN_PREFIX};
+use crate::scheduled_turns::{Notice, Turn, TURN_PREFIX};
+use crate::transcript::Held;
 use crate::workspaces::WorkspaceState;
 
 /// The first line of a delivered turn, which the page labels it by.
@@ -39,6 +40,7 @@ pub(crate) fn sweep_scheduled_turns(
     brief: &Brief<'_>,
     now: i64,
 ) {
+    say_owed(manager, None, now);
     for key in manager.scheduled.chats() {
         if folder_removed(&key) {
             cancel_scheduled_turns(manager, &key, "the chat's folder was removed");
@@ -56,18 +58,17 @@ pub(crate) fn sweep_scheduled_turns(
             Outcome::Sent => finish(manager, &turn),
             Outcome::Gone => finish(manager, &turn),
             Outcome::Lost(why) => {
-                finish(manager, &turn);
-                record_chat_event(
-                    &turn.chat_key,
-                    json!({
-                        "type": "octiq_scheduled_turn_failed",
-                        "id": turn.id,
-                        "text": format!(
-                            "Scheduled turn for {} was not delivered: {why}",
-                            when(turn.run_at)
-                        ),
-                    }),
-                );
+                let notice = Notice {
+                    kind: "octiq_scheduled_turn_failed".into(),
+                    text: format!(
+                        "Scheduled turn for {} was not delivered: {why}",
+                        when(turn.run_at)
+                    ),
+                };
+                if let Some(why) = manager.scheduled.lose(&turn, notice) {
+                    crate::unsaved::say("the failed scheduled turn", why);
+                }
+                say_owed(manager, Some(&turn.chat_key), now);
             }
             Outcome::Later(why) => manager.scheduled.retry(&turn, why, now),
         }
@@ -145,9 +146,12 @@ pub(crate) fn scheduled_turn_call(
         })),
         "cancel" => {
             let id = text("id").ok_or_else(|| invalid("id is missing.".into()))?;
-            let cancelled = manager.scheduled.cancel(chat_key, id).map_err(&invalid)?;
+            let cancelled = manager
+                .scheduled
+                .cancel(chat_key, id, cancelled_notice("cancelled by the agent"))
+                .map_err(&invalid)?;
             let unsaved = cancelled.unsaved.clone();
-            said_cancelled(chat_key, cancelled, "cancelled by the agent");
+            said_cancelled(manager, chat_key, cancelled);
             let mut result = json!({ "cancelled": id });
             if let Some(why) = unsaved {
                 result["unsaved"] = json!(why);
@@ -187,33 +191,90 @@ pub(crate) fn cancel_scheduled_turn(
     id: &str,
     why: &str,
 ) -> Result<(), String> {
-    let cancelled = manager.scheduled.cancel(key, id)?;
-    said_cancelled(key, cancelled, why);
+    let cancelled = manager.scheduled.cancel(key, id, cancelled_notice(why))?;
+    said_cancelled(manager, key, cancelled);
     Ok(())
 }
 
 /// Cancel everything a chat that is ending has waiting.
 pub(crate) fn cancel_scheduled_turns(manager: &ChatManager, key: &str, why: &str) {
-    said_cancelled(key, manager.scheduled.cancel_chat(key), why);
+    let cancelled = manager.scheduled.cancel_chat(key, cancelled_notice(why));
+    said_cancelled(manager, key, cancelled);
 }
 
-fn said_cancelled(key: &str, cancelled: crate::scheduled_turns::Cancelled, why: &str) {
+fn cancelled_notice(why: &str) -> impl Fn(&Turn) -> Notice + '_ {
+    move |turn| Notice {
+        kind: "octiq_scheduled_turn_cancelled".into(),
+        text: format!("Scheduled turn for {} cancelled: {why}.", when(turn.run_at)),
+    }
+}
+
+fn said_cancelled(manager: &ChatManager, key: &str, cancelled: crate::scheduled_turns::Cancelled) {
     if let Some(reason) = cancelled.unsaved {
         crate::unsaved::say("the cancelled scheduled turn", reason);
     }
-    for turn in cancelled.turns {
-        record_chat_event(
-            key,
-            json!({
-                "type": "octiq_scheduled_turn_cancelled",
-                "id": turn.id,
-                "text": format!(
-                    "Scheduled turn for {} cancelled: {why}.",
-                    when(turn.run_at)
-                ),
-            }),
-        );
+    say_owed(manager, Some(key), chrono::Utc::now().timestamp_millis());
+}
+
+/// Write every line an ended turn still owes its chat. It stays owed until
+/// the chat's record holds it, and a later try finds one already there, so it
+/// is said once.
+fn say_owed(manager: &ChatManager, chat_key: Option<&str>, now: i64) {
+    // One writer at a time: two would each find the line missing.
+    static WRITING: Mutex<()> = Mutex::new(());
+    let _writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
+    for turn in manager.scheduled.owed_notices(chat_key, now) {
+        let gone = turn
+            .chat_key
+            .strip_prefix("chat:")
+            .is_some_and(|id| matches!(crate::chat_index::holds(id), Ok(false)));
+        let held = match &turn.notice {
+            Some(notice) if !gone => record_once(
+                &turn.chat_key,
+                "id",
+                json!({ "type": notice.kind, "id": turn.id, "text": notice.text }),
+            ),
+            // No line, or no chat left to hold one.
+            _ => Held::Moved,
+        };
+        match held {
+            Held::Confirmed | Held::Moved => manager.scheduled.noticed(&turn.id),
+            Held::Unconfirmed => manager.scheduled.notice_waits(&turn.id, now),
+        }
     }
+}
+
+/// The line that records a scheduled turn is also its receipt, so it is
+/// confirmed on the disk before any provider is given the words. An error
+/// means nothing may be sent: the schedule keeps the turn and tries again.
+pub(super) fn keep_receipt(
+    manager: &ChatManager,
+    key: &str,
+    turn_id: &str,
+    mut event: Value,
+) -> Result<(), String> {
+    let refuse = || {
+        // Whatever of the line is in the record, nothing was sent on it.
+        manager.scheduled.hold_unsent(turn_id);
+        "The scheduled turn could not be saved in the chat, so it was not sent.".to_string()
+    };
+    let seen = crate::transcript::generation(key).ok_or_else(refuse)?;
+    let held = if durable_user_turn_exists(key, turn_id)? {
+        // Written by an earlier try, which could not confirm it.
+        crate::transcript::receipt(key, &seen)
+    } else {
+        crate::transcript::stamp(&mut event);
+        let (held, seq) = crate::transcript::append_in(key, &seen, &event);
+        if seq.is_some() {
+            fan_out(key, seq, event);
+        }
+        held
+    };
+    if held != Held::Confirmed {
+        return Err(refuse());
+    }
+    manager.scheduled.receipt_made(turn_id);
+    Ok(())
 }
 
 fn finish(manager: &ChatManager, turn: &Turn) {
@@ -256,8 +317,8 @@ fn deliver(
     // never made a second time.
     match durable_user_turn_exists(key, &turn_id) {
         Err(why) => return Outcome::Later(why),
-        Ok(true) => return fate(manager, key, &turn_id),
-        Ok(false) => {}
+        Ok(true) if !manager.scheduled.unsent(&turn_id) => return fate(manager, key, &turn_id),
+        Ok(_) => {}
     }
     let Some(id) = key.strip_prefix("chat:") else {
         return Outcome::Gone;
@@ -284,21 +345,21 @@ fn deliver(
     ) {
         Ok(_) => return Outcome::Sent,
         Err(why) if why == "no such chat" => {}
-        Err(why) => return refused(key, &turn_id, why),
+        Err(why) => return refused(manager, key, &turn_id, why),
     }
     match start(manager, projects, key, text, turn_id.clone()) {
         Ok(()) => Outcome::Sent,
         // The provider card holds the words now.
         Err(_) if manager.auto_resumes.holds_pending_turn(key, &turn_id) => Outcome::Sent,
-        Err(why) => refused(key, &turn_id, why),
+        Err(why) => refused(manager, key, &turn_id, why),
     }
 }
 
 /// A send or start that failed: tried again, unless the chat's record already
-/// holds the turn, which is never written to an agent twice.
-fn refused(key: &str, turn_id: &str, why: String) -> Outcome {
+/// holds the turn's receipt, which is never written to an agent twice.
+fn refused(manager: &ChatManager, key: &str, turn_id: &str, why: String) -> Outcome {
     match durable_user_turn_exists(key, turn_id) {
-        Ok(true) => Outcome::Lost(why),
+        Ok(true) if !manager.scheduled.unsent(turn_id) => Outcome::Lost(why),
         _ => Outcome::Later(why),
     }
 }

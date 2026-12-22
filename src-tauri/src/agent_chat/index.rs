@@ -597,6 +597,8 @@ pub fn chat_forget_impl(manager: &ChatManager, key: String) -> Result<(), String
     crate::chat_index::forget_sessions(&key, recorded_ids)?;
     manager.orchestrations.clear_resume_session(&key)?;
     manager.auto_resumes.clear_session(&key)?;
+    // A line owed to the history being removed is not said in the next one.
+    manager.scheduled.forget_notices(&key)?;
     if let Some(start) = manager
         .starts
         .lock()

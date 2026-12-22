@@ -463,6 +463,13 @@ pub fn find(id: &str) -> Result<Option<ChatMeta>, String> {
         .find(|chat| chat.id == id && chat.deleted_at.is_none()))
 }
 
+/// Whether the index still has a row for `id`, a trashed one included: one
+/// that can be restored keeps its history.
+pub fn holds(id: &str) -> Result<bool, String> {
+    let index = read_checked().map_err(|_| "the chat index could not be read".to_string())?;
+    Ok(index.chats.iter().any(|chat| chat.id == id))
+}
+
 /// Every chat, pinned ones first and then most recently active — the order the
 /// task-oriented sidebar shows them in.
 pub fn list() -> Vec<ChatMeta> {

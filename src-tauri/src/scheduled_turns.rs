@@ -7,7 +7,7 @@
 //! (`agent_chat::scheduled_delivery`), so a level the person lowered in
 //! between is the level it gets. See `docs/agents/scheduled-turns.md`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Mutex;
 
@@ -27,6 +27,20 @@ const RETRY_MS: i64 = 60 * 1000;
 /// The start of the turn id a delivery sends under. It is also the receipt:
 /// a chat whose record holds this id has had the turn.
 pub(crate) const TURN_PREFIX: &str = "octiq-scheduled-";
+
+/// Whether a line of a chat's record is a delivered scheduled turn: the host's
+/// mark on its own envelope, or the schedule's turn id on the provider's echo
+/// of it. Such a line has the provider's user role and is not the person's.
+/// The words are never asked: an agent wrote them.
+pub(crate) fn is_scheduled_line(event: &Value) -> bool {
+    event["octiq_origin"] == ORIGIN
+        || [&event["uuid"], &event["octiq_user_turn_id"]]
+            .iter()
+            .any(|id| id.as_str().is_some_and(|id| id.starts_with(TURN_PREFIX)))
+}
+
+/// What `octiq_origin` says on a delivered scheduled turn.
+pub(crate) const ORIGIN: &str = "scheduled";
 /// This store, in the list of what still owes a save (`profile_status`).
 pub(crate) const OWED: &str = "scheduled turns";
 /// The event every page hears when a chat's pending turns change.
@@ -40,6 +54,18 @@ enum Delivery {
     /// Written before the send, so a restart in the middle of one asks the
     /// chat's record what happened instead of sending again.
     Dispatching,
+    /// Over, and kept only until its chat's record holds `Turn::notice`.
+    /// Nothing is delivered, listed or counted for it.
+    Over,
+}
+
+/// The line a turn that ended without reaching the agent owes its chat.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Notice {
+    /// The event's `type`.
+    pub kind: String,
+    pub text: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -58,6 +84,8 @@ pub(crate) struct Turn {
     retry_at: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notice: Option<Notice>,
 }
 
 impl Turn {
@@ -68,8 +96,16 @@ impl Turn {
     /// Whether a sweep at `now` has this one to deliver: its time has come, or
     /// a send of it was cut off before anyone heard how it went.
     fn due(&self, now: i64) -> bool {
-        self.delivery == Delivery::Dispatching
-            || (self.run_at <= now && self.retry_at.is_none_or(|at| at <= now))
+        match self.delivery {
+            Delivery::Dispatching => true,
+            Delivery::Scheduled => self.run_at <= now && self.retry_at.is_none_or(|at| at <= now),
+            Delivery::Over => false,
+        }
+    }
+
+    /// Still to be delivered.
+    fn pending(&self) -> bool {
+        self.delivery != Delivery::Over
     }
 
     /// What a page is told about it.
@@ -85,10 +121,9 @@ impl Turn {
     }
 }
 
-/// What a cancel took off the schedule.
+/// What became of a cancel.
 #[derive(Debug)]
 pub(crate) struct Cancelled {
-    pub turns: Vec<Turn>,
     /// Why the cancel is not on disk, when it is not. It holds in this
     /// process either way.
     pub unsaved: Option<String>,
@@ -98,8 +133,14 @@ pub(crate) struct Cancelled {
 struct State {
     turns: BTreeMap<String, Turn>,
     load_error: Option<String>,
-    /// `turns` holds a removal the file does not.
+    /// `turns` holds a change the file does not.
     owed: bool,
+    /// Turn ids whose line this process wrote and could not confirm on the
+    /// disk, so it sent nothing. Never saved: after a restart such a line is
+    /// read as a receipt, since nothing says the send did not follow it.
+    unsent: HashSet<String>,
+    /// When to try an owed notice again, by entry id.
+    notice_after: HashMap<String, i64>,
 }
 
 #[derive(Default)]
@@ -202,6 +243,7 @@ impl Store {
             delivery: Delivery::Scheduled,
             retry_at: None,
             last_error: None,
+            notice: None,
         };
         let mut state = self.lock();
         if let Some(why) = &state.load_error {
@@ -210,7 +252,7 @@ impl Store {
         let pending = state
             .turns
             .values()
-            .filter(|turn| turn.chat_key == chat_key)
+            .filter(|turn| turn.pending() && turn.chat_key == chat_key)
             .count();
         if pending >= MAX_PENDING {
             return Err(format!(
@@ -244,7 +286,7 @@ impl Store {
         let mut turns: Vec<Turn> = state
             .turns
             .values()
-            .filter(|turn| chat_key.is_none_or(|key| turn.chat_key == key))
+            .filter(|turn| turn.pending() && chat_key.is_none_or(|key| turn.chat_key == key))
             .cloned()
             .collect();
         turns.sort_by(|a, b| (a.run_at, a.created_at, &a.id).cmp(&(b.run_at, b.created_at, &b.id)));
@@ -262,13 +304,23 @@ impl Store {
     }
 
     /// Cancel one turn of `chat_key`. It is gone from this process at once;
-    /// a save that fails is owed, never a reason to keep the turn.
-    pub(crate) fn cancel(&self, chat_key: &str, id: &str) -> Result<Cancelled, String> {
+    /// a save that fails is owed, never a reason to keep the turn. `notice`
+    /// is owed to the chat until its record holds it.
+    pub(crate) fn cancel(
+        &self,
+        chat_key: &str,
+        id: &str,
+        notice: impl Fn(&Turn) -> Notice,
+    ) -> Result<Cancelled, String> {
         let mut state = self.lock();
         if let Some(why) = &state.load_error {
             return Err(why.clone());
         }
-        match state.turns.get(id).filter(|turn| turn.chat_key == chat_key) {
+        match state
+            .turns
+            .get(id)
+            .filter(|turn| turn.pending() && turn.chat_key == chat_key)
+        {
             None => return Err("This scheduled turn is not pending.".into()),
             Some(turn) if turn.delivery == Delivery::Dispatching => {
                 return Err(
@@ -277,37 +329,104 @@ impl Store {
             }
             Some(_) => {}
         }
-        Ok(self.remove(&mut state, chat_key, |turn| turn.id == id))
+        Ok(self.end(&mut state, chat_key, |turn| turn.id == id, notice))
     }
 
     /// Cancel everything a chat that is ending has waiting, one being sent
     /// included: the send asks `active_dispatch` before it goes.
-    pub(crate) fn cancel_chat(&self, chat_key: &str) -> Cancelled {
+    pub(crate) fn cancel_chat(
+        &self,
+        chat_key: &str,
+        notice: impl Fn(&Turn) -> Notice,
+    ) -> Cancelled {
         let mut state = self.lock();
-        self.remove(&mut state, chat_key, |_| true)
+        self.end(&mut state, chat_key, |_| true, notice)
     }
 
-    fn remove(
+    /// Take the turns `which` names off the schedule, each with the line it
+    /// owes its chat, in one save.
+    fn end(
         &self,
         state: &mut State,
         chat_key: &str,
         which: impl Fn(&Turn) -> bool,
+        notice: impl Fn(&Turn) -> Notice,
     ) -> Cancelled {
         let mut turns = Self::of(state, Some(chat_key));
         turns.retain(|turn| which(turn));
         if turns.is_empty() {
-            return Cancelled {
-                turns,
-                unsaved: None,
-            };
+            return Cancelled { unsaved: None };
         }
         for turn in &turns {
-            state.turns.remove(&turn.id);
+            if let Some(saved) = state.turns.get_mut(&turn.id) {
+                saved.delivery = Delivery::Over;
+                saved.notice = Some(notice(turn));
+            }
         }
         let unsaved = self.write(&state.turns).err();
         state.owed = unsaved.is_some();
         Self::announce(state, chat_key);
-        Cancelled { turns, unsaved }
+        Cancelled { unsaved }
+    }
+
+    /// The turns of `chat_key` (or of every chat) whose line is still owed and
+    /// due for a try at `now`.
+    pub(crate) fn owed_notices(&self, chat_key: Option<&str>, now: i64) -> Vec<Turn> {
+        let state = self.lock();
+        state
+            .turns
+            .values()
+            .filter(|turn| {
+                !turn.pending()
+                    && chat_key.is_none_or(|key| turn.chat_key == key)
+                    && state.notice_after.get(&turn.id).is_none_or(|at| *at <= now)
+            })
+            .cloned()
+            .collect()
+    }
+
+    /// The chat's record holds the line, or there is no record to hold it.
+    pub(crate) fn noticed(&self, id: &str) {
+        let mut state = self.lock();
+        state.notice_after.remove(id);
+        if state.turns.get(id).is_none_or(Turn::pending) {
+            return;
+        }
+        state.turns.remove(id);
+        state.owed = self.write(&state.turns).is_err();
+    }
+
+    /// The line could not be written: try again later.
+    pub(crate) fn notice_waits(&self, id: &str, now: i64) {
+        self.lock()
+            .notice_after
+            .insert(id.to_string(), now + RETRY_MS);
+    }
+
+    /// Drop the lines owed to a history that is being removed (`/clear`).
+    /// Saved first, so no restart writes one into the history after it.
+    pub(crate) fn forget_notices(&self, chat_key: &str) -> Result<(), String> {
+        let mut state = self.lock();
+        let mut next = state.turns.clone();
+        next.retain(|_, turn| turn.pending() || turn.chat_key != chat_key);
+        if next.len() == state.turns.len() {
+            return Ok(());
+        }
+        self.save(&mut state, next)
+    }
+
+    /// A line for this turn id is in the record and nothing was sent on it.
+    pub(crate) fn hold_unsent(&self, turn_id: &str) {
+        self.lock().unsent.insert(turn_id.to_string());
+    }
+
+    pub(crate) fn unsent(&self, turn_id: &str) -> bool {
+        self.lock().unsent.contains(turn_id)
+    }
+
+    /// The line is confirmed on the disk: the send follows.
+    pub(crate) fn receipt_made(&self, turn_id: &str) {
+        self.lock().unsent.remove(turn_id);
     }
 
     /// Everything a sweep at `now` delivers, each marked as being sent before
@@ -360,17 +479,32 @@ impl Store {
     /// nothing twice.
     pub(crate) fn finish(&self, turn: &Turn) -> Option<String> {
         let mut state = self.lock();
-        state.turns.remove(&turn.id)?;
+        // One cancelled while it was being sent still owes its line.
+        state.turns.get(&turn.id).filter(|turn| turn.pending())?;
+        state.turns.remove(&turn.id);
         let unsaved = self.write(&state.turns).err();
         state.owed = unsaved.is_some();
         Self::announce(&state, &turn.chat_key);
         unsaved
     }
 
+    /// The delivery is over and failed: the chat is owed `notice`. Nothing
+    /// for a turn that was cancelled meanwhile.
+    pub(crate) fn lose(&self, turn: &Turn, notice: Notice) -> Option<String> {
+        let mut state = self.lock();
+        self.end(
+            &mut state,
+            &turn.chat_key,
+            |saved| saved.id == turn.id,
+            |_| notice.clone(),
+        )
+        .unsaved
+    }
+
     /// The turn could not be delivered yet. It waits again, with why.
     pub(crate) fn retry(&self, turn: &Turn, why: String, now: i64) {
         let mut state = self.lock();
-        let Some(saved) = state.turns.get_mut(&turn.id) else {
+        let Some(saved) = state.turns.get_mut(&turn.id).filter(|turn| turn.pending()) else {
             return;
         };
         saved.delivery = Delivery::Scheduled;
@@ -387,6 +521,7 @@ impl Store {
             .lock()
             .turns
             .values()
+            .filter(|turn| turn.pending())
             .map(|turn| turn.chat_key.clone())
             .collect();
         chats.sort();
@@ -417,6 +552,13 @@ mod tests {
 
     fn store(dir: &TestDir) -> Store {
         Store::load(dir.join("scheduled-turns.json"))
+    }
+
+    fn said(_: &Turn) -> Notice {
+        Notice {
+            kind: "octiq_scheduled_turn_cancelled".into(),
+            text: "cancelled".into(),
+        }
     }
 
     fn at(store: &Store, ahead: i64) -> Result<Turn, String> {
@@ -499,15 +641,45 @@ mod tests {
         assert_eq!(store.claim_due(turn.run_at + RETRY_MS).unwrap().len(), 1);
     }
 
+    /// The line an ended turn owes outlives a restart, holds no place among the
+    /// five, is never delivered, and a late answer of its send cannot revive or
+    /// drop it.
+    #[test]
+    fn an_owed_notice_survives_a_restart_and_is_no_longer_a_turn() {
+        let dir = TestDir::new("scheduled-notice");
+        let first = store(&dir);
+        let turn = at(&first, MIN_AHEAD_MS).unwrap();
+        let claimed = first.claim_due(turn.run_at).unwrap();
+        first.cancel_chat("chat:a", said);
+        first.retry(&claimed[0], "late".into(), turn.run_at);
+        assert_eq!(first.finish(&claimed[0]), None);
+
+        let after = store(&dir);
+        assert!(after.pending(None).unwrap().is_empty());
+        assert!(after.chats().is_empty());
+        assert!(after.claim_due(NOW + MAX_AHEAD_MS).unwrap().is_empty());
+        for _ in 0..MAX_PENDING {
+            at(&after, MIN_AHEAD_MS).unwrap();
+        }
+        let owed = after.owed_notices(None, NOW);
+        assert_eq!(owed.len(), 1);
+        after.notice_waits(&turn.id, NOW);
+        assert!(after.owed_notices(None, NOW + RETRY_MS - 1).is_empty());
+        assert_eq!(after.owed_notices(None, NOW + RETRY_MS).len(), 1);
+        after.noticed(&turn.id);
+        assert!(store(&dir).owed_notices(None, NOW).is_empty());
+    }
+
     #[test]
     fn a_turn_being_sent_is_not_cancelled_one_at_a_time() {
         let dir = TestDir::new("scheduled-sending");
         let store = store(&dir);
         let turn = at(&store, MIN_AHEAD_MS).unwrap();
-        assert!(store.cancel("chat:other", &turn.id).is_err());
+        assert!(store.cancel("chat:other", &turn.id, said).is_err());
         store.claim_due(turn.run_at).unwrap();
-        assert!(store.cancel("chat:a", &turn.id).is_err());
-        assert_eq!(store.cancel_chat("chat:a").turns.len(), 1);
+        assert!(store.cancel("chat:a", &turn.id, said).is_err());
+        store.cancel_chat("chat:a", said);
+        assert_eq!(store.owed_notices(None, turn.run_at).len(), 1);
         assert!(!store.active_dispatch("chat:a", &turn.id));
     }
 
@@ -524,7 +696,7 @@ mod tests {
             |mode| std::fs::set_permissions(&*dir, std::fs::Permissions::from_mode(mode)).unwrap();
         mode(0o500);
         let scheduled = at(&store, MIN_AHEAD_MS);
-        let cancelled = store.cancel("chat:a", &turn.id).unwrap();
+        let cancelled = store.cancel("chat:a", &turn.id, said).unwrap();
         let owes = store.owes();
         mode(0o700);
         assert!(scheduled.is_err());

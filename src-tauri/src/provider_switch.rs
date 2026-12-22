@@ -476,24 +476,40 @@ pub(super) fn run_provider_switch(
         }
     }
     manager.remember_start(key, saved.clone());
-    let result = start_session(
-        manager.clone(),
-        Voice::host(key.clone()),
-        saved.cwd.clone(),
-        saved.agent,
-        saved.model.clone(),
-        saved.access,
-        Some(prompt),
-        None,
-        saved.extra_dirs.clone(),
-        saved.env.clone(),
-        saved.effort.clone(),
-        entry.pending_turn.as_ref().map(|turn| turn.images.clone()),
-        saved.lite,
-        Some(format!("octiq-provider-switch-{}", entry.id)),
-        false,
-        None,
-    );
+    // A scheduled turn waiting on this switch is in the new session's prompt,
+    // so its receipt is confirmed before that session starts. A person's turn
+    // is recorded once it has.
+    let is_scheduled = |turn: &&crate::auto_resume::PendingTurn| {
+        turn.turn_id
+            .starts_with(crate::scheduled_turns::TURN_PREFIX)
+    };
+    let kept = entry
+        .pending_turn
+        .as_ref()
+        .filter(is_scheduled)
+        .map_or(Ok(()), |turn| {
+            record_turn_before_sending(&manager, key, &turn.turn_id, &turn.text, &turn.images, None)
+        });
+    let result = kept.and_then(|()| {
+        start_session(
+            manager.clone(),
+            Voice::host(key.clone()),
+            saved.cwd.clone(),
+            saved.agent,
+            saved.model.clone(),
+            saved.access,
+            Some(prompt),
+            None,
+            saved.extra_dirs.clone(),
+            saved.env.clone(),
+            saved.effort.clone(),
+            entry.pending_turn.as_ref().map(|turn| turn.images.clone()),
+            saved.lite,
+            Some(format!("octiq-provider-switch-{}", entry.id)),
+            false,
+            None,
+        )
+    });
     manager
         .handoffs
         .lock()
@@ -512,7 +528,9 @@ pub(super) fn run_provider_switch(
     }
     result?;
     if let Some(turn) = &entry.pending_turn {
-        record_durable_user_turn(key, &turn.turn_id, &turn.text, &turn.images);
+        if !is_scheduled(&turn) {
+            record_durable_user_turn(key, &turn.turn_id, &turn.text, &turn.images);
+        }
         record_delivery(key, Some(&turn.turn_id), "dispatched");
     }
     announce_provider_switch(&manager, key, &entry.start.settings(), &target)

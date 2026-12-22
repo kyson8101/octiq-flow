@@ -245,6 +245,48 @@ fn a_chat_whose_provider_changed_still_gets_the_turn_with_its_history() {
     let _ = end_process(&w.svc.chats, &key);
 }
 
+/// The agent wrote the words, so no reader of the history may say the person
+/// did: not from the host's envelope, and not from the provider's echo of it.
+#[test]
+fn a_delivered_turn_is_never_read_back_as_the_persons() {
+    let w = World::new();
+    let key = w.chat(json!({}));
+    let at = now();
+    let id = w.schedule(&key, at);
+    w.sweep(at + MINUTE);
+    end_process(&w.svc.chats, &key).unwrap();
+    let envelope = events(&key, "user").remove(0);
+    assert_eq!(envelope["octiq_origin"], "scheduled");
+    assert_eq!(envelope["octiq_scheduled_by"], key.as_str());
+
+    // Claude's echo carries the words and no host mark but the turn's id.
+    let mut echo = json!({
+        "type": "user", "uuid": "claude-own", "isReplay": true,
+        "message": envelope["message"].clone(),
+    });
+    stamp_user_turn_id(
+        &mut echo,
+        ChatAgent::Claude,
+        Some(&format!("{}{id}", crate::scheduled_turns::TURN_PREFIX)),
+    );
+    for line in [&envelope, &echo] {
+        let read = crate::conversation_tools::entries(line, false).remove(0);
+        assert_eq!(
+            (read.role.as_str(), read.speaker.as_str()),
+            ("system", "Scheduled turn")
+        );
+    }
+
+    // A person's own turn reads as it did, even one that quotes the tag.
+    let own = durable_user_event("user-1", "[OctiqFlow scheduled turn] what is this?", &[]);
+    assert!(own.get("octiq_origin").is_none());
+    let read = crate::conversation_tools::entries(&own, false).remove(0);
+    assert_eq!(
+        (read.role.as_str(), read.speaker.as_str()),
+        ("user", "User")
+    );
+}
+
 /// Never an interruption: a chat in the middle of a turn keeps it for later.
 #[test]
 fn a_busy_chat_queues_the_turn() {
@@ -428,4 +470,253 @@ fn the_time_is_one_of_an_offset_time_or_minutes() {
         w.svc.chats.scheduled.pending(Some(&key)).unwrap()[0].run_at,
         at + 5 * MINUTE
     );
+}
+
+/// Permissions on the chat's record, or on the folder that holds it, put back
+/// when it is dropped.
+#[cfg(unix)]
+struct Unwritable(std::path::PathBuf, u32);
+
+#[cfg(unix)]
+impl Unwritable {
+    fn set(path: std::path::PathBuf, mode: u32, restored: u32) -> Self {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+        Self(path, restored)
+    }
+
+    /// Nothing more can be appended to `key`'s record.
+    fn record(key: &str) -> Self {
+        record_chat_event(key, json!({ "type": "octiq_test" }));
+        let file = format!("{}.jsonl", key.replace(':', "_"));
+        Self::set(
+            crate::transcript::chats_dir().unwrap().join(file),
+            0o400,
+            0o600,
+        )
+    }
+
+    /// A line can be written and not confirmed: the folder cannot be synced.
+    fn folder(key: &str) -> Self {
+        record_chat_event(key, json!({ "type": "octiq_test" }));
+        Self::set(crate::transcript::chats_dir().unwrap(), 0o300, 0o700)
+    }
+}
+
+#[cfg(unix)]
+impl Drop for Unwritable {
+    fn drop(&mut self) {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(self.1));
+    }
+}
+
+#[cfg(unix)]
+impl World {
+    /// A sweep whose provider keeps what it is given.
+    fn sweep_into(&self, now: i64, given: &std::path::Path) {
+        launch_seam::set(format!("cat >> '{}'", given.display()));
+        sweep_scheduled_turns(&self.svc, now);
+        let _ = launch_seam::take();
+    }
+}
+
+/// How many times the provider has been given the scheduled words, waiting
+/// until it has `at_least` and then a moment for one too many.
+#[cfg(unix)]
+fn times_given(given: &std::path::Path, at_least: usize) -> usize {
+    let count = || {
+        std::fs::read_to_string(given)
+            .unwrap_or_default()
+            .matches("look at the build")
+            .count()
+    };
+    for _ in 0..500 {
+        if count() >= at_least {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    count()
+}
+
+/// Sent without a receipt, a crash would leave nothing to say it was sent,
+/// and the restart would send it again.
+#[cfg(unix)]
+#[test]
+fn a_new_process_is_given_nothing_until_the_receipt_is_written() {
+    let w = World::new();
+    let key = w.chat(json!({}));
+    let at = now();
+    w.schedule(&key, at);
+    let given = w.home.join("given");
+    let shut = Unwritable::record(&key);
+    w.sweep_into(at + MINUTE, &given);
+    assert_eq!(times_given(&given, 0), 0);
+    let pending = w.svc.chats.scheduled.pending(Some(&key)).unwrap();
+    assert_eq!(pending.len(), 1);
+    let why = pending[0].last_error.clone().unwrap();
+    assert!(why.contains("could not be saved"), "{why}");
+
+    drop(shut);
+    w.sweep_into(at + 3 * MINUTE, &given);
+    assert_eq!(times_given(&given, 1), 1);
+    assert_eq!(delivered(&key).len(), 1);
+    assert_eq!(w.waiting(&key), 0);
+    end_process(&w.svc.chats, &key).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_live_process_is_given_nothing_until_the_receipt_is_written() {
+    let w = World::new();
+    let key = w.chat(json!({}));
+    let at = now();
+    let given = w.home.join("given");
+    w.schedule(&key, at);
+    w.sweep_into(at + MINUTE, &given);
+    assert_eq!(times_given(&given, 1), 1);
+    w.svc.chats.test_busy(&key, false);
+
+    w.schedule(&key, at + 2 * MINUTE);
+    let shut = Unwritable::record(&key);
+    w.sweep_into(at + 3 * MINUTE, &given);
+    assert_eq!(times_given(&given, 1), 1);
+    assert_eq!(w.waiting(&key), 1);
+
+    drop(shut);
+    w.sweep_into(at + 5 * MINUTE, &given);
+    assert_eq!(times_given(&given, 2), 2);
+    assert_eq!(delivered(&key).len(), 2);
+    assert_eq!(w.waiting(&key), 0);
+    end_process(&w.svc.chats, &key).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_busy_chat_queues_nothing_without_a_receipt() {
+    let w = World::new();
+    let key = w.chat(json!({}));
+    w.svc.chats.test_launch(&key);
+    w.svc.chats.test_busy(&key, true);
+    let at = now();
+    w.schedule(&key, at);
+    let shut = Unwritable::record(&key);
+    w.sweep(at + MINUTE);
+    assert!(!w.svc.chats.has_queued_turns(&key));
+    assert_eq!(w.waiting(&key), 1);
+
+    drop(shut);
+    w.sweep(at + 3 * MINUTE);
+    assert!(w.svc.chats.has_queued_turns(&key));
+    assert_eq!(delivered(&key).len(), 1);
+    assert_eq!(w.waiting(&key), 0);
+    w.svc.chats.test_end(&key);
+}
+
+/// The line is in the record and nobody can say it would survive: it is not
+/// yet a receipt, so it is neither sent on nor taken for a sending.
+#[cfg(unix)]
+#[test]
+fn a_receipt_written_but_not_confirmed_is_neither_sent_nor_taken_as_sent() {
+    let w = World::new();
+    let key = w.chat(json!({}));
+    let at = now();
+    w.schedule(&key, at);
+    let given = w.home.join("given");
+    let shut = Unwritable::folder(&key);
+    w.sweep_into(at + MINUTE, &given);
+    assert_eq!(times_given(&given, 0), 0);
+    assert_eq!(delivered(&key).len(), 1, "the line was written");
+    assert_eq!(w.waiting(&key), 1);
+
+    drop(shut);
+    w.sweep_into(at + 3 * MINUTE, &given);
+    assert_eq!(times_given(&given, 1), 1);
+    assert_eq!(delivered(&key).len(), 1, "confirmed, not written again");
+    assert_eq!(w.waiting(&key), 0);
+    end_process(&w.svc.chats, &key).unwrap();
+}
+
+/// A line the person is owed about an ended turn is written once, however
+/// often it has to be tried.
+#[cfg(unix)]
+#[test]
+fn a_cancel_line_that_could_not_be_written_is_said_once_later() {
+    for restarted in [false, true] {
+        let mut w = World::new();
+        let key = w.chat(json!({}));
+        let at = now();
+        let id = w.schedule(&key, at);
+        let shut = Unwritable::record(&key);
+        dispatch(
+            &w.svc,
+            "scheduled_turn_cancel",
+            json!({ "key": key, "id": id }),
+        )
+        .unwrap();
+        assert_eq!(w.waiting(&key), 0);
+        assert!(events(&key, "octiq_scheduled_turn_cancelled").is_empty());
+
+        drop(shut);
+        if restarted {
+            w.restart();
+        }
+        w.sweep(now() + 2 * MINUTE);
+        assert_eq!(events(&key, "octiq_scheduled_turn_cancelled").len(), 1);
+        w.sweep(now() + 4 * MINUTE);
+        assert_eq!(events(&key, "octiq_scheduled_turn_cancelled").len(), 1);
+        assert!(w
+            .svc
+            .chats
+            .scheduled
+            .owed_notices(None, i64::MAX)
+            .is_empty());
+        assert!(delivered(&key).is_empty());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_cancel_line_written_but_not_confirmed_is_not_written_twice() {
+    let mut w = World::new();
+    let key = w.chat(json!({}));
+    let at = now();
+    let id = w.schedule(&key, at);
+    let shut = Unwritable::folder(&key);
+    cancel_scheduled_turn(&w.svc.chats, &key, &id, "cancelled by you").unwrap();
+    assert_eq!(events(&key, "octiq_scheduled_turn_cancelled").len(), 1);
+    assert_eq!(
+        w.svc.chats.scheduled.owed_notices(None, i64::MAX).len(),
+        1,
+        "still owed until it is confirmed"
+    );
+
+    drop(shut);
+    w.restart();
+    w.sweep(now() + 2 * MINUTE);
+    assert_eq!(events(&key, "octiq_scheduled_turn_cancelled").len(), 1);
+    assert!(w
+        .svc
+        .chats
+        .scheduled
+        .owed_notices(None, i64::MAX)
+        .is_empty());
+}
+
+/// `/clear` removes the history; a line owed to it stays with it.
+#[cfg(unix)]
+#[test]
+fn a_cleared_chat_is_not_told_what_its_old_history_was_owed() {
+    let w = World::new();
+    let key = w.chat(json!({}));
+    let at = now();
+    let id = w.schedule(&key, at);
+    let shut = Unwritable::record(&key);
+    cancel_scheduled_turn(&w.svc.chats, &key, &id, "cancelled by you").unwrap();
+    drop(shut);
+    chat_forget_impl(&w.svc.chats, key.clone()).unwrap();
+    w.sweep(now() + 2 * MINUTE);
+    assert!(events(&key, "octiq_scheduled_turn_cancelled").is_empty());
 }

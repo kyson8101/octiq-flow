@@ -23,6 +23,11 @@ describe("chat preview", () => {
     ]);
   });
 
+  it("does not show a turn the agent scheduled as the person's", () => {
+    expect(previewMessages([message("m", "Check the build", { turnId: "octiq-scheduled-1" })])[0].speaker)
+      .toBe("Scheduled turn");
+  });
+
   it("bounds long messages without losing the latest turn", () => {
     expect(previewMessages([message("long", "a".repeat(1000))])[0].text).toBe("a".repeat(420) + "…");
   });
