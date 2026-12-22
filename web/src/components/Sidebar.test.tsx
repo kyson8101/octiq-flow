@@ -492,6 +492,14 @@ describe("task-oriented Sidebar", () => {
     expect(out).toContain('class="chat-snippet">I am checking the routes now.</span>');
   });
 
+  it("names the branch of a chat's own worktree, and none for a chat in the project's checkout", () => {
+    const out = html({ conversations: [{ ...chat("a"), cwd: "/trees/a" }, { ...chat("b"), cwd: "/repo" }], chatBranches: { "/trees/a": "octiq/fix-a" } });
+    expect(out.match(/class="chat-branch"/g)).toHaveLength(1);
+    expect(out).toContain('title="Own worktree, on branch octiq/fix-a"');
+    expect(out).toContain("<span>fix-a</span>");
+    expect(out).toContain('aria-label="Task a, octiq-flow, branch octiq/fix-a');
+  });
+
   it("keeps pin, rename, delete, and resize actions", () => {
     const out = html({ conversations: [{ ...chat("a"), pinned: true }], onResize: () => {} });
     expect(out).toContain('aria-label="Task a, octiq-flow, pinned"');

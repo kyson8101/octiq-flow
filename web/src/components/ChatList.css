@@ -321,6 +321,24 @@
   line-height: 16px;
   white-space: nowrap;
 }
+/* The chat's own worktree. It takes the place of the agent's name, whose face
+   stays: the line has room for one of them, and the row grows for neither. */
+.sidebar .task-chat-list .chat-branch {
+  display: inline-flex;
+  align-items: center;
+  /* The reply gives way, not the branch: half a branch names nothing. */
+  flex: none;
+  gap: 3px;
+  min-width: 0;
+  max-width: 46%;
+  color: var(--fg-3);
+  font-family: var(--mono);
+  font-size: 10.5px;
+  line-height: 16px;
+  white-space: nowrap;
+}
+.sidebar .task-chat-list .chat-branch svg { flex: none; }
+.sidebar .task-chat-list .chat-branch span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .sidebar .task-chat-list .chat-meta { min-height: 18px; margin-top: 2px; }
 
 /* What waits on the person takes the second line: the badge, then what the
@@ -455,7 +473,7 @@
   .sidebar .task-chat-list .chat-snippet,
   .sidebar .task-chat-list .chat-workflow-status,
   .sidebar .task-chat-list .chat-where { height: 18px; font-size: 13px; line-height: 18px; }
-  .sidebar .task-chat-list .chat-model { font-size: 11.5px; line-height: 18px; }
+  .sidebar .task-chat-list :is(.chat-model, .chat-branch) { font-size: 11.5px; line-height: 18px; }
 
   /* 9 + 20 + 2 + 26 + 9 = 66. The badge is drawn 26px tall and takes a
      press over 44px, none of it outside its own row. */

@@ -127,7 +127,9 @@ through it (`title-wave`, `title-breath` in `ChatList.css`; one steady colour
 under reduced motion), done is a small tick before the time, and ticking a chat
 off is a button beside "⋯" for a pointer and an item in that menu for everyone.
 The title is the only thing in the column that keeps moving; do not add
-another. Projects stand in the person's own order and never move by activity.
+another. A chat with a worktree of its own names that branch on its second line
+(`lib/chatBranches`), where the agent's name would be; one that works in the
+project's checkout does not, because the heading names that. Projects stand in the person's own order and never move by activity.
 
 **Small answers to a hand are in `lib/touchMotion`**: a pressed button dips
 (one listener for the whole app), the highlight glides to the chat picked, the

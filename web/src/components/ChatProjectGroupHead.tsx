@@ -2,6 +2,11 @@
 import type { CSSProperties } from "react";
 import { ProjectAvatar, type ProjectAppearance } from "./ProjectAvatar";
 
+export function BranchIcon() {
+  return <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round"
+    strokeLinejoin="round" aria-hidden="true"><circle cx="6" cy="5" r="2.5" /><circle cx="6" cy="19" r="2.5" /><circle cx="18" cy="8" r="2.5" /><path d="M6 7.5v9M18 10.5c0 4-6 3-11 5" /></svg>;
+}
+
 /** What a folded group still has to say about the chats it hides. */
 export type HiddenChats = { waiting: number; working: number; unread: number };
 
@@ -37,8 +42,7 @@ export function ChatProjectGroupHead({ groupKey, name, project, color, branch, c
       <span className="chat-group-label">
         <span className="chat-group-name" title={name}>{name}</span>
         {branch && <span className="chat-group-branch" title={`Branch ${branch}`}>
-          <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round"
-            strokeLinejoin="round" aria-hidden="true"><circle cx="6" cy="5" r="2.5" /><circle cx="6" cy="19" r="2.5" /><circle cx="18" cy="8" r="2.5" /><path d="M6 7.5v9M18 10.5c0 4-6 3-11 5" /></svg>
+          <BranchIcon />
           <span>{branch}</span>
         </span>}
       </span>

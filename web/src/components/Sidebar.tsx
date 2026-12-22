@@ -13,7 +13,8 @@ import {
   type ChatProjectGroup,
 } from "../lib/chatProjectGroups";
 import { projectColor } from "../lib/projectColor";
-import { ChatProjectGroupHead, type HiddenChats } from "./ChatProjectGroupHead";
+import { BranchIcon, ChatProjectGroupHead, type HiddenChats } from "./ChatProjectGroupHead";
+import { shortBranch } from "../lib/chatBranches";
 import { isWorkerChat, ordinaryChats, EMPTY_ORCHESTRATION, type OrchestrationSnapshot } from "../lib/orchestration";
 import { chatRunLine, chatSnapshot, rowRun, stableWorkflowFacts, workerLine, workflowChatList, type WorkflowFacts } from "../lib/chatWorkflow";
 import { workingTaskCount } from "../lib/agentsDashboard";
@@ -91,7 +92,7 @@ export function Sidebar({
   conversations: everyChat, currentConversation, running, busy, waiting = NO_WAITS, completing = NONE, deleting = NONE,
   leaving = NONE, deleteMs = 2000, onPickConversation, getPreviewMessages,
   loadPreview, onNewChat, newLabel = "New task", allowEmptyCreate = true, onDelete, onPin, onToggleDone, onRename, onArchiveWorker,
-  branches = {}, chatParents = NO_PARENTS, onResize, onCollapse,
+  branches = {}, chatBranches = {}, chatParents = NO_PARENTS, onResize, onCollapse,
   onSearch, onSettings, onAgents, onProjects, onPullRequests, onDisk, activeView = null,
   projectsReady = true, chatsReady = true,
   leadsOnly = false, leadReading = { threads: null, error: null, freshness: "cached" }, onOpenLead, openingLead, leadOpenError, navigationReady = true,
@@ -150,6 +151,8 @@ export function Sidebar({
   onRename: (id: string, title: string) => void;
   onArchiveWorker?: (attemptId: string, archived: boolean) => Promise<void>;
   branches?: Readonly<Record<string, string>>;
+  /** Folder to branch, for chats with a worktree of their own (`lib/chatBranches`). */
+  chatBranches?: Readonly<Record<string, string>>;
   chatParents?: ReadonlyMap<string, string>;
   onResize?: (event: React.PointerEvent<HTMLElement>) => void;
   /** Put the column away. Only given where the sidebar is a column. */
@@ -410,7 +413,9 @@ export function Sidebar({
     // it is a decision of the person's or a failure (`lib/chatWorkflow`).
     const workflowLine = task && attempt ? workerLine(task, attempt) : run ? chatRunLine(workflow, run, pendingView.held) : null;
     const workflowLabel = workflowLine?.text ?? null;
-    const branch = projectInfo.status === "home" ? (attempt?.branch || (parent ? "" : branches[chat.projectId])) : "";
+    // The branch of the one worktree this chat has. A worker shares its chat's.
+    const ownBranch = !parent && chat.cwd ? chatBranches[chat.cwd] ?? "" : "";
+    const branch = ownBranch || (projectInfo.status === "home" ? (attempt?.branch || (parent ? "" : branches[chat.projectId])) : "");
     const projectContext = branch ? `${projectName} | ${branch}` : projectName;
     // A row whose heading already names its one project has no project line.
     const headingSaysProject = groupKey !== undefined && groupKey === (projectInfo.status === "home" ? projectInfo.homeProjectId
@@ -503,15 +508,18 @@ export function Sidebar({
                   {workflowLabel
                     ? <span key="status" className="chat-workflow-status" data-tone={workflowLine?.tone ?? undefined} title={workflowLabel}>{workflowLabel}</span>
                     : <span key="snippet" className="chat-snippet">{plainSnippet(snippet)}</span>}
+                  {ownBranch && <span className="chat-branch" title={`Own worktree, on branch ${ownBranch}`}>
+                    <BranchIcon /><span>{shortBranch(ownBranch)}</span>
+                  </span>}
                   {persona ? (
                     <span className="chat-model chat-persona" title={`${persona.name}${model ? ` · ${model.name} ${model.model}` : ""}`}>
                       <AgentAvatar name={persona.name} avatar={persona.avatar} id={persona.id ?? persona.name} size={14} removed={persona.removed} decorative />
-                      <span>{persona.name}</span>
+                      {!ownBranch && <span>{persona.name}</span>}
                     </span>
                   ) : model && (
                     <span className="chat-model" title={`Active model: ${model.name} · ${model.model}`}>
                       <AgentLogo agent={model.agent} size={10} />
-                      <span>{model.model}</span>
+                      {!ownBranch && <span>{model.model}</span>}
                     </span>
                   )}
                 </span>
