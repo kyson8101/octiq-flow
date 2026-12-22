@@ -7,8 +7,11 @@ import { modelFromId } from "../lib/agentProviders";
 import { buildChatTree, type ChatNode } from "../lib/chatTree";
 import { recall, remember } from "../lib/remember";
 import { latestResponse, plainSnippet } from "../lib/chatPreview";
-import { conversationProjectInfo, conversationProjectSummary, type ConversationProjectInfo } from "../lib/conversationProjects";
-import { chatProjectGroups, OTHER_CHATS, rememberCollapsedProjects, savedCollapsedProjects, type ChatProjectGroup } from "../lib/chatProjectGroups";
+import { conversationColorProjectId, conversationProjectInfo, conversationProjectSummary, type ConversationProjectInfo } from "../lib/conversationProjects";
+import {
+  chatProjectGroups, OTHER_CHATS, placedInfo, rememberChatPlaces, rememberCollapsedProjects, savedChatPlaces, savedCollapsedProjects,
+  type ChatProjectGroup,
+} from "../lib/chatProjectGroups";
 import { projectColor } from "../lib/projectColor";
 import { ChatProjectGroupHead, type HiddenChats } from "./ChatProjectGroupHead";
 import { isWorkerChat, ordinaryChats, EMPTY_ORCHESTRATION, type OrchestrationSnapshot } from "../lib/orchestration";
@@ -187,7 +190,11 @@ export function Sidebar({
   // that turns up a new row, with an entry of its own: forty rows each opening
   // their own height at the same moment is a stampede, not an arrival.
   const listed = useEntry(chatsReady || everyChat.length > 0);
-  const knownProjects = [...projects, ...shelved];
+  // Where this browser last listed each chat: what the list is grouped by until
+  // the project list and the ledger answer (`lib/chatProjectGroups`).
+  const [placesAtLoad] = useState(savedChatPlaces);
+  const placed = useRef(placesAtLoad);
+  const knownProjects: Project[] = projectsReady ? [...projects, ...shelved] : placed.current?.projects ?? [];
   const projectLedger = ledgerSnapshot === undefined ? orchestration : ledgerSnapshot;
   const projectById = new Map(knownProjects.map((project) => [project.id, project]));
   // Read once a render: the groups and the rows ask the same question.
@@ -196,6 +203,7 @@ export function Sidebar({
     let info = projectInfos.get(chat.id);
     if (!info) {
       info = conversationProjectInfo(chat, projectLedger, coordinatorChatKeys, ledgerUnavailable, knownProjects);
+      if (!projectLedger || !coordinatorChatKeys) info = placedInfo(info, placed.current?.places[chat.id], (id) => projectById.has(id));
       projectInfos.set(chat.id, info);
     }
     return info;
@@ -262,10 +270,26 @@ export function Sidebar({
   const recentNodes = showArchived
     ? archivedConversations.map((chat): ChatNode => ({ chat, children: [], descendants: [] }))
     : tree.filter((node) => !hasPin(node));
-  // Archived workers stay one flat list, and so does everything until every
-  // listed chat's project is known.
-  const groups = showArchived || !projectsReady ? null
+  // Archived workers stay one flat list. So does a browser's very first load,
+  // until every listed chat's project is known: with nothing remembered, each
+  // chat would be drawn under one heading and move to another.
+  const settling = !projectsReady || recentNodes.some((node) => projectInfoOf(node.chat).status === "loading");
+  const groups = showArchived || (settling && !placed.current) ? null
     : chatProjectGroups(recentNodes, projectInfoOf, knownProjects.map((project) => project.id));
+  // Remembered only from real answers, never from what was remembered.
+  const answered = projectsReady && chatsReady && !!projectLedger && !!coordinatorChatKeys && !settling && knownProjects.length > 0;
+  const placesNow = answered && groups ? JSON.stringify([
+    knownProjects.map(({ id, name, color, initial }) => ({ id, name, color, initial })),
+    [...pinnedNodes, ...recentNodes].map((node) => [node.chat.id, conversationColorProjectId(projectInfoOf(node.chat), (id) => projectById.has(id)) ?? OTHER_CHATS]),
+  ]) : null;
+  useEffect(() => {
+    if (!placesNow) return;
+    const [known, listed] = JSON.parse(placesNow) as [Project[], [string, string][]];
+    // The other views' chats keep the place they had, while they still exist.
+    const kept = Object.entries(placed.current?.places ?? {}).filter(([id]) => conversationById.has(id));
+    placed.current = { projects: known, places: Object.fromEntries([...kept, ...listed]) };
+    rememberChatPlaces(placed.current);
+  }, [placesNow]);
   // A chat that answers goes to the top of its list and the rows it passed
   // drop by one: each of them moves there (`lib/rowMotion`). Only the listed
   // rows; a chat's own task chats move with the row that holds them. A

@@ -23,21 +23,16 @@ export type ChatProjectGroup = {
   nodes: ChatNode[];
 };
 
-/** The groups to draw, or null while a chat's project is still being read:
- *  grouping then would send that chat from one heading to another a moment
- *  later, so the list stays flat until it can be grouped once. */
 export function chatProjectGroups(
   nodes: readonly ChatNode[],
   infoOf: (chat: ChatNode["chat"]) => ConversationProjectInfo,
   /** The registered projects, in the person's order. */
   projectIds: readonly string[],
-): ChatProjectGroup[] | null {
+): ChatProjectGroup[] {
   const registered = new Set(projectIds);
   const groups = new Map<string, ChatNode[]>();
   for (const node of nodes) {
-    const info = infoOf(node.chat);
-    if (info.status === "loading") return null;
-    const key = conversationColorProjectId(info, (id) => registered.has(id)) ?? OTHER_CHATS;
+    const key = conversationColorProjectId(infoOf(node.chat), (id) => registered.has(id)) ?? OTHER_CHATS;
     const group = groups.get(key);
     if (group) group.push(node);
     else groups.set(key, [node]);
@@ -46,6 +41,49 @@ export function chatProjectGroups(
     const members = groups.get(key);
     return members ? [{ key, nodes: members }] : [];
   });
+}
+
+/** Where this browser last saw each chat listed, so a page load groups the list
+ *  at once. The project list and, seconds behind it, the task ledger say where
+ *  a chat's work is; until they answer, the last answer stands. Never a source
+ *  of truth: the real reading replaces it as soon as there is one. */
+export type ChatPlaces = {
+  /** In the person's order, with what a heading draws. No icon: it can be a
+   *  whole image, and this shares a small store with everything else. */
+  projects: { id: string; name: string; color?: string; initial?: string }[];
+  /** Chat id → project id, or `OTHER_CHATS`. */
+  places: Record<string, string>;
+};
+
+const PLACES_KEY = "octiq.chat.project-places";
+
+export function savedChatPlaces(): ChatPlaces | null {
+  try {
+    const value = JSON.parse(recall(PLACES_KEY) ?? "null") as Partial<ChatPlaces> | null;
+    if (!value || !Array.isArray(value.projects) || typeof value.places !== "object" || value.places === null) return null;
+    const projects = value.projects.filter((project) => typeof project?.id === "string" && typeof project.name === "string");
+    return projects.length > 0 ? { projects, places: value.places } : null;
+  } catch {
+    return null;
+  }
+}
+
+export function rememberChatPlaces(value: ChatPlaces): void {
+  remember(PLACES_KEY, JSON.stringify({
+    projects: value.projects.map(({ id, name, color, initial }) => ({ id, name, color, initial })),
+    places: value.places,
+  }));
+}
+
+/** A chat's reading while the ledger has not answered: the project it was last
+ *  listed under, if that is still a project; otherwise what is known now. */
+export function placedInfo(
+  info: ConversationProjectInfo,
+  place: string | undefined,
+  isRegistered: (projectId: string) => boolean,
+): ConversationProjectInfo {
+  if ((info.status !== "loading" && info.status !== "unknown") || !place || !isRegistered(place)) return info;
+  return { status: "home", destinations: [], taskCount: 0, unknownTaskCount: 0, homeProjectId: place };
 }
 
 const COLLAPSED_PROJECTS_KEY = "octiq.chat.collapsed-projects";

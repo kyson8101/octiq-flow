@@ -204,7 +204,26 @@ describe("task-oriented Sidebar", () => {
       expect([...order].sort((a, b) => a - b)).toEqual(order);
     });
 
-    it("stays flat until the projects and every chat's work are known", () => {
+    it("groups at once on a page load, by where each chat was last listed", () => {
+      vi.stubGlobal("localStorage", {
+        getItem: (key: string) => key === "octiq.chat.project-places" ? JSON.stringify({
+          projects: [{ id: "p1", name: "octiq-flow" }, { id: "p2", name: "starfall-social" }], places: { a: "p1", cto: "p2" },
+        }) : null,
+        setItem: () => {}, removeItem: () => {},
+      });
+      const conversations = [chat("cto", "general"), chat("a")];
+      const grouped = ["octiq-flow, 1 chat", "starfall-social, 1 chat"];
+      // Nothing answered; then the project list alone, the ledger still out.
+      expect(headings(html({ conversations, projects: [], projectsReady: false, ledgerSnapshot: null, coordinatorChatKeys: null }))).toEqual(grouped);
+      const waiting = html({ conversations, ledgerSnapshot: null, coordinatorChatKeys: new Set(["chat:cto"]) });
+      expect(headings(waiting)).toEqual(grouped);
+      expect(waiting).not.toContain("Projects loading…");
+      // The ledger's answer wins over what was remembered.
+      expect(headings(html({ conversations, orchestration: coordinatorLedger(["p1"]), coordinatorChatKeys: new Set(["chat:cto"]) })))
+        .toEqual(["octiq-flow, 2 chats"]);
+    });
+
+    it("stays flat on a browser's first load until the projects and every chat's work are known", () => {
       expect(headings(html({ conversations: [chat("a")], projectsReady: false }))).toEqual([]);
       const loading = html({ conversations: [chat("a"), chat("cto", "p2")], ledgerSnapshot: null, coordinatorChatKeys: new Set(["chat:cto"]) });
       expect(headings(loading)).toEqual([]);

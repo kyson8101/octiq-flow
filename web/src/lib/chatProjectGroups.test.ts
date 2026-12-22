@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { chatProjectGroups, OTHER_CHATS } from "./chatProjectGroups";
+import { chatProjectGroups, OTHER_CHATS, placedInfo } from "./chatProjectGroups";
 import type { ChatNode } from "./chatTree";
 import type { ConversationProjectInfo } from "./conversationProjects";
 
@@ -17,7 +17,7 @@ const none = (status: "discussion" | "loading"): ConversationProjectInfo =>
 
 const group = (infos: Record<string, ConversationProjectInfo>) =>
   chatProjectGroups(Object.keys(infos).map(node), (chat) => infos[chat.id], ["p1", "p2", "p3"])
-    ?.map(({ key, nodes }) => [key, nodes.map((item) => item.chat.id)]) ?? null;
+    .map(({ key, nodes }) => [key, nodes.map((item) => item.chat.id)]);
 
 describe("chatProjectGroups", () => {
   it("keeps the person's project order whichever chat is newest, and each group's own order", () => {
@@ -31,7 +31,16 @@ describe("chatProjectGroups", () => {
       .toEqual([["p1", ["one"]], [OTHER_CHATS, ["several", "talk", "gone"]]]);
   });
 
-  it("does not group while any chat's project is still being read", () => {
-    expect(group({ a: home("p1"), b: none("loading") })).toBeNull();
+});
+
+describe("placedInfo", () => {
+  const registered = (id: string) => id === "p1";
+  it("stands in only for a reading that has not come, and only with a project that still exists", () => {
+    expect(placedInfo(none("loading"), "p1", registered)).toEqual(home("p1"));
+    expect(placedInfo(none("loading"), "removed", registered)).toEqual(none("loading"));
+    expect(placedInfo(none("loading"), undefined, registered)).toEqual(none("loading"));
+    // A real answer is never overruled by what was remembered.
+    expect(placedInfo(work("p2"), "p1", registered)).toEqual(work("p2"));
+    expect(placedInfo(none("discussion"), "p1", registered)).toEqual(none("discussion"));
   });
 });
