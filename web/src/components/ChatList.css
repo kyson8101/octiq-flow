@@ -231,25 +231,22 @@
    it. The chat's own turn, or a task it handed out (`is-tasks-running`): the
    one thing in the column that moves, so it is found at a glance.
 
-   The wave is three titles wide with its colour in the middle third, so it is
-   out of sight at both ends of the run and the loop has no seam. Both keep one
-   beat: the breath is fullest as the wave is in the middle. */
+   Waves of a fixed length, one behind the other, so a short title never waits
+   for one to cross the empty rest of its box. Between two crests the ink is
+   still tinted: a working title is never the plain white of a still one. One
+   run moves exactly one wave on, so the loop has no seam; a breath is two. */
 .sidebar .task-chat-list .chat { --title-ink: var(--fg-1); }
 .sidebar .task-chat-list .chat:is(.is-on, .is-unread) { --title-ink: var(--fg-0); }
 .sidebar .task-chat-list .chat:is(.is-busy, .is-tasks-running) > .chat-btn .chat-title {
-  background: linear-gradient(100deg,
-    var(--title-ink) 36%,
-    color-mix(in srgb, var(--ok) 70%, var(--title-ink)) 43%,
-    var(--ok) 50%,
-    color-mix(in srgb, var(--ok) 70%, var(--title-ink)) 57%,
-    var(--title-ink) 64%) 100% 0 / 300% 100% no-repeat;
+  --title-trough: color-mix(in srgb, var(--ok) 60%, var(--title-ink));
+  background: linear-gradient(90deg, var(--title-trough), var(--ok) 50%, var(--title-trough)) 0 0 / 180px 100% repeat-x;
   -webkit-background-clip: text;
   background-clip: text;
   color: transparent;
-  animation: title-wave 2.8s linear infinite, title-breath 2.8s ease-in-out infinite;
+  animation: title-wave 1s linear infinite, title-breath 2s ease-in-out infinite;
 }
-@keyframes title-wave { from { background-position-x: 100%; } to { background-position-x: 0; } }
-@keyframes title-breath { 0%, 100% { opacity: 0.72; } 50% { opacity: 1; } }
+@keyframes title-wave { from { background-position-x: 0; } to { background-position-x: 180px; } }
+@keyframes title-breath { 0%, 100% { opacity: 0.78; } 50% { opacity: 1; } }
 .sidebar .task-chat-list .chat-done-mark { display: inline-flex; flex: none; color: var(--ok); }
 .sidebar .task-chat-list .chat-done-mark svg { width: 11px; height: 11px; }
 .sidebar .task-chat-list .chat-unread-dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
