@@ -4,7 +4,7 @@
    ground: no card, no wash. Colour is spent only on what differs — the
    project's logo, the open chat, work in flight, and what waits on the
    person. Every row is two lines and one height; nothing a row can say adds
-   a line except the badge for what waits on the person (4px) and the chips
+   a line except the badge for what waits on the person (2px) and the chips
    of a chat that works in several projects.
 
    Loaded after MobileSidebar.css. Every selector starts `.sidebar` so it
@@ -13,7 +13,7 @@
 
 /* ---- Sections: Pinned, Recent ---------------------------------------- */
 .sidebar .task-chat-content { padding: 4px 6px 12px; }
-.sidebar .sidebar-chat-section + .sidebar-chat-section { margin-top: 8px; }
+.sidebar .sidebar-chat-section + .sidebar-chat-section { margin-top: 18px; }
 .sidebar .sidebar-section-heading {
   margin: 0 9px;
   color: var(--fg-3);
@@ -29,7 +29,12 @@
 /* The order of the groups is the person's own and says nothing of recency,
    so a heading carries no time and no "new" mark: name, branch, count. What
    is happening inside is said by the rows, or by the heading once folded. */
-.sidebar .chat-group + .chat-group { margin-top: 4px; }
+/* The space between projects is what groups them: clearly more than between
+   two rows of one project. */
+.sidebar .chat-group + .chat-group { margin-top: 16px; }
+/* Folded ones in a row are lines of one list, with nothing to keep apart. */
+.sidebar .chat-group:has(> .chat-list[hidden]) + .chat-group:has(> .chat-list[hidden]) { margin-top: 4px; }
+.sidebar .chat-group > .chat-list { margin-top: 2px; }
 .sidebar .chat-group-head {
   --chat-project-color: var(--fg-3);
   position: sticky;
@@ -140,7 +145,7 @@
 }
 
 /* ---- A row ------------------------------------------------------------ */
-.sidebar .task-chat-list .chat-row + .chat-row { margin-top: 1px; }
+.sidebar .task-chat-list .chat-row + .chat-row { margin-top: 2px; }
 .sidebar .task-chat-list .chat {
   --chat-project-color: var(--fg-3);
   display: grid;
@@ -164,20 +169,20 @@
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--chat-project-color) 28%, var(--border));
 }
 
-/* 5 + 18 + 16 + 5 = 44. */
+/* 9 + 18 + 4 + 16 + 9 = 56. At 44 the list could not breathe. */
 .sidebar .task-chat-list .chat-btn {
   grid-column: 1;
   display: block;
   width: 100%;
   height: auto;
-  min-height: 44px;
-  padding: 5px 8px 5px 45px;
+  min-height: 56px;
+  padding: 9px 8px 9px 45px;
   transition:
     opacity 160ms ease-out,
     min-height var(--enter-reveal-duration) var(--enter-ease),
     padding-bottom var(--enter-reveal-duration) var(--enter-ease);
 }
-.sidebar .task-chat-list .chat-rename { grid-column: 1 / -1; height: 44px; padding: 0 8px 0 45px; }
+.sidebar .task-chat-list .chat-rename { grid-column: 1 / -1; height: 56px; padding: 0 8px 0 45px; }
 .sidebar .task-chat-list .chat-summary { display: block; }
 
 .sidebar .task-chat-list .chat-heading { display: flex; align-items: center; gap: 6px; min-width: 0; height: 18px; }
@@ -207,7 +212,7 @@
 }
 .sidebar .task-chat-list .chat.is-unread .chat-time { color: var(--fg-1); }
 
-.sidebar .task-chat-list .chat-line { display: flex; align-items: center; gap: 6px; min-width: 0; height: 16px; }
+.sidebar .task-chat-list .chat-line { display: flex; align-items: center; gap: 6px; min-width: 0; height: 16px; margin-top: 4px; }
 .sidebar .task-chat-list .chat-snippet,
 .sidebar .task-chat-list .chat-workflow-status {
   display: block;
@@ -225,7 +230,10 @@
 .sidebar .task-chat-list .chat-snippet { color: var(--fg-2); }
 /* The status takes the reply's place when a run starts to speak for the row:
    it fades in where the reply was, and the row's height does not change. */
-.sidebar .task-chat-list .chat-workflow-status { font-weight: 500; animation: enter-fade var(--enter-duration) var(--enter-ease); }
+/* Quiet, like the reply it stands in for: most rows have one, so only what the
+   person must decide and what failed keep a colour (`data-tone`). */
+.sidebar .task-chat-list .chat-workflow-status:not([data-tone]) { color: var(--fg-2); }
+.sidebar .task-chat-list .chat-workflow-status { animation: enter-fade var(--enter-duration) var(--enter-ease); }
 /* The ring says working. The words stay the colour of words. */
 .sidebar .task-chat-list .chat.is-busy .chat-snippet { color: var(--fg-2); }
 .sidebar .task-chat-list .chat.is-busy .chat-time { color: var(--fg-3); }
@@ -265,17 +273,17 @@
 .sidebar .task-chat-list .chat-meta { min-height: 18px; margin-top: 2px; }
 
 /* The logo keeps to the row's two lines: a row that grows (the badge, the
-   agents line under it) grows below the logo, not round it. (44 - 30) / 2. */
-.sidebar .task-chat-list .chat-badge { top: 7px; transform: none; }
+   agents line under it) grows below the logo, not round it. (56 - 30) / 2. */
+.sidebar .task-chat-list .chat-badge { top: 13px; transform: none; }
 
 /* What waits on the person takes the second line: the badge, then what the
-   line said. Laid over the line it replaces, so the row grows by 4px for the
+   line said. Laid over the line it replaces, so the row grows by 2px for the
    badge's height and by nothing else. Only the badge takes a press. */
-.sidebar .task-chat-list .chat.has-pending .chat-btn { min-height: 48px; padding-bottom: 9px; }
+.sidebar .task-chat-list .chat.has-pending .chat-btn { min-height: 58px; padding-bottom: 11px; }
 .sidebar .task-chat-list .chat.has-pending .chat-line { visibility: hidden; }
 .sidebar .task-chat-list .chat-pending-slot {
   position: absolute;
-  top: 24px;
+  top: 29px;
   left: 45px;
   right: 8px;
   grid-area: auto;
@@ -313,7 +321,7 @@
   .sidebar .task-chat-list .chat-actions-trigger {
     --chat-actions-mark: 22px;
     position: absolute;
-    top: 2px;
+    top: 6px;
     right: 4px;
     width: 30px;
     height: 24px;
@@ -363,10 +371,10 @@
   .sidebar .chat-group-fact, .sidebar .chat-group-count { font-size: 12px; }
   .sidebar .chat-group-fact.is-waiting { height: 22px; padding: 0 9px; }
 
-  /* 6 + 20 + 18 + 6 = 50. */
+  /* 9 + 20 + 4 + 18 + 9 = 60. */
   .sidebar .task-chat-list .chat { grid-template-columns: minmax(0, 1fr) 44px; }
-  .sidebar .task-chat-list .chat-btn { min-height: 50px; padding: 6px 0 6px 54px; }
-  .sidebar .task-chat-list .chat-rename { height: 50px; padding-left: 54px; }
+  .sidebar .task-chat-list .chat-btn { min-height: 60px; padding: 9px 0 9px 54px; }
+  .sidebar .task-chat-list .chat-rename { height: 60px; padding-left: 54px; }
   .sidebar .task-chat-list .chat-heading { height: 20px; }
   .sidebar .task-chat-list .chat-title { font-size: 15px; line-height: 20px; }
   .sidebar .task-chat-list .chat-time { font-size: 11.5px; line-height: 20px; }
@@ -377,15 +385,15 @@
   .sidebar .task-chat-list .chat-model { font-size: 11.5px; line-height: 18px; }
 
   /* The logo is a 44px target; the ring and the logo keep their size in it. */
-  .sidebar .task-chat-list .chat-badge { top: 3px; left: 4px; width: 44px; height: 44px; }
+  .sidebar .task-chat-list .chat-badge { top: 8px; left: 4px; width: 44px; height: 44px; }
   .sidebar .chat-badge-ring { inset: 6px; }
   .sidebar .chat-badge-check { right: 3px; bottom: 3px; }
   .sidebar .chat-badge-pin { right: 2px; top: 2px; }
 
-  /* 6 + 20 + 2 + 26 + 6 = 60. The badge is drawn 26px tall and takes a
+  /* 9 + 20 + 2 + 26 + 9 = 66. The badge is drawn 26px tall and takes a
      press over 44px, none of it outside its own row. */
-  .sidebar .task-chat-list .chat.has-pending .chat-btn { min-height: 60px; padding-bottom: 16px; }
-  .sidebar .task-chat-list .chat-pending-slot { top: 28px; left: 54px; right: 48px; }
+  .sidebar .task-chat-list .chat.has-pending .chat-btn { min-height: 66px; padding-bottom: 15px; }
+  .sidebar .task-chat-list .chat-pending-slot { top: 31px; left: 54px; right: 48px; }
   .sidebar .task-chat-list .chat-pending { height: 26px; margin: 0; padding: 0 10px 0 8px; font-size: 12px; line-height: 24px; }
   .sidebar .task-chat-list .chat-pending::after { content: ""; position: absolute; inset: -12px -4px -6px; }
   .sidebar .task-chat-list .chat-pending-rest { font-size: 13px; line-height: 26px; }
