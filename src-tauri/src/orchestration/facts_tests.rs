@@ -23,6 +23,9 @@ fn services(store: Arc<OrchestrationStore>) -> crate::dispatch::Services {
         orchestrations: store,
         ptys: Arc::new(crate::pty::PtyManager::default()),
         handovers: crate::handover::Wiring::scratch(),
+        proposals: std::sync::Arc::new(crate::review_proposals::Proposals::at(
+            crate::profile::profile_dir(),
+        )),
     }
 }
 

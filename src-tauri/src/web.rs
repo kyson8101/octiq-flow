@@ -2269,58 +2269,12 @@ async fn curation_hook(
     if ctx.services.orchestrations.is_worker_chat(chat_key)? {
         return Err(Refusal::new(ReasonClass::ScopeRefused, "An orchestration worker cannot propose Lessons, an archive or a skill. Record what you learned with vault_agent_memory_append; propose from a chat you lead."));
     }
-    let (me, team) = crate::team::identity(&ctx.services.handovers.team, chat_key, None)
-        .map_err(|error| Refusal::new(ReasonClass::ScopeRefused, error))?;
     let args = match args {
         Value::Null => json!({}),
         args => args,
     };
-    let bad = |error: serde_json::Error| {
-        Refusal::new(
-            ReasonClass::Validation,
-            format!("Those arguments are not valid: {error}"),
-        )
-    };
-    match action {
-        "agent_memory_lessons" => {
-            crate::memory_lessons::propose(
-                &crate::memory_vault::Vault::profile(),
-                chat_key,
-                &me,
-                &team,
-                serde_json::from_value(args).map_err(bad)?,
-                crate::permission::ask,
-            )
-            .await
-        }
-        "agent_memory_archive" => {
-            crate::memory_archive::propose(
-                &crate::memory_vault::Vault::profile(),
-                chat_key,
-                &me,
-                &team,
-                serde_json::from_value(args).map_err(bad)?,
-                &crate::team::LocalNow::system().date(),
-                crate::permission::ask,
-            )
-            .await
-        }
-        _ => {
-            let home = crate::paths::home_dir().ok_or_else(|| {
-                Refusal::new(
-                    ReasonClass::Other,
-                    "This machine has no home folder to keep skills in.",
-                )
-            })?;
-            crate::skill_propose::propose(
-                &home,
-                chat_key,
-                serde_json::from_value(args).map_err(bad)?,
-                crate::permission::ask,
-            )
-            .await
-        }
-    }
+    let action = crate::review_proposals::Action::parse(action)?;
+    crate::review_proposals::propose(&ctx.services, chat_key, action, args).await
 }
 
 async fn feedback_handler(
@@ -2444,37 +2398,32 @@ async fn agents_hook(
     args: Value,
 ) -> Result<Value, crate::outcome::Refusal> {
     use crate::outcome::{ReasonClass, Refusal};
-    use crate::team_tools::{Kind, Roster};
-    let kind = match action {
-        "list" | "policy_update" | "delete" | "team_create" | "team_update" => None,
-        "register" => Some(Kind::Register),
-        "update" => Some(Kind::Update),
-        _ => {
-            return Err(Refusal::new(
-                ReasonClass::Validation,
-                "Unknown agents action.",
-            ))
-        }
-    };
+    if !matches!(
+        action,
+        "list" | "register" | "update" | "delete" | "policy_update" | "team_create" | "team_update"
+    ) {
+        return Err(Refusal::new(
+            ReasonClass::Validation,
+            "Unknown agents action.",
+        ));
+    }
     let args = match args {
         Value::Null => json!({}),
         args => args,
     };
-    let invalid = |error: serde_json::Error| {
-        Refusal::new(
-            ReasonClass::Validation,
-            format!("Those arguments are not valid: {error}"),
-        )
-    };
-    let team = ctx.services.handovers.team.clone();
-    let roster = Roster::read(
-        &team,
-        crate::workspaces::list_workspaces_impl(&ctx.services.workspaces)?,
-    )?;
     if action == "list" {
+        let roster = crate::team_tools::Roster::read(
+            &ctx.services.handovers.team,
+            crate::workspaces::list_workspaces_impl(&ctx.services.workspaces)?,
+        )?;
         return Ok(crate::team_tools::listing(
             &roster,
-            serde_json::from_value(args).map_err(invalid)?,
+            serde_json::from_value(args).map_err(|error| {
+                Refusal::new(
+                    ReasonClass::Validation,
+                    format!("Those arguments are not valid: {error}"),
+                )
+            })?,
         )?);
     }
     // A worker settles its own attempt; who is on the team is not its call,
@@ -2484,79 +2433,10 @@ async fn agents_hook(
     if ctx.services.orchestrations.is_worker_chat(chat_key)? {
         return Err(Refusal::new(ReasonClass::ScopeRefused, "An orchestration worker cannot change the registered agents. Tell your coordinator what you need instead."));
     }
-    if action == "delete" {
-        // Not while anything of its is in progress: a task, a run one of its
-        // chats coordinates, a turn in flight in one. Asked before the card,
-        // and again in the one step that removes it (`agent_work::Departure`).
-        let services = ctx.services.clone();
-        let gone = crate::team_tools::propose_delete_when(
-            &roster,
-            &team,
-            chat_key,
-            serde_json::from_value(args).map_err(invalid)?,
-            &crate::orchestration::agent_work::Departure {
-                store: &services.orchestrations,
-                chats: &services.chats,
-            },
-            crate::permission::ask,
-        )
-        .await?;
-        crate::bus::emit("team-changed", json!({ "id": gone.id, "removed": true }));
-        return Ok(crate::team_tools::deleted_text(&roster, &gone));
-    }
-    // A team is a change to the roster like any other: the same callers, the
-    // same card. It moves membership only (`team_tools::propose_team_update`).
-    if action == "team_create" || action == "team_update" {
-        let (saved, change) = if action == "team_create" {
-            crate::team_tools::propose_team_create(
-                &roster,
-                &team,
-                chat_key,
-                serde_json::from_value(args).map_err(invalid)?,
-                crate::permission::ask,
-            )
-            .await?
-        } else {
-            crate::team_tools::propose_team_update(
-                &roster,
-                &team,
-                chat_key,
-                serde_json::from_value(args).map_err(invalid)?,
-                crate::permission::ask,
-            )
-            .await?
-        };
-        crate::bus::emit("team-changed", json!({ "team": saved.id }));
-        return Ok(crate::team_tools::team_saved_text(&saved, &change));
-    }
-    let Some(kind) = kind else {
-        let saved = crate::team_tools::propose_policy(
-            &roster,
-            &team,
-            chat_key,
-            serde_json::from_value(args).map_err(invalid)?,
-            crate::permission::ask,
-        )
-        .await?;
-        crate::bus::emit("team-changed", json!({ "policy": true }));
-        return Ok(crate::team_tools::policy_saved_text(&saved));
-    };
-    let proposal = serde_json::from_value(args).map_err(invalid)?;
-    let saved = crate::team_tools::propose(
-        &roster,
-        &team,
-        chat_key,
-        kind,
-        proposal,
-        crate::permission::ask,
-    )
-    .await?;
-    let mut value = crate::team_tools::saved_text(&roster, kind, &saved);
-    if let (Some(error), Some(object)) = (crate::team_tools::settle(&saved), value.as_object_mut())
-    {
-        object.insert("memoryError".into(), Value::String(error));
-    }
-    Ok(value)
+    // Every change raises a card. In a weekly review's chat it is kept until
+    // the person answers it (`review_proposals`).
+    let action = crate::review_proposals::Action::parse(action)?;
+    crate::review_proposals::propose(&ctx.services, chat_key, action, args).await
 }
 
 /// An agent asking the person to raise its chat's access level

@@ -44,6 +44,9 @@ fn with_routes(check: impl FnOnce(&Services, &Run, &[crate::team::TeamAgent])) {
         git_watch: Arc::new(GitWatchState::default()),
         ptys: Arc::new(PtyManager::default()),
         handovers: wiring,
+        proposals: std::sync::Arc::new(crate::review_proposals::Proposals::at(
+            crate::profile::profile_dir(),
+        )),
     };
     check(&svc, &run, &[primary, backup, gemini, child]);
 }

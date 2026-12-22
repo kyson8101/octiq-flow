@@ -167,6 +167,15 @@ test("an agent's memory append names only its words, and the host alone says whe
     url: "/hook/vault",
     body: { chatKey: "chat:current", action: "skill_propose", args: { name: "weekly-digest", description: "d", body: "b", waitSeconds: 180 } },
   });
+  // A card left waiting for the person is not a failure, unlike any other
+  // result that was not saved.
+  response = { result: { status: "pending", proposal: "proposal-1", text: "Waiting for the person." } };
+  const waiting = await call(root, "chat:current", "tools/call", {
+    name: "vault_agent_memory_lessons", arguments: { lessons: "- Use worktrees." },
+  });
+  assert.equal(waiting.isError, undefined);
+  assert.deepEqual(JSON.parse(waiting.content[0].text), response.result);
+  assert.equal((await append(args)).isError, true);
 });
 
 test("an orchestration worker is not offered the Lessons rewrite", async () => {

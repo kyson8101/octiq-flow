@@ -159,6 +159,24 @@ pub struct Request {
     /// on the card so its deadline is the real one.
     #[serde(default, skip_deserializing, skip_serializing_if = "Option::is_none")]
     pub answer_within_secs: Option<u64>,
+    /// A card the host keeps on disk until the person answers it
+    /// (`review_proposals`): no deadline, and no tool call waits on it. Said to
+    /// the page so it keeps the card when its answer could not be taken.
+    #[serde(
+        default,
+        skip_deserializing,
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub durable: bool,
+    /// Everything the write will be made from, the parts the card does not
+    /// draw included. A card answered later is applied only while this still
+    /// comes out the same. Set by the host, kept off the wire.
+    #[serde(skip)]
+    pub basis: String,
+    /// The agents a roster change is about, for the same later check of who
+    /// has authority over them.
+    #[serde(skip)]
+    pub targets: Vec<String>,
 }
 
 /// One line naming what is being asked for: the tool, and the path when it
@@ -185,6 +203,13 @@ pub struct Asked {
     id: String,
     #[serde(flatten)]
     request: Request,
+}
+
+impl Asked {
+    /// A card that is not held here: one `review_proposals` draws from disk.
+    pub(crate) fn of(id: String, request: Request) -> Self {
+        Self { id, request }
+    }
 }
 
 /// The answer, as it goes back to the hook.

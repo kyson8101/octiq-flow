@@ -552,6 +552,32 @@ fn run_now_counts_as_the_weeks_review() {
     assert_eq!(fake.starts.lock().unwrap().len(), 2);
 }
 
+/// A card from last week's review chat, or a later turn in it, is still a
+/// review's: the host remembers every chat it opened, not only the newest.
+#[test]
+fn an_earlier_weeks_review_chat_is_still_a_review_after_the_week_rolls_over() {
+    let (fake, ada, _bo, _) = world();
+    seen_earlier(&fake, &[&ada]);
+    tick(&fake, &fake.store(), monday()).unwrap();
+    tick(&fake, &fake.store(), at(2026, 12, 21, 9, 0)).unwrap();
+    let keys: Vec<String> = fake
+        .starts
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|s| s.key.clone())
+        .collect();
+    assert_eq!(keys.len(), 2);
+    for key in &keys {
+        assert_eq!(
+            review_lead(&fake.store(), key).unwrap(),
+            Some(ada.id.clone()),
+            "{key}"
+        );
+    }
+    assert_eq!(review_lead(&fake.store(), "chat:another").unwrap(), None);
+}
+
 #[test]
 fn run_now_refuses_an_agent_that_is_not_a_lead() {
     let (fake, _ada, _bo, cy) = world();
@@ -623,9 +649,11 @@ fn fact(agent: &TeamAgent, title: &str) -> TaskFact {
         agent_name: agent.name.clone(),
         status: TaskStatus::Completed,
         kind: TaskKind::Work,
-        verdict: Some(Verdict::Pass),
-        retries_used: 2,
         attempts: 3,
+        in_window: 3,
+        verdicts: vec![(3, Some(Verdict::Pass))],
+        fix_rounds: 0,
+        failed: vec![(1, "disconnected"), (2, "provider quota")],
         failure: None,
         accepted: true,
         xp: 40,
@@ -661,7 +689,65 @@ fn the_first_turn_carries_the_digest_of_the_leads_subtree_only() {
         adas.prompt.contains("Lessons reviewed: 2026-12-03"),
         "parsed from the Lessons text"
     );
-    assert!(adas.prompt.contains("retries 2, attempts 3"));
+    assert!(adas.prompt.contains(
+        "attempts 3, fix rounds 0, verdicts #3 pass, failed attempts #1 disconnected, #2 provider quota, no failure"
+    ));
+}
+
+/// The one task line of a digest holding only `task`.
+fn line_of(task: TaskFact) -> String {
+    let agents = vec![AgentFacts {
+        id: task.agent_id.clone(),
+        name: "Ada".into(),
+        role: String::new(),
+        depth: 0,
+        note: None,
+        memory: MemoryFacts::Missing,
+    }];
+    digest(&agents, &[task], "2026-12-14")
+        .lines()
+        .find(|line| line.contains("- \"t\""))
+        .unwrap()
+        .to_owned()
+}
+
+#[test]
+fn a_task_line_shows_each_verdict_in_order_and_the_fix_rounds() {
+    let (_fake, ada, _bo, _) = world();
+    let mut task = fact(&ada, "t");
+    task.kind = TaskKind::Review;
+    task.fix_rounds = 2;
+    task.in_window = 1;
+    task.failed.clear();
+    task.verdicts = vec![
+        (1, Some(Verdict::Fail)),
+        (2, None),
+        (3, Some(Verdict::Pass)),
+    ];
+    assert!(line_of(task).contains(
+        "attempts 3 (1 in this window), fix rounds 2, verdicts #1 fail, #2 not recorded, #3 pass, no failure"
+    ));
+    // Work that no verdict was due on says nothing of verdicts.
+    let mut work = fact(&ada, "t");
+    work.verdicts = vec![(3, None)];
+    assert!(!line_of(work).contains("verdicts"));
+}
+
+#[test]
+fn a_task_with_many_attempts_names_the_newest_and_counts_the_rest() {
+    let (_fake, ada, _bo, _) = world();
+    let of = |n: usize| {
+        let mut task = fact(&ada, "t");
+        task.failed = (1..=n as u32).map(|i| (i, "time limit")).collect();
+        line_of(task)
+    };
+    assert!(!of(MAX_ATTEMPTS_PER_LINE).contains("earlier not listed"));
+    let past = of(MAX_ATTEMPTS_PER_LINE + 1);
+    assert!(
+        past.contains("failed attempts 1 earlier not listed, #2 time limit"),
+        "{past}"
+    );
+    assert!(!past.contains("#1 "));
 }
 
 #[test]

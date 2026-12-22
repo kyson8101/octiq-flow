@@ -76,6 +76,7 @@ mod question_media;
 mod question_store;
 mod record_storage;
 mod record_trim;
+mod review_proposals;
 mod safety_block;
 mod scheduling;
 mod shutdown;
@@ -84,6 +85,8 @@ mod team;
 mod team_tools;
 #[cfg(test)]
 mod test_dir;
+#[cfg(test)]
+mod test_hook;
 mod transcript;
 mod turn_delivery;
 mod unsaved;

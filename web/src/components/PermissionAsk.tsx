@@ -56,6 +56,9 @@ export type Ask = {
   /** A question the host raised about one change: answered once, never with
    *  "Always" (a new or changed registered agent). */
   once?: boolean;
+  /** Stored by the host until the person answers: no deadline, no "Always",
+   *  and no tool call waiting on it. */
+  durable?: boolean;
   /** Its deadline, when it is not the usual three minutes. */
   answerWithinSecs?: number;
   /** When this page saw it arrive, in ms. The page's own stamp, never the
@@ -64,11 +67,15 @@ export type Ask = {
   receivedAt?: number;
 };
 
+const DURABLE_SHORT = "Waits until you answer";
+const DURABLE_NOTE = "Nothing changes until you answer. It waits here however long that takes.";
+
 /** The line beside the buttons, in the three parts the card draws: the one
  *  consequence that matters, with the time left when the page knows it. The
  *  rest of `askNote` is the line's tooltip and, on a card that opens, the
  *  last thing in its detail. */
 export function askShortParts(ask: Ask, remaining?: number | null): [string, string | null, string] {
+  if (ask.durable) return [DURABLE_SHORT, null, ""];
   if (typeof remaining === "number") return ["No answer in ", clockText(remaining), " counts as Deny"];
   const secs = askWaitSecs(ask);
   if (secs === 0) return ["No answer counts as Deny", null, ""];
@@ -80,6 +87,7 @@ export function askShortParts(ask: Ask, remaining?: number | null): [string, str
  *  what holds the agent, the time left when the page knows it, and what
  *  follows. */
 export function askNoteParts(ask: Ask, remaining?: number | null): [string, string | null, string] {
+  if (ask.durable) return [DURABLE_NOTE, null, ""];
   const always = ask.once ? "" : " “Always” lasts until this chat is stopped.";
   if (typeof remaining === "number") {
     return ["Paused until you answer. No answer in ", clockText(remaining), ` counts as Deny.${always}`];
@@ -203,6 +211,8 @@ export function PermissionAsk({ ask, agent, onAnswered, startOpen = false }: {
   startOpen?: boolean;
 }) {
   const who = permissionAgent(ask.provider, agent);
+  // Answered one time: no "Always" for the rest of the chat.
+  const once = !!(ask.once || ask.durable);
   const [sending, setSending] = useState<"allow" | "deny" | "always" | null>(null);
   const path = target(ask);
   // The same drawing the card will show once the edit has run — asked BEFORE
@@ -306,8 +316,11 @@ export function PermissionAsk({ ask, agent, onAnswered, startOpen = false }: {
   const commandId = useId();
   const whyId = useId();
 
+  // Why a stored card could not be answered; it stays to be answered again.
+  const [failed, setFailed] = useState("");
   const answer = async (choice: "allow" | "deny" | "always") => {
     setSending(choice);
+    setFailed("");
     try {
       await bridge.invoke("permission_decide", {
         id: ask.id,
@@ -317,7 +330,13 @@ export function PermissionAsk({ ask, agent, onAnswered, startOpen = false }: {
         // string. The backend drops the lot when the chat stops.
         remember: choice === "always",
       });
-    } catch {
+    } catch (problem) {
+      // A stored card does not expire: it is still there, unanswered.
+      if (ask.durable) {
+        setFailed(problem instanceof Error ? problem.message : String(problem));
+        setSending(null);
+        return;
+      }
       // The question expired while the tap was in flight. Either way it is no
       // longer ours to answer, so it leaves the screen.
     }
@@ -481,6 +500,8 @@ export function PermissionAsk({ ask, agent, onAnswered, startOpen = false }: {
         <p className="card-fold-note">{askNote(ask)}</p>
       </FoldBody>}
 
+      {failed && <p className="ask-command-unseen" role="alert">{failed}</p>}
+
       <div className="ask-card-foot">
         {/* Plain text, not a live region: a clock read out every second would
             bury the question the card is asking. The whole sentence is the
@@ -503,7 +524,7 @@ export function PermissionAsk({ ask, agent, onAnswered, startOpen = false }: {
            data-icon-action title={sending === "deny" ? "Denying…" : "Deny"} aria-label={sending === "deny" ? "Denying…" : "Deny"}>
             <ActionIcon name="deny" label="Deny" />
           </button>
-          {!ask.once && (
+          {!once && (
             <button
               className="ask-btn"
               type="button"
@@ -534,10 +555,10 @@ export function PermissionAsk({ ask, agent, onAnswered, startOpen = false }: {
             disabled={!!sending}
             aria-disabled={off || undefined}
             aria-describedby={off ? whyId : undefined}
-            title={off ? why : sending === "allow" ? "Allowing…" : ask.once ? "Allow" : "Allow once"}
+            title={off ? why : sending === "allow" ? "Allowing…" : once ? "Allow" : "Allow once"}
             onClick={() => { if (!off) void answer("allow"); }}
-           data-icon-action aria-label={sending === "allow" ? "Allowing…" : ask.once ? "Allow" : "Allow once"} aria-description={off ? why : undefined}>
-            <ActionIcon name="allow" label={ask.once ? "Allow" : "Allow once"} />
+           data-icon-action aria-label={sending === "allow" ? "Allowing…" : once ? "Allow" : "Allow once"} aria-description={off ? why : undefined}>
+            <ActionIcon name="allow" label={once ? "Allow" : "Allow once"} />
           </button>
         </div>
       </div>

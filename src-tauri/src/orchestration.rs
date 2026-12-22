@@ -676,6 +676,12 @@ pub struct Attempt {
     /// none, and until it settles.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub criteria: Vec<CriterionResult>,
+    /// The verdict of the report that settled THIS attempt, when it gave one.
+    /// The task keeps only its latest; this is how the rounds before it are
+    /// still known. Absent on attempts settled before it was recorded, and
+    /// never worked out from their words.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verdict: Option<Verdict>,
     /// Settlement time is immutable; later archival or delivery metadata is not runtime.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub finished_at: Option<i64>,
@@ -3512,6 +3518,7 @@ impl OrchestrationStore {
                 .map(|approved| approved.worker_servers.clone())
                 .unwrap_or_default(),
             files_modified: Vec::new(),
+            verdict: None,
             criteria: Vec::new(),
             finished_at: None,
             archived_at: None,
@@ -5715,6 +5722,7 @@ fn settle_attempt(
     attempt_mut.summary = Some(summary.clone());
     attempt_mut.files_modified = files_modified;
     attempt_mut.criteria = criteria;
+    attempt_mut.verdict = verdict;
     attempt_mut.updated_at = now;
     attempt_mut.finished_at = Some(now);
     attempt_mut.execution.state = match outcome {
