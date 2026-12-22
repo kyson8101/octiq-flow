@@ -8,6 +8,7 @@ vi.mock("../lib/bridge", () => ({
 import {
   ALLOW_NOT_SENT,
   allowForProjectReply,
+  answerCodex,
   allowOnceReply,
   type AllowedOutage,
   answerClaude,
@@ -20,6 +21,7 @@ import {
   outageRetryReply,
   outageRules,
   RETRY_NOT_SENT,
+  REPLY_NOT_SENT,
   CLAUDE_REFUSAL_NOTE,
   LOCAL_ONLY_REPLY,
   SAFER_APPROACH_REPLY,
@@ -298,12 +300,12 @@ describe("SafetyBlock", () => {
         };
       };
 
-      it("Use safer approach takes the card down, then asks for a safer alternative", async () => {
+      it("Use safer approach names the card, and takes it down only once the turn is taken", async () => {
         const t = record();
         await answerClaude("safer", claude, t.io);
-        expect(t.calls).toEqual([["safety_block_dismiss", { id: "claude-1" }]]);
-        expect(t.order).toEqual(["safety_block_dismiss", "answered:claude-1", "send"]);
-        expect(t.sent).toEqual([[SAFER_APPROACH_REPLY, undefined]]);
+        expect(t.calls).toEqual([]);
+        expect(t.order).toEqual(["send", "answered:claude-1"]);
+        expect(t.sent).toEqual([[SAFER_APPROACH_REPLY, { safetyBlock: "claude-1" }]]);
       });
 
       it("Dismiss takes the card down and sends the agent nothing", async () => {
@@ -313,11 +315,30 @@ describe("SafetyBlock", () => {
         expect(t.sent).toEqual([]);
       });
 
-      it("a dismiss the host refuses leaves the card up and sends nothing", async () => {
+      it("a dismiss the host refuses leaves the card up", async () => {
         const t = record();
         t.io.invoke = async () => { throw new Error("no such card"); };
-        await expect(answerClaude("safer", claude, t.io)).rejects.toThrow("no such card");
+        await expect(answerClaude("dismiss", claude, t.io)).rejects.toThrow("no such card");
         expect(t.order).toEqual([]);
+      });
+
+      it("a safer turn that did not go leaves the card up", async () => {
+        const t = record();
+        t.io.onContinue = async () => false as never;
+        await expect(answerClaude("safer", claude, t.io)).rejects.toThrow(REPLY_NOT_SENT);
+        expect(t.order).toEqual([]);
+      });
+
+      it("a card answered elsewhere just leaves; one being answered stays and says so", async () => {
+        const gone = record();
+        gone.io.onContinue = async () => { throw new Error("This safety card was already answered, so nothing was sent."); };
+        await answerClaude("safer", claude, gone.io);
+        expect(gone.order).toEqual(["answered:claude-1"]);
+
+        const held = record();
+        held.io.onContinue = async () => { throw new Error("This safety card is already being answered, so nothing was sent."); };
+        await expect(answerClaude("safer", claude, held.io)).rejects.toThrow("already being answered");
+        expect(held.order).toEqual([]);
       });
     });
 
@@ -748,6 +769,16 @@ describe("SafetyBlock", () => {
         expect(drawOutage(allowable)).not.toContain("already in");
       });
 
+      // Another tab took the card before this one's allow reached the host.
+      it.each(["retry", "project"] as const)("a card already answered elsewhere leaves, with no second %s turn", async (choice) => {
+        const t = io(true);
+        if (choice === "retry") t.io.onContinue = async () => { throw new Error("This safety card was already answered, so nothing was sent."); };
+        else t.io.invoke = async () => { throw new Error("This card is no longer pending. Nothing was written."); };
+        await answerOutage(choice, allowable, t.io);
+        expect(t.answered).toEqual(["outage-2"]);
+        expect(t.sent).toEqual([]);
+      });
+
       it("Dismiss sends no turn", async () => {
         const t = io(true);
         await answerOutage("dismiss", allowable, t.io);
@@ -799,4 +830,45 @@ it("opens a judged refusal's whole multiline command and makes hidden characters
   expect(html).toContain('class="ask-command-mark">\\u{202E}</span>');
   expect(html).not.toContain("\u202E");
   expect(html).toContain(CLAUDE_BLOCKED_STATUS);
+});
+
+describe("an answer on Codex's card is one turn that names it", () => {
+  const record = (fail?: string) => {
+    const order: string[] = [];
+    return {
+      order,
+      io: {
+        invoke: async <T,>(cmd: string) => { order.push(cmd); if (fail === cmd) throw new Error(`refused ${cmd}`); return true as T; },
+        onAnswered: (id: string) => { order.push(`answered:${id}`); },
+        onContinue: async (_message: string, options?: { safetyBlock?: string }) => {
+          order.push(`send:${options?.safetyBlock}`);
+          return fail !== "send";
+        },
+      },
+    };
+  };
+
+  it.each(["local", "allow"] as const)("%s sends first and takes the card down after", async (choice) => {
+    const t = record();
+    await answerCodex(choice, block, t.io);
+    expect(t.order).toEqual([`send:${block.id}`, `answered:${block.id}`]);
+  });
+
+  it("always saves the boundary and keeps the card until the turn is taken", async () => {
+    const t = record();
+    await answerCodex("always", block, t.io);
+    expect(t.order).toEqual(["safety_block_grant_project", `send:${block.id}`, `answered:${block.id}`]);
+  });
+
+  it("an older server refuses the boundary: nothing is sent and the card stays", async () => {
+    const t = record("safety_block_grant_project");
+    await expect(answerCodex("always", block, t.io)).rejects.toThrow("refused safety_block_grant_project");
+    expect(t.order).toEqual(["safety_block_grant_project"]);
+  });
+
+  it("a turn that did not go leaves the card up", async () => {
+    const t = record("send");
+    await expect(answerCodex("allow", block, t.io)).rejects.toThrow(REPLY_NOT_SENT);
+    expect(t.order).toEqual([`send:${block.id}`]);
+  });
 });

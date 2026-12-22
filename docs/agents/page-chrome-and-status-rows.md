@@ -11,8 +11,11 @@ against desktop (`lib/media` `MOBILE`), never the operating system: a
 narrow Windows window gets the phone's layout.
 
 - **The top bar** (48px): the project, the title and the status. A run's
-  title may wrap to two lines there. No action is in it. Two things are
-  still at its end, both on a phone only: the way back from the chat list
+  title may wrap to two lines there. No action of the page is in it. One
+  entry is at its end on every page and width: what is waiting on the person
+  (`WaitingEntry`, `docs/agents/action-drawer.md`). It is there because it is
+  about all chats and not about the page; do not add another. Two more things
+  are at the end on a phone only: the way back from the chat list
   (`Return to chat`), and the usage number on a page that has no action bar.
 - **The action bar** (`components/ActionBar`, 36px; 45px on a phone): every
   action for what is on screen, each an icon-only button from
@@ -180,3 +183,30 @@ same frame: no accent, no warning.
   transcript, and the row that points at it asks nothing itself. That row is
   the one whose words, not only its dot, are a state's colour (`--decide`),
   as the composer's waiting words are.
+
+### The step card in the transcript
+
+One checklist card (`components/StepCard`) for each step list, and the
+chat's newest unfinished one is the last thing in the transcript. It is not a
+row above the composer and it is not docked: it scrolls with the transcript.
+
+- **One rule says which card follows the bottom**
+  (`lib/stepList.followingSteps`): the newest list the main conversation
+  wrote, while a step of it is not done. A newer list replaces it; a list
+  written empty (the last item deleted) removes it. A subagent's list and a
+  room seat's list are never it. It is folded once from the whole message
+  list, memoised like the tail, never per turn.
+- **It is drawn after everything else**: the newest message, the tail cards,
+  loose questions and the live working row (`MessageList`). Its active step
+  spins only while the chat is working and not waiting on the person.
+- **It is drawn once** (`lib/stepList.cardInTurn`). A call whose list is
+  unfinished draws no card in its turn, so an unfinished list that a newer
+  one replaced is not shown as if still in progress. A finished list's card
+  stands at the turn that finished it, and later messages follow it. Room
+  seats' turns keep their card at the call.
+- **A past window** (history view, `onLoadLatest`) ends before the chat
+  does: every card stands at its call as written and none is at the bottom.
+  A worker's chat and the task chat beside a run follow the same rule on
+  their own messages. A subagent's view draws no step card.
+- **It reads the loaded messages only.** A list written before the loaded
+  page is not at the bottom until that page is loaded.

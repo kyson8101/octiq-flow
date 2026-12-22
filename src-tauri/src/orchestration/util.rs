@@ -28,6 +28,103 @@ pub(crate) fn model_id(agent: ChatAgent, model: Option<&str>) -> String {
     )
 }
 
+/// `model_id` read back: the agent and the exact model a saved chat row
+/// names (`None`: the agent's own default). `None` for an id this host does
+/// not know, which a caller must refuse rather than guess. The page's list is
+/// `web/src/lib/agentProviders.ts`; a test holds the two together.
+pub(crate) fn parse_model_id(id: &str) -> Option<(ChatAgent, Option<String>)> {
+    let (provider, name) = id.split_once(':')?;
+    let agent = match provider {
+        "claude" => ChatAgent::Claude,
+        "codex" => ChatAgent::Codex,
+        "pi" => ChatAgent::Pi,
+        "antigravity" => ChatAgent::Antigravity,
+        _ => return None,
+    };
+    if name == "default" {
+        return Some((agent, None));
+    }
+    if let Some(encoded) = name.strip_prefix("model:") {
+        let query = format!("model={encoded}");
+        let model = url::form_urlencoded::parse(query.as_bytes())
+            .next()?
+            .1
+            .into_owned();
+        return (!model.trim().is_empty()).then_some((agent, Some(model)));
+    }
+    let model = match (agent, name) {
+        (ChatAgent::Claude, "opus" | "sonnet" | "haiku" | "fable") => name.to_owned(),
+        (ChatAgent::Claude, pinned)
+            if ["opus-", "sonnet-", "haiku-", "fable-"]
+                .iter()
+                .any(|family| pinned.starts_with(family)) =>
+        {
+            format!("claude-{pinned}")
+        }
+        (ChatAgent::Codex | ChatAgent::Pi, "astra") => "gpt-6-astra".into(),
+        (ChatAgent::Codex | ChatAgent::Pi, "sol" | "terra" | "luna") => {
+            format!("gpt-5.6-{name}")
+        }
+        (ChatAgent::Pi, preset) if preset.starts_with("anthropic-") => {
+            format!("anthropic/claude-{}", &preset["anthropic-".len()..])
+        }
+        (ChatAgent::Antigravity, preset) if preset.starts_with("gemini-3-8-") => {
+            preset.replacen("gemini-3-8-", "gemini-3.8-", 1)
+        }
+        (ChatAgent::Antigravity, preset) if preset.starts_with("gemini-3-1-") => {
+            preset.replacen("gemini-3-1-", "gemini-3.1-", 1)
+        }
+        (
+            ChatAgent::Antigravity,
+            "claude-sonnet-4-6" | "claude-opus-4-6-thinking" | "gpt-oss-120b-medium",
+        ) => name.to_owned(),
+        _ => return None,
+    };
+    Some((agent, Some(model)))
+}
+
+#[cfg(test)]
+mod model_id_tests {
+    use super::*;
+
+    /// Every model the page offers, read from its own source.
+    #[test]
+    fn every_model_the_page_offers_is_read_back_as_its_flag() {
+        let source = include_str!("../../../web/src/lib/agentProviders.ts");
+        let quoted = |line: &str, field: &str| -> Option<String> {
+            let rest = line.split_once(&format!("{field}: \""))?.1;
+            Some(rest.split_once('"')?.0.to_owned())
+        };
+        let mut seen = 0;
+        for line in source.lines() {
+            let (Some(id), Some(flag)) = (quoted(line, "id"), quoted(line, "flag")) else {
+                continue;
+            };
+            seen += 1;
+            let (_, model) = parse_model_id(&id).unwrap_or_else(|| panic!("{id} is not read"));
+            let mut model = model.unwrap_or_default();
+            // A bare Pi id is OpenAI Codex, as `safe_model` reads it.
+            if id.starts_with("pi:") && !model.is_empty() && !model.contains('/') {
+                model = format!("openai-codex/{model}");
+            }
+            assert_eq!(model, flag, "{id}");
+        }
+        assert!(seen > 30, "the page's model list was not found ({seen})");
+    }
+
+    #[test]
+    fn an_exact_id_round_trips_and_an_unknown_one_is_refused() {
+        let saved = model_id(ChatAgent::Pi, Some("anthropic/claude-next"));
+        assert_eq!(
+            parse_model_id(&saved),
+            Some((ChatAgent::Pi, Some("anthropic/claude-next".into())))
+        );
+        assert_eq!(parse_model_id("claude:unheard-of"), None);
+        assert_eq!(parse_model_id("someone:default"), None);
+        assert_eq!(parse_model_id("claude"), None);
+    }
+}
+
 pub(super) fn percent_encode(value: &str) -> String {
     let mut encoded = String::new();
     for byte in value.bytes() {

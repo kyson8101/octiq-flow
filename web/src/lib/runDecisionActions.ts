@@ -2,10 +2,11 @@
 import { bridge } from "./bridge";
 import { gateFlight, taskFlight, IN_FLIGHT, once } from "./inFlight";
 import { queuedStart } from "./taskSlot";
+import { markGateAnswerSent } from "./sentGateAnswers";
 import type { GateDoor, OrchestrationAttempt, OrchestrationGate, OrchestrationRun, OrchestrationTask } from "./orchestration";
 
 export async function resolveRunGate(run: OrchestrationRun, gate: OrchestrationGate, resolution: string, door: GateDoor,
-  onOpenChat: (key: string, message: string) => void) {
+  onOpenChat: (key: string, message: string) => void | Promise<unknown>) {
   if (door === "none" || !resolution.trim()) return;
   const sent = await once(gateFlight(gate.id), async () => {
     if (door === "person") {
@@ -13,8 +14,11 @@ export async function resolveRunGate(run: OrchestrationRun, gate: OrchestrationG
         actorChatKey: run.coordinatorChatKey, gateId: gate.id, resolution: resolution.trim(), resumeTarget: true,
       });
     } else {
-      onOpenChat(run.coordinatorChatKey,
+      // A sender that can say the chat took the turn answers `true`; one
+      // that only opens the chat answers nothing, and nothing is claimed.
+      const took = await onOpenChat(run.coordinatorChatKey,
         `For orchestration gate ${gate.id}:\n\n${gate.question}\n\nMy answer: ${resolution.trim()}\n\nReview this answer and coordinate the next step through orchestration_gate_resolve.`);
+      if (took === true) markGateAnswerSent(gate.id);
     }
   });
   return sent;

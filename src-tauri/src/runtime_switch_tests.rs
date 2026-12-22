@@ -1791,3 +1791,243 @@ fn the_command_is_socket_only() {
         "one dispatch arm"
     );
 }
+
+// ---- a plain chat's start carries its own history -------------------------
+
+/// A chat of no agent, whose record holds one finished turn.
+fn plain_with_history(prefix: &str) -> String {
+    let key = format!("chat:{prefix}{}", uuid::Uuid::new_v4().simple());
+    record_chat_event(
+        &key,
+        json!({ "type": "user", "uuid": "turn-1",
+            "message": { "role": "user", "content": "remember 37" } }),
+    );
+    record_chat_event(
+        &key,
+        json!({ "type": "assistant", "message": { "role": "assistant", "content": "kept" } }),
+    );
+    key
+}
+
+/// The prompt a browser's start of `key` would launch with, nothing started;
+/// the start's refusal when it did not get as far as launching.
+fn start_plan(
+    manager: &Arc<ChatManager>,
+    key: &str,
+    handoff: Option<&str>,
+    resume: Option<&str>,
+) -> Result<crate::agent_chat::start_seam::Plan, String> {
+    let _ = crate::agent_chat::start_seam::take();
+    let started = chat_start_user_impl(
+        manager.clone(),
+        key.into(),
+        NO_SPAWN.into(),
+        ChatAgent::Codex,
+        Some("gpt-5.6-sol".into()),
+        Some(Access::Read),
+        Some("what was the number".into()),
+        handoff.map(str::to_string),
+        resume.map(str::to_string),
+        None,
+        None,
+        None,
+        None,
+        None,
+        Some("turn-now".into()),
+    );
+    let refused = started.expect_err("nothing may be started");
+    crate::agent_chat::start_seam::take().ok_or(refused)
+}
+
+/// The words `start_plan` would launch with.
+fn launched_with(
+    w: &World,
+    key: &str,
+    handoff: Option<&str>,
+    resume: Option<&str>,
+) -> Result<String, String> {
+    start_plan(&w.manager, key, handoff, resume)
+        .map(|plan| plan.prompt.expect("a start with words"))
+}
+
+/// A record whose Claude turns announced `session`.
+fn announced_by_claude(session: &str) -> String {
+    let key = plain_with_history("plain-");
+    record_chat_event(
+        &key,
+        json!({ "type": "system", "subtype": "init", "session_id": session,
+            "model": "claude-opus-5-5" }),
+    );
+    key
+}
+
+/// A page reloaded after a change of provider reads the old provider's
+/// session out of the record and names it.
+#[test]
+fn a_session_only_another_provider_announced_is_dropped_and_the_history_goes_along() {
+    let w = World::new();
+    let key = announced_by_claude("claude-session-1");
+    let plan = start_plan(&w.manager, &key, None, Some("claude-session-1")).unwrap();
+    assert_eq!(plan.resume, None);
+    let prompt = plan.prompt.unwrap();
+    assert!(prompt.starts_with(HANDOFF_PREFIX), "{prompt}");
+    assert_eq!(prompt.matches("remember 37").count(), 1, "{prompt}");
+    assert_eq!(
+        w.manager.start_context(&key).unwrap().session_id,
+        None,
+        "the pair is not kept either"
+    );
+    // A handoff the page brought is used as it is.
+    let brought = announced_by_claude("claude-session-2");
+    let plan = start_plan(
+        &w.manager,
+        &brought,
+        Some("page history"),
+        Some("claude-session-2"),
+    )
+    .unwrap();
+    assert_eq!(plan.resume, None);
+    let prompt = plan.prompt.unwrap();
+    assert!(prompt.contains("page history"), "{prompt}");
+    assert!(!prompt.contains("remember 37"), "{prompt}");
+    // The record says it, so a server restart changes nothing.
+    let after = announced_by_claude("claude-session-3");
+    let restarted = crate::dispatch::Services::at_profile().chats.clone();
+    let plan = start_plan(&restarted, &after, None, Some("claude-session-3")).unwrap();
+    assert_eq!(plan.resume, None);
+    assert!(plan.prompt.unwrap().contains("remember 37"));
+}
+
+#[test]
+fn a_session_the_record_does_not_give_to_another_provider_is_resumed() {
+    let w = World::new();
+    let resumed = |key: &str, session: &str| {
+        let plan = start_plan(&w.manager, key, None, Some(session)).unwrap();
+        assert_eq!(plan.resume.as_deref(), Some(session), "{key}");
+        assert_eq!(plan.prompt.as_deref(), Some("what was the number"), "{key}");
+    };
+    // Picked from the history list, imported, or from an older record.
+    resumed(&announced_by_claude("claude-session-1"), "codex-elsewhere");
+    // This provider's own, whatever model the chat is on now.
+    let own = plain_with_history("plain-");
+    record_chat_event(
+        &own,
+        json!({ "type": "thread.started", "thread_id": "codex-session-1" }),
+    );
+    resumed(&own, "codex-session-1");
+    // An id both providers announced is this provider's to try.
+    let both = announced_by_claude("shared-session");
+    record_chat_event(
+        &both,
+        json!({ "type": "thread.started", "thread_id": "shared-session" }),
+    );
+    resumed(&both, "shared-session");
+}
+
+#[test]
+fn a_plain_start_with_no_session_and_no_handoff_carries_the_history_once() {
+    let w = World::new();
+    let key = plain_with_history("plain-");
+    // A second try of a turn already in the record does not say it twice.
+    record_chat_event(
+        &key,
+        json!({ "type": "user", "uuid": "turn-now", "octiq_user_turn": true,
+            "message": { "role": "user", "content": "what was the number" } }),
+    );
+    for handoff in [None, Some(" ")] {
+        let prompt = launched_with(&w, &key, handoff, None).unwrap();
+        assert!(prompt.starts_with(HANDOFF_PREFIX), "{prompt}");
+        assert_eq!(prompt.matches("remember 37").count(), 1, "{prompt}");
+        assert_eq!(prompt.matches("what was the number").count(), 1, "{prompt}");
+    }
+    // The coordinator's start is the same door.
+    let coordinator = plain_with_history("plain-");
+    let _ = crate::agent_chat::start_seam::take();
+    let started = chat_start_master_impl(
+        w.manager.clone(),
+        coordinator,
+        NO_SPAWN.into(),
+        ChatAgent::Codex,
+        Some("gpt-5.6-sol".into()),
+        Some(Access::Read),
+        "Coordinate".into(),
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+    );
+    assert!(started.is_err(), "nothing may be started");
+    let plan = crate::agent_chat::start_seam::take().unwrap();
+    assert_eq!(plan.prompt.unwrap().matches("remember 37").count(), 1);
+}
+
+#[test]
+fn a_start_that_owes_no_history_carries_none() {
+    let w = World::new();
+    let alone = |key: &str, resume| {
+        assert_eq!(
+            launched_with(&w, key, None, resume).unwrap(),
+            "what was the number",
+            "{key}"
+        );
+    };
+    // A session to resume holds its own history.
+    alone(&plain_with_history("plain-"), Some("codex-session-1"));
+    // The page's handoff is used as it is, never beside the host's.
+    let brought = launched_with(
+        &w,
+        &plain_with_history("plain-"),
+        Some("page history"),
+        None,
+    );
+    let brought = brought.unwrap();
+    assert!(brought.contains("page history"), "{brought}");
+    assert!(!brought.contains("remember 37"), "{brought}");
+    // New: nothing, or only a note that a start failed.
+    let new = format!("chat:plain-{}", uuid::Uuid::new_v4().simple());
+    alone(&new, None);
+    record_start_failure(&new, "note-1", "it did not start").unwrap();
+    alone(&new, None);
+    // Cleared: /clear removes the record.
+    let cleared = plain_with_history("plain-");
+    chat_forget(cleared.clone()).unwrap();
+    alone(&cleared, None);
+    // A worker's and a lead thread's history is not a plain chat's.
+    alone(&plain_with_history("orch-"), None);
+    alone(&plain_with_history("lead-"), None);
+}
+
+/// What the provider is really given when the newest event is larger than a
+/// handoff holds.
+#[test]
+fn a_plain_start_after_a_huge_event_is_sent_with_the_older_history() {
+    let w = World::new();
+    let key = plain_with_history("plain-");
+    record_chat_event(
+        &key,
+        json!({ "type": "user", "message": { "role": "user", "content": [
+            { "type": "tool_result", "tool_use_id": "t-1", "content": "x".repeat(160_100) }] } }),
+    );
+    let prompt = launched_with(&w, &key, None, None).unwrap();
+    assert!(prompt.starts_with(HANDOFF_PREFIX), "{prompt}");
+    assert_eq!(prompt.matches("remember 37").count(), 1);
+    assert_eq!(prompt.matches("what was the number").count(), 1);
+    assert!(prompt.len() < 161_000, "{}", prompt.len());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_plain_chat_is_not_started_when_its_history_cannot_be_read() {
+    use std::os::unix::fs::PermissionsExt;
+    let w = World::new();
+    let unread = plain_with_history("plain-");
+    let path = crate::transcript::path_for(&unread).unwrap();
+    let mode = |mode| std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode));
+    mode(0o000).unwrap();
+    let answer = launched_with(&w, &unread, None, None);
+    mode(0o600).unwrap();
+    let refused = answer.unwrap_err();
+    assert!(refused.contains("history could not be read"), "{refused}");
+}

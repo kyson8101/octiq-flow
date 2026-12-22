@@ -415,7 +415,9 @@ describe("what decides a task's workspace", () => {
     // presses every opener, answer and held key), so the focus is the one
     // part of a question's guards left to read: the box, where Enter is a new
     // line, and `Keep worktree`.
-    expect(panelSource).toMatch(/useEffect\(\(\) => \{ box\.current\?\.focus\(\); \}, \[\]\);/);
+    // Except for one restored in the action drawer, which was not just asked
+    // for and so takes no focus.
+    expect(panelSource).toMatch(/useEffect\(\(\) => \{ if \(!restored\.current\) box\.current\?\.focus\(\); \}, \[\]\);/);
     expect(panelSource).toMatch(/useEffect\(\(\) => \{ keep\.current\?\.focus\(\); \}, \[\]\);/);
     expect(panelSource).toMatch(/<button ref=\{keep\} type="button" className="orch-delivery-keep"/);
   });

@@ -80,6 +80,8 @@ export function PendingActionBadge({ actions, subject, className = "" }: {
  *  anything on the card. */
 export function showPendingCard(key: string, root: ParentNode = document): boolean {
   const target = [...root.querySelectorAll<HTMLElement>(pendingSelector(key))]
+    // The action drawer's copy of a card is not the card in its chat.
+    .filter((element) => !element.closest?.("[data-action-drawer]"))
     .map((element) => element.classList.contains("pending-target") ? element.firstElementChild as HTMLElement | null : element)
     .find((element): element is HTMLElement => !!element && element.getClientRects().length > 0);
   if (!target) return false;

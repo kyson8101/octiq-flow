@@ -6,6 +6,9 @@ use crate::test_dir::TestDir;
 fn registered_agent_worktree_is_managed_retained_then_returns_to_ordinary_lifespan() {
     let home = TestDir::new("agent-retention");
     let _profile = crate::profile::started_in(&home);
+    // The roster this test reads is its own, whatever another test has
+    // pointed the shared default at meanwhile.
+    let _roster = crate::team::use_test_path(crate::profile::profile_dir().join("team.json"));
     crate::scheduling::save(settings()).unwrap();
     let agent = crate::team::save(&crate::team::default_path(), serde_json::from_value(json!({
             "name": "Fixture worker", "role": "Only fixture work", "agent": "codex", "model": "gpt-6.1-sol", "access": "auto"

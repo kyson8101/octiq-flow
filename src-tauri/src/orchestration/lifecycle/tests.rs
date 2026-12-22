@@ -589,7 +589,7 @@ fn a_judged_refusal_allowed_by_rule_is_recorded_as_such() {
     assert_eq!(d.status, "pending");
     assert_eq!(d.recovery, CLAUDE_REFUSAL_RECOVERY, "pending: strict");
     crate::safety_block::allow_judged(&d.id, crate::claude_allow::Scope::Project).unwrap();
-    crate::safety_block::person_turn(&chat, Some(&d.id), || Ok::<_, String>(())).unwrap();
+    crate::safety_block::person_turn(&chat, Some(&d.id), None, || Ok::<_, String>(())).unwrap();
     let snapshot = store.snapshot(Some(&run.id)).unwrap();
     let d = snapshot
         .native_decisions

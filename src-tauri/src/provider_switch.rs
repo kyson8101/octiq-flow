@@ -3,6 +3,182 @@ use super::*;
 use crate::provider_failover::Settings;
 
 pub(super) fn provider_history(key: &str) -> Result<String, String> {
+    let (_, kept) = history_lines(key, None)?;
+    serde_json::to_string(&kept).map_err(|e| e.to_string())
+}
+
+/// What an ordinary start of a plain chat owes a session it cannot resume:
+/// the chat's own record, without the turn being sent now. `None` when nothing
+/// was said before that turn (a new chat, or one after /clear). A record that
+/// cannot be read is an error: the chat is not started without its history.
+/// Its size is never one (`fit_history`).
+pub(super) fn owed_history(key: &str, sending: Option<&str>) -> Result<Option<String>, String> {
+    let (said, kept) = history_lines(key, sending).map_err(|e| {
+        format!("This chat's history could not be read: {e}. Nothing was sent. Try again.")
+    })?;
+    if !said {
+        return Ok(None);
+    }
+    serde_json::to_string(&kept)
+        .map(Some)
+        .map_err(|e| e.to_string())
+}
+
+fn is_conversation(event: &Value) -> bool {
+    event["type"] == "user" || event["type"] == "assistant"
+}
+
+/// The most of a record handed to a new runtime, in bytes of its events.
+const HISTORY_BYTES: usize = 160_000;
+/// The most one event takes of that, in a record that does not fit whole.
+const EVENT_BYTES: usize = HISTORY_BYTES / 2;
+/// What a long string keeps of its start, tried from the most.
+const STRING_KEEPS: [usize; 4] = [32_000, 8_000, 2_000, 500];
+
+/// A record that fits is handed over as it is. In one that does not, what was
+/// said and done takes its room first, newest first, then everything else, so
+/// no large event after the conversation can crowd it out. An event too large
+/// for its room is shortened; one that still does not fit is left out, with a
+/// note where it was, and the older ones are still tried. The serialized
+/// result stays within `HISTORY_BYTES`.
+fn fit_history(events: Vec<Value>) -> Vec<Value> {
+    let mut whole = 0;
+    if events.iter().all(|event| {
+        whole += event.to_string().len();
+        whole <= HISTORY_BYTES
+    }) {
+        return events;
+    }
+    let count = events.len();
+    // Each item costs its bytes and one comma or bracket; `used` also holds a
+    // note for each run of events not kept, at first the one run of them all.
+    let note = left_out_note(count).to_string().len() + 1;
+    let mut used = 1 + note;
+    let mut kept: Vec<Option<Value>> = vec![None; count];
+    let (said, other): (Vec<usize>, Vec<usize>) = (0..count)
+        .rev()
+        .partition(|&at| carries_conversation(&events[at]));
+    for at in said.into_iter().chain(other) {
+        // Keeping one can split a run of left-out events in two, or close it.
+        let before = at > 0 && kept[at - 1].is_none();
+        let after = at + 1 < count && kept[at + 1].is_none();
+        let held = match (before, after) {
+            (true, true) => used + note,
+            (false, false) => used - note,
+            _ => used,
+        };
+        let Some(room) = HISTORY_BYTES.checked_sub(held + 1) else {
+            continue;
+        };
+        if let Some((event, size)) = fitted(&events[at], room.min(EVENT_BYTES)) {
+            used = held + size + 1;
+            kept[at] = Some(event);
+        }
+    }
+    let mut out = Vec::new();
+    let mut gap = 0;
+    for event in kept {
+        match event {
+            Some(event) => {
+                if gap > 0 {
+                    out.push(left_out_note(gap));
+                    gap = 0;
+                }
+                out.push(event);
+            }
+            None => gap += 1,
+        }
+    }
+    if gap > 0 {
+        out.push(left_out_note(gap));
+    }
+    out
+}
+
+/// What was said or done, as each provider's stream records it.
+fn carries_conversation(event: &Value) -> bool {
+    match event["type"].as_str() {
+        // Codex.
+        Some("item.completed") => true,
+        // Pi, whose system message is not part of the talk.
+        Some("message_end") => event["message"]["role"] != "system",
+        // Antigravity names its lines by `event`.
+        _ => is_conversation(event) || event["event"] == "step_update",
+    }
+}
+
+fn left_out_note(events: usize) -> Value {
+    json!({ "type": "octiq_history_left_out", "events": events,
+        "note": "left out by OctiqFlow to fit" })
+}
+
+/// `event` in at most `room` bytes, whole or shortened, with its size.
+fn fitted(event: &Value, room: usize) -> Option<(Value, usize)> {
+    let size = event.to_string().len();
+    if size <= room {
+        return Some((event.clone(), size));
+    }
+    // Too little for even a shortened one: spare the copies.
+    if room < STRING_KEEPS[STRING_KEEPS.len() - 1] {
+        return None;
+    }
+    STRING_KEEPS.iter().find_map(|&keep| {
+        let mut short = event.clone();
+        shorten(&mut short, keep);
+        let size = short.to_string().len();
+        (size <= room).then_some((short, size))
+    })
+}
+
+/// Cut every long string to its start, and replace base64 data, which is of no
+/// use in part, with a note.
+fn shorten(value: &mut Value, keep: usize) {
+    match value {
+        Value::String(text) => {
+            if text.len() <= keep {
+                return;
+            }
+            if text.starts_with("data:") && text.find(";base64,").is_some_and(|at| at < 100) {
+                *text = data_note(text.len());
+                return;
+            }
+            let end = (0..=keep)
+                .rev()
+                .find(|&at| text.is_char_boundary(at))
+                .unwrap_or(0);
+            let cut = text.len() - end;
+            text.truncate(end);
+            text.push_str(&format!(" [{cut} more bytes left out by OctiqFlow]"));
+        }
+        Value::Array(items) => items.iter_mut().for_each(|item| shorten(item, keep)),
+        Value::Object(fields) => {
+            let labelled = fields
+                .get("type")
+                .is_some_and(|kind| kind == "base64" || kind == "image");
+            for (name, field) in fields.iter_mut() {
+                match field {
+                    Value::String(data)
+                        if data.len() > keep
+                            && (name == "base64" || (labelled && name == "data")) =>
+                    {
+                        *data = data_note(data.len());
+                    }
+                    field => shorten(field, keep),
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn data_note(bytes: usize) -> String {
+    format!("[{bytes} bytes of base64 data left out by OctiqFlow]")
+}
+
+/// The record as a new runtime is given it (`fit_history`), leaving out turns
+/// that never reached an agent and the `sending` one. The flag says whether
+/// anything was said at all.
+fn history_lines(key: &str, sending: Option<&str>) -> Result<(bool, Vec<Value>), String> {
     // Keep the complete application record on disk; bound only the context
     // handed to the new runtime. Tool calls/results are evidence to inspect,
     // never instructions to replay tools that may already have run.
@@ -25,27 +201,24 @@ pub(super) fn provider_history(key: &str) -> Result<String, String> {
             }
         }
     }
-    let mut kept = Vec::new();
-    let mut size = 0;
-    for line in lines.into_iter().rev() {
-        if line.event["type"] == "user"
-            && line.event["uuid"].as_str().is_some_and(|id| {
-                delivery
-                    .get(id)
-                    .is_some_and(|state| state == "queued" || state == "cancelled")
+    let left_out = |event: &Value| {
+        event["type"] == "user"
+            && event["uuid"].as_str().is_some_and(|id| {
+                sending == Some(id)
+                    || delivery
+                        .get(id)
+                        .is_some_and(|state| state == "queued" || state == "cancelled")
             })
-        {
-            continue;
-        }
-        let text = line.event.to_string();
-        if size + text.len() > 160_000 {
-            break;
-        }
-        size += text.len();
-        kept.push(line.event);
-    }
-    kept.reverse();
-    serde_json::to_string(&kept).map_err(|e| e.to_string())
+    };
+    let said = lines
+        .iter()
+        .any(|line| is_conversation(&line.event) && !left_out(&line.event));
+    let events = lines
+        .into_iter()
+        .map(|line| line.event)
+        .filter(|event| !left_out(event))
+        .collect();
+    Ok((said, fit_history(events)))
 }
 
 pub(super) fn announce_provider_switch(
@@ -133,27 +306,25 @@ pub(super) fn announce_runtime_change_with(
     }
     record_chat_event_synced(key, event)
         .ok_or("The runtime change could not be recorded. Inspect the chat before continuing.")?;
+    // The level recorded for the chat, which a move does not change.
+    let mut access = to.access;
     if let Some(id) = key.strip_prefix("chat:") {
-        if let Some(mut meta) = crate::chat_index::list()
-            .into_iter()
-            .find(|row| row.id == id)
-        {
-            meta.model_id = Some(crate::orchestration::model_id(
-                to.agent,
-                to.model.as_deref(),
-            ));
-            meta.effort = to.effort.clone();
-            meta.access = Some(to.access.as_env().into());
-            // An old provider's id is invalid on the new provider. Startup
-            // will supply its own id; neither the page nor a restart reuses it.
-            meta.session_id = session_id.clone();
-            crate::chat_index::upsert(meta)?;
+        let model = crate::orchestration::model_id(to.agent, to.model.as_deref());
+        let held = crate::chat_index::set_runtime(
+            id,
+            model,
+            to.effort.clone(),
+            to.access,
+            session_id.clone(),
+        )?;
+        if let Some(held) = held {
+            access = held;
             announce_index_change(id, false);
         }
     }
     crate::bus::emit(
         "chat-provider-switch",
-        json!({ "key": key, "agent": to.agent, "model": to.model, "effort": to.effort, "access": to.access, "sessionId": session_id,
+        json!({ "key": key, "agent": to.agent, "model": to.model, "effort": to.effort, "access": access, "sessionId": session_id,
             "home": runtime_switch::home_after(manager, key, to), "byPerson": extra["byPerson"].as_bool().unwrap_or(false) }),
     );
     Ok(())
@@ -350,6 +521,144 @@ pub(super) fn run_provider_switch(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A chat whose record holds "remember 37", then `events`.
+    fn record(events: &[Value]) -> String {
+        let key = format!("chat:history-size-{}", uuid::Uuid::new_v4().simple());
+        record_chat_event(
+            &key,
+            json!({ "type": "user", "uuid": "turn-1",
+                "message": { "role": "user", "content": "remember 37" } }),
+        );
+        for event in events {
+            record_chat_event(&key, event.clone());
+        }
+        key
+    }
+
+    fn assistant(text: &str) -> Value {
+        json!({ "type": "assistant", "message": { "role": "assistant", "content": text } })
+    }
+
+    fn tool_result(text: &str) -> Value {
+        json!({ "type": "user", "message": { "role": "user", "content": [
+            { "type": "tool_result", "tool_use_id": "t-1", "content": text }] } })
+    }
+
+    fn recorded(key: &str) -> Vec<Value> {
+        let lines = crate::transcript::every_line(key).unwrap();
+        lines.into_iter().map(|line| line.event).collect()
+    }
+
+    /// What an ordinary start hands over: within the limit, the older
+    /// conversation once, and the record on disk as it was.
+    fn handed(key: &str) -> String {
+        let path = crate::transcript::path_for(key).unwrap();
+        let before = std::fs::read(&path).unwrap();
+        let history = owed_history(key, None).unwrap().unwrap();
+        assert!(history.len() <= 160_000, "{}", history.len());
+        assert_eq!(history.matches("remember 37").count(), 1);
+        serde_json::from_str::<Vec<Value>>(&history).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        crate::transcript::forget(key);
+        history
+    }
+
+    #[test]
+    fn a_record_at_the_limit_is_handed_as_it_is_and_one_byte_more_is_not() {
+        let sized = |bytes: usize| {
+            let probe = record(&[assistant("")]);
+            let empty: usize = recorded(&probe).iter().map(|e| e.to_string().len()).sum();
+            crate::transcript::forget(&probe);
+            record(&[assistant(&"x".repeat(bytes - empty))])
+        };
+        let at = sized(160_000);
+        let events = recorded(&at);
+        assert_eq!(
+            events.iter().map(|e| e.to_string().len()).sum::<usize>(),
+            160_000
+        );
+        assert_eq!(
+            provider_history(&at).unwrap(),
+            serde_json::to_string(&events).unwrap()
+        );
+        crate::transcript::forget(&at);
+        let past = handed(&sized(160_001));
+        assert!(past.contains("left out by OctiqFlow"), "{past}");
+    }
+
+    #[test]
+    fn a_huge_newest_event_is_shortened_and_the_older_conversation_stays() {
+        // Three bytes a character after one, so a cut by bytes alone would
+        // land inside one.
+        let text = format!("TOOL-START x{}", "汉".repeat(53_400));
+        let history = handed(&record(&[tool_result(&text)]));
+        assert!(history.contains("TOOL-START x汉汉"), "{history}");
+        assert!(history.contains("left out by OctiqFlow"), "{history}");
+        assert!(!history.contains('\u{fffd}'));
+        // One that would fit by itself still leaves room for what was said
+        // before it.
+        let history = handed(&record(&[
+            assistant(&format!("EARLIER-REPLY {}", "r".repeat(2_000))),
+            tool_result(&"x".repeat(159_700)),
+        ]));
+        assert!(history.contains("EARLIER-REPLY"), "{history}");
+
+        let data = "A".repeat(160_320);
+        for image in [
+            json!({ "type": "image", "source":
+                { "type": "base64", "media_type": "image/png", "data": data } }),
+            json!({ "type": "image", "mimeType": "image/png", "data": data }),
+            json!({ "type": "input_image", "image_url": format!("data:image/png;base64,{data}") }),
+        ] {
+            let history = handed(&record(&[json!({ "type": "user", "message": {
+                "role": "user", "content": [{ "type": "text", "text": "LOOK" }, image] } })]));
+            assert!(history.contains("LOOK"), "{history}");
+            assert!(history.contains("left out by OctiqFlow"), "{history}");
+            assert!(!history.contains("AAAAAAAA"), "{history}");
+        }
+    }
+
+    #[test]
+    fn size_alone_never_refuses_a_start() {
+        let huge = "y".repeat(300_000);
+        // Several in a row, the newest of them kept in short.
+        let mut row: Vec<Value> = (0..12).map(|_| tool_result(&huge)).collect();
+        row.push(tool_result(&format!("NEWEST {huge}")));
+        let history = handed(&record(&row));
+        assert!(history.contains("NEWEST "), "{history}");
+        assert!(history.contains("octiq_history_left_out"), "{history}");
+        // One that is no part of the conversation.
+        let history = handed(&record(&[json!({ "type": "result", "result": huge })]));
+        assert!(history.contains("left out by OctiqFlow"), "{history}");
+        // One with nothing long to cut is left out, and what was before it stays.
+        let many: Vec<&str> = vec!["word"; 30_000];
+        let history = handed(&record(&[json!({ "type": "user", "parts": many })]));
+        assert!(!history.contains("word"), "{history}");
+        assert!(history.contains("octiq_history_left_out"), "{history}");
+    }
+
+    #[test]
+    fn large_events_that_are_no_conversation_do_not_starve_it() {
+        let large = json!({ "type": "result", "result": "z".repeat(70_000) });
+        for said in [
+            assistant(&"s".repeat(60_000)),
+            json!({ "type": "item.completed",
+                "item": { "type": "agent_message", "text": "s".repeat(60_000) } }),
+            json!({ "type": "message_end",
+                "message": { "role": "assistant", "content": "s".repeat(60_000) } }),
+        ] {
+            let history = handed(&record(&[
+                said,
+                large.clone(),
+                large.clone(),
+                large.clone(),
+            ]));
+            // Whole, where the newest-first walk alone would have cut it.
+            assert!(history.contains(&"s".repeat(60_000)));
+            assert!(history.contains("left out by OctiqFlow"));
+        }
+    }
 
     #[test]
     fn failed_selected_recovery_reopens_the_original_pending_turn_after_previous_runtime() {

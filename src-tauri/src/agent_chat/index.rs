@@ -438,6 +438,39 @@ pub fn chat_index_save(meta: crate::chat_index::ChatMeta) -> Result<(), String> 
     Ok(())
 }
 
+/// `chat_index_save` as a page asks for it, which does not change what the
+/// chat is recorded to run as (`chat_index::save_from_page`).
+pub fn chat_index_save_from_page(
+    meta: crate::chat_index::ChatMeta,
+    keeps_settings: bool,
+) -> Result<(), String> {
+    let id = meta.id.clone();
+    registered_runtime::audit_index_change(&crate::chat_index::as_saved_from_page(
+        meta.clone(),
+        keeps_settings,
+    )?)?;
+    crate::chat_index::save_from_page(meta, keeps_settings)?;
+    announce_index_change(&id, false);
+    Ok(())
+}
+
+/// The person's choice of a chat's effort, which a page's save does not
+/// change once one is recorded. A chat not listed yet records it with its
+/// first save.
+pub fn chat_choose_effort(key: String, effort: String) -> Result<(), String> {
+    let Some(id) = key.strip_prefix("chat:") else {
+        return Ok(());
+    };
+    if let Some(mut proposed) = crate::chat_index::find(id)? {
+        proposed.effort = Some(effort.clone());
+        registered_runtime::audit_index_change(&proposed)?;
+    }
+    if crate::chat_index::choose_effort(id, &effort)? {
+        announce_index_change(id, false);
+    }
+    Ok(())
+}
+
 pub fn chat_set_agent_title(
     chat_id: String,
     title: String,

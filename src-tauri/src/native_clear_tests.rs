@@ -400,13 +400,12 @@ fn lowering_with_unread_revocations_keeps_access_but_never_publishes_native_ids(
         assert_eq!(saved.access, Some(Access::Read));
         assert_eq!(saved.session_id, None);
         assert_eq!(services.orchestrations.owes(), missing_profile);
-        assert_eq!(
-            lowered
-                .unsaved
-                .iter()
-                .any(|u| u.what == "the chat's access level"),
-            missing_profile
-        );
+        // Either way the chat's own row could not take the lower level, which a
+        // turn from off screen is started from, so it is said.
+        assert!(lowered
+            .unsaved
+            .iter()
+            .any(|u| u.what == "the chat's access level"));
         assert_eq!(
             record_provider_event(
                 manager,

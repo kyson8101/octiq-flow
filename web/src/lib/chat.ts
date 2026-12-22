@@ -403,6 +403,8 @@ export type ChatState = {
   background: BackgroundTask[];
   /** Set once system/init arrives. */
   sessionId?: string;
+  /** The provider whose event reported `sessionId`; see `lib/rowSession`. */
+  sessionAgent?: string;
   model?: string;
   /** A `/model` is waiting to be answered, so an `init` naming a model must not
    *  undo it. Sending one as the FIRST thing in a chat starts the process, and
@@ -1088,7 +1090,7 @@ function reduceEvent(state: ChatState, raw: unknown, now: number, source: "live"
 
   if (type === "octiq_provider_switched" || type === "octiq_registered_recovered" || type === "octiq_native_session_recovered") {
     const message = asStr(e.message);
-    return { ...state, model: asStr(e.model) || state.model, sessionId: asStr(e.session_id) || undefined, failure: undefined, autoResume: undefined,
+    return { ...state, model: asStr(e.model) || state.model, sessionId: asStr(e.session_id) || undefined, sessionAgent: asStr(e.agent) || undefined, failure: undefined, autoResume: undefined,
       notices: message && !state.notices.includes(message) ? [...state.notices, message].slice(-8) : state.notices };
   }
 
@@ -1355,6 +1357,7 @@ function reduceEvent(state: ChatState, raw: unknown, now: number, source: "live"
     return {
       ...state,
       sessionId: asStr(e.session_id) || state.sessionId,
+      sessionAgent: asStr(e.session_id) ? "claude" : state.sessionAgent,
       model: state.modelAsked ? state.model : asStr(e.model) || state.model,
       cwd: asStr(e.cwd) || state.cwd,
       commands: commands.length ? commands : state.commands,
@@ -1366,7 +1369,7 @@ function reduceEvent(state: ChatState, raw: unknown, now: number, source: "live"
   // lands in the same field and the resume path needs no branch.
   if (type === "thread.started") {
     const id = asStr(e.thread_id);
-    return id ? { ...state, sessionId: id } : state;
+    return id ? { ...state, sessionId: id, sessionAgent: "codex" } : state;
   }
 
   // Codex never replays the user prompt. Its `turn.started` is therefore the

@@ -97,10 +97,31 @@ pub fn chat_set_access_impl(
     if raise {
         crate::profile::available().map_err(not_raised)?;
     }
+    // The row the host starts an off-screen turn from takes anything that is
+    // not a raise before anything else does, the same level picked again
+    // included: its write may still be owed. Only a raise that took hold
+    // makes an owed lowering void (`raised`).
+    let row = key.strip_prefix("chat:").map(str::to_string);
+    if let (false, Some(id)) = (raise, row.as_deref()) {
+        if let Err(why) = crate::chat_index::lower_access(id, access) {
+            crate::unsaved::say("the chat's access level", why);
+        }
+    }
+    let raised = || {
+        if let (true, Some(id)) = (raise, row.as_deref()) {
+            crate::chat_index::forget_lowering(id);
+        }
+    };
     cancel_auto_resume(manager, &key, "cancelled when access changed");
     let session = {
         let sessions = manager.sessions.lock().map_err(|e| e.to_string())?;
-        sessions.get(&key).cloned().ok_or("no such chat")?
+        sessions.get(&key).cloned()
+    };
+    let Some(session) = session else {
+        // Nothing runs, but a host resume starts from the last start's
+        // context: a lowering reaches that too.
+        manager.lower_resume_context(&key, access);
+        return Err(NO_SUCH_CHAT.into());
     };
     let mut guard = session.lock().map_err(|e| e.to_string())?;
     let provider = provider_for(guard.agent);
@@ -150,6 +171,7 @@ pub fn chat_set_access_impl(
         }
         record_access_for(&key, Some(access));
         manager.keep_access_for_resume(&key);
+        raised();
         return Ok(());
     }
     if let Some(payload) = payload {
@@ -175,11 +197,70 @@ pub fn chat_set_access_impl(
         manager.remember_start(&key, start);
     }
     manager.keep_access_for_resume(&key);
+    raised();
     if relaunch {
         drop(guard);
         end_process_when(manager, &key, Some(Duration::ZERO))?;
     }
     Ok(())
+}
+
+/// `chat_set_access` for a chat that nothing runs.
+const NO_SUCH_CHAT: &str = "no such chat";
+
+/// The person's choice of level, from a page that says which level it showed
+/// (`seen`). It is recorded in the chat's row first, running or not, and then
+/// told to the agent. `Some` is the level the row holds, for a raise from a
+/// page that had not seen it: nothing was changed.
+pub fn chat_choose_access(
+    manager: &ChatManager,
+    key: String,
+    access: Access,
+    seen: Option<Access>,
+) -> Result<Option<Access>, String> {
+    // Asked before the record, so that this refusal changes nothing.
+    if let Some(start) = manager.start_context(&key) {
+        manager.admit_beside_writers(
+            &key,
+            &key,
+            std::iter::once(&start.cwd).chain(start.extra_dirs.iter().flatten()),
+            access != Access::Read,
+        )?;
+    }
+    let row = key.strip_prefix("chat:").map(str::to_string);
+    let running = manager
+        .start_context(&key)
+        .and_then(|start| start.access)
+        .unwrap_or(Access::Read);
+    let mut was = None;
+    if let Some(id) = row.as_deref() {
+        match crate::chat_index::choose_access(id, access, seen) {
+            Ok(crate::chat_index::LevelChoice::Taken { was: replaced }) => was = replaced,
+            Ok(crate::chat_index::LevelChoice::Outdated(held)) => return Ok(Some(held)),
+            Err(why)
+                if crate::access_request::rank(access) > crate::access_request::rank(running) =>
+            {
+                return Err(not_raised(why));
+            }
+            // A lowering never waits on the record: it is owed, below.
+            Err(_) => {}
+        }
+    }
+    match chat_set_access_impl(manager, key, access) {
+        Ok(()) => Ok(None),
+        Err(why) if why == NO_SUCH_CHAT => Ok(None),
+        Err(why) => {
+            // The raise could not be recorded where a host resume reads it,
+            // so the row goes back to what it held. Any other refusal is
+            // answered by the page with a restart at the level chosen.
+            if let (true, Some(id)) = (why.starts_with(super::NOT_RAISED), row.as_deref()) {
+                if let Err(why) = crate::chat_index::lower_access(id, was.unwrap_or(running)) {
+                    crate::unsaved::say("the chat's access level", why);
+                }
+            }
+            Err(why)
+        }
+    }
 }
 
 pub(super) fn not_raised(why: String) -> String {
@@ -200,6 +281,28 @@ impl ChatManager {
         self.orchestrations
             .save_resume_context(key, start)
             .map_err(not_raised)
+    }
+
+    /// Lower the level a chat that nothing runs would be resumed at. Never a
+    /// raise: a raise reaches its next start through the chat's row.
+    fn lower_resume_context(&self, key: &str, access: Access) {
+        let Some(mut start) = self
+            .start_context(key)
+            .or_else(|| self.orchestrations.saved_resume_context(key))
+        else {
+            return;
+        };
+        let level = start.access.unwrap_or(Access::Read);
+        if crate::access_request::rank(access) >= crate::access_request::rank(level) {
+            return;
+        }
+        start.access = Some(access);
+        if let Ok(mut starts) = self.starts.lock() {
+            if let Some(remembered) = starts.get_mut(key) {
+                remembered.access = Some(access);
+            }
+        }
+        self.keep_resume_at(key, start);
     }
 
     /// Put the record of a chat's level back to `start`, whether or not

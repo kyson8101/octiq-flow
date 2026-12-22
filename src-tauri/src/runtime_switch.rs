@@ -1143,6 +1143,23 @@ fn announced(event: &Value) -> Option<(ChatAgent, String, Option<String>)> {
     })
 }
 
+/// Whether the chat's own record says that only a provider other than `agent`
+/// announced `session`, so `agent` can never resume it. An id the record does
+/// not know says nothing (a session picked from the history list, an imported
+/// one, an older record), and neither does a record that cannot be read.
+pub(super) fn foreign_session(key: &str, agent: ChatAgent, session: &str) -> bool {
+    let Ok(lines) = crate::transcript::lines_holding(key, &[session.as_bytes()]) else {
+        return false;
+    };
+    let mut announced_by = lines
+        .iter()
+        .filter_map(|line| announced(&line.event))
+        .filter(|(_, id, _)| id == session)
+        .map(|(provider, _, _)| provider)
+        .peekable();
+    announced_by.peek().is_some() && announced_by.all(|provider| provider != agent)
+}
+
 /// A chat from before launches were recorded: the provider that announced
 /// its latest native session is the one the host last ran. The transcript
 /// has no effort, and no model for most providers, so they are kept from the

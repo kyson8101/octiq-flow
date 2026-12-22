@@ -75,7 +75,7 @@ pub use levels::{TaskAcceptance, TaskSize, XpAward};
 pub use prompts::master_prompt;
 use prompts::*;
 use util::*;
-pub(crate) use util::{access_id, model_id};
+pub(crate) use util::{access_id, model_id, parse_model_id};
 use workspaces::{TaskWorkspace, WorkspaceProposal};
 
 #[cfg(test)]

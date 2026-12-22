@@ -37,13 +37,33 @@ export function pickerAfterRefusal(why: string): "nothing" | "put-back" | "resta
   return "restart";
 }
 
+/** How the page begins the refusal of a raise made on a level that had been
+ *  changed elsewhere: nothing was written, and the control now shows the level
+ *  held. */
+export const CHANGED_ELSEWHERE = "This chat was changed elsewhere";
+
+export function outdatedRaise(held: string): string {
+  return `${CHANGED_ELSEWHERE}, so its access level was not raised: it is at ${held}. Choose again to change it.`;
+}
+
+/** What follows the reason when a raise was refused and the level could not be
+ *  put back either: the chat's record may still hold the raised one. */
+export const MAY_STAND_RAISED = "Putting its level back failed too, so it may be recorded as ";
+
+export function mayStandRaised(why: string, level: string): string {
+  return `${why.replace(/\.$/, "")}. ${MAY_STAND_RAISED}${level}. Check it, and lower it if that is not wanted.`;
+}
+
 /** What an access card does when its raise fails. `waits` is whether an agent
  *  is waiting on the card's answer.
  *  - `keep`: the card stays up with the reason, for another try. Always for a
- *    card nobody waits on, and always for a raise that could not be recorded:
- *    nothing was decided, so the agent is told nothing and goes on waiting.
+ *    card nobody waits on, and always for a raise that could not be recorded
+ *    or was made on an outdated level: nothing was decided, so the agent is
+ *    told nothing and goes on waiting. So too when the level may stand raised:
+ *    the person has to see that before the agent is told anything.
  *  - `tell-agent`: the waiting agent is told the raise failed, and the card
  *    goes. */
 export function cardAfterRefusal(why: string, waits: boolean): "keep" | "tell-agent" {
-  return !waits || raiseNotRecorded(why) ? "keep" : "tell-agent";
+  const keep = !waits || raiseNotRecorded(why) || why.startsWith(CHANGED_ELSEWHERE) || why.includes(MAY_STAND_RAISED);
+  return keep ? "keep" : "tell-agent";
 }

@@ -41,7 +41,7 @@ import { loadChat, loadEarlierChat, forgetHiddenScans, CHAT_WINDOW_BYTES } from 
 import { dismissUnsentTurn } from "./lib/dismissUnsent";
 import { ChatHistory, type ChatPage } from "./lib/chatHistory";
 import { ChatWindowCache } from "./lib/chatWindowCache";
-import { ChatRecordClears, chatSessionFor, clearedConversation, conversationForRecord, invalidateChatRecord, type ChatRecordHead } from "./lib/chatRecord";
+import { ChatRecordClears, clearedConversation, conversationForRecord, invalidateChatRecord, type ChatRecordHead } from "./lib/chatRecord";
 import {
   addUserTurn,
   emptyChat,
@@ -70,6 +70,7 @@ import {
   markChatRead,
   removeIndexEntry,
   saveIndexEntry,
+  entryFromConversation,
   saveIndexEntries,
   setChatDone,
   type DeletedIndexEntry,
@@ -240,7 +241,7 @@ import { NowPlaying } from "./components/NowPlaying";
 import { nowPlaying } from "./lib/nowPlaying";
 import { SafetyToast } from "./components/SafetyToast";
 import type { Continue } from "./components/SafetyBlock";
-import { isAutoModeRefusal, splitSafety, useSafetyToast } from "./lib/safetyToast";
+import { splitSafety, useSafetyToast } from "./lib/safetyToast";
 import { foldedSafetyKeys, seenWait, waitingChats, workingChats } from "./lib/chatWait";
 import { parkRestored, withWait, withWork } from "./lib/turnClock";
 import { knownSettings } from "./lib/chatSettings";
@@ -248,14 +249,21 @@ import { ReadOnlyBadge } from "./components/ReadOnlyBadge";
 import { useChatRequests } from "./lib/useChatRequests";
 import { requestConversation } from "./lib/pendingRequests";
 import { accessCovers, leastOffered, type AccessRequest } from "./lib/accessRequest";
-import { cardAfterRefusal, pickerAfterRefusal } from "./lib/accessRaise";
+import { cardAfterRefusal, mayStandRaised, outdatedRaise, pickerAfterRefusal, raiseNotRecorded } from "./lib/accessRaise";
+import { createChatSettings } from "./lib/settingsChoice";
 import type { AnswerAccess } from "./components/AccessRequestCard";
 import {
   provesLiveTurn,
   type ChatQueueState,
 } from "./lib/recovery";
-import { startOrSend } from "./lib/startOrSend";
-import { MessageQueueActions, reconcileQueueSnapshot, reclaimedMessage, unconfirmedSend } from "./lib/messageQueue";
+import { deliverTurn, type TurnHost } from "./lib/sendTurn";
+import { rowSession } from "./lib/rowSession";
+import { cardRefusal } from "./lib/safetyAnswer";
+import { ActionDrawer, WaitingEntry } from "./components/ActionDrawer";
+import { aboutRows, makeDrawerAbout, makeDrawerHandlers, noCardAbout, type AboutRow, type DrawerPage } from "./lib/drawerPage";
+import { WorkerRequests } from "./components/WorkerRequests";
+import type { CardSources } from "./lib/drawerCards";
+import { MessageQueueActions, reconcileQueueSnapshot, reclaimedMessage } from "./lib/messageQueue";
 import { useInterruptedChats } from "./lib/useInterruptedChats";
 import {
   resolveNotificationConversation,
@@ -866,6 +874,8 @@ export default function App() {
   // ends the native process, then the next send starts the chosen provider
   // with a provider-neutral handoff of the visible conversation.
   const pendingModelHandoffs = useRef(new Set<string>());
+  /** The session each chat had before its model was changed, and whose it is. */
+  const switchedFrom = useRef(new Map<string, { agent: ModelChoice["agent"]; sessionId: string }>());
   const modelSwitches = useRef(new Map<string, Promise<void>>());
   // A copy of `running` that callbacks can read without being rebuilt whenever
   // it changes.
@@ -888,6 +898,8 @@ export default function App() {
   // are the ones that must not wait.
   const screenChats = useRef(new Set<string>());
   const visibleRef = useRef(conversationId);
+  // What each chat runs as is the host's record (`lib/settingsChoice`).
+  const [chatSettings] = useState(() => createChatSettings((cmd, args) => bridge.invoke(cmd, args)));
   visibleRef.current = conversationId;
   const soon = useRef<number | null>(null);
   const later = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -1244,6 +1256,23 @@ export default function App() {
   // An unavailable CLI never changes a conversation's provider. The composer
   // shows availability; only the host's durable fallback policy may switch it.
 
+  /** Show the level the host holds for a chat wherever this page holds its own
+   *  copy: what it sends with, the row, and the picker when the chat is the one
+   *  on screen. */
+  const showHeld = useCallback((id: string, held: AccessLevel) => {
+    const info = meta.current[id];
+    const agent = modelFromId(info?.modelId ?? null)?.agent;
+    const level = agent ? accessFor(agent, held) : held;
+    if (info) meta.current[id] = { ...info, access: level };
+    setConversations((list) => {
+      if (!list.some((c) => c.id === id && c.permission !== held)) return list;
+      const next = list.map((c) => c.id === id ? { ...c, permission: held } : c);
+      saveConversations(next);
+      return next;
+    });
+    if (visibleRef.current === id) setAccess(level);
+  }, []);
+
   // The chat list lives on the server, so a chat started on the phone shows up
   // on the laptop. The local copy is a cache: it paints immediately, and the
   // server's answer FOLDS INTO it a moment later. Messages are NOT here — they
@@ -1351,6 +1380,11 @@ export default function App() {
         // local tombstone was filtered above; this clears only server-side
         // restores observed by a browser that did not initiate the delete.
         for (const row of remote) gone.current.delete(row.id);
+        // A level changed elsewhere is shown here too.
+        for (const row of remote) {
+          const level = chatSettings.hear(row.id, row.access as AccessLevel | undefined);
+          if (level && meta.current[row.id]) showHeld(row.id, level);
+        }
         for (const c of conversationsRef.current) {
           // A local delete has already committed, but its sidebar row gets a
           // brief collapse before React unmounts it. Do not let the index
@@ -1410,7 +1444,7 @@ export default function App() {
           return all;
         });
     }
-  }, [forgetLocally]);
+  }, [forgetLocally, chatSettings, showHeld]);
 
   // The one connection read and changed rows share the same tombstone,
   // generation, unsynced-local and deletion-animation rules above.
@@ -1485,6 +1519,44 @@ export default function App() {
     },
     [writeChats],
   );
+
+  /** A raise made on a level that had been changed elsewhere: nothing was
+   *  written, so the page shows the level held and says why. */
+  const refuseRaise = useCallback((id: string, held: AccessLevel) => {
+    delete wantedAccess.current[id];
+    showHeld(id, held);
+    const agent = modelFromId(meta.current[id]?.modelId ?? null)?.agent ?? "claude";
+    // The refused level was remembered as the next chat's before the answer.
+    if (visibleRef.current === id) remember(ACCESS_KEY, accessFor(agent, held));
+    patch(id, (s) => ({ ...s, notices: [...s.notices, outdatedRaise(providerAccessLabel(agent, held))].slice(-8) }));
+  }, [patch, showHeld]);
+
+  /** Record the effort the person chose on the chat's row, which is what a turn
+   *  started away from this screen takes. No row's effort is put back into the
+   *  picker on screen, so an older one never undoes the choice. */
+  const recordEffort = useCallback((id: string, effort: Effort) => {
+    setConversations((list) => {
+      if (!list.some((c) => c.id === id && c.effort !== effort)) return list;
+      const next = list.map((c) => c.id === id ? { ...c, effort } : c);
+      saveConversations(next);
+      return next;
+    });
+    bridge.invoke("chat_choose_effort", { key: keyFor(id), effort }).catch((err) => {
+      const why = String((err as Error)?.message ?? err);
+      // A backend from before the command takes it with a save of the row.
+      if (why.includes("is not available on this backend")) {
+        const row = conversationsRef.current.find((c) => c.id === id);
+        const info = meta.current[id];
+        if (row) {
+          saveIndexEntry(entryFromConversation({
+            ...row, effort, modelId: info?.modelId ?? row.modelId, permission: info?.access ?? row.permission,
+          }));
+        }
+        return;
+      }
+      patch(id, (s) => ({ ...s, notices: [...s.notices, `Could not record the effort: ${why}`].slice(-8) }));
+    });
+  }, [patch]);
 
   /** Words taken back out of the queue, waiting to go back in the box.
    *
@@ -1821,6 +1893,7 @@ export default function App() {
     const effort = (payload.effort ?? "auto") as Effort;
     const access = payload.access ?? meta.current[id]?.access ?? "auto";
     if (meta.current[id]) meta.current[id] = { ...meta.current[id], modelId: next.id, effort, access };
+    chatSettings.hear(id, payload.access);
     setConversations((list) => list.map((chat) => chat.id === id ? { ...chat, modelId: next.id, effort, permission: access, ...("sessionId" in payload ? { sessionId: payload.sessionId ?? undefined } : {}) } : chat));
     if (visibleRef.current === id) { setChoice(next); setEffort(effort); setAccess(access); }
   }, []);
@@ -1878,7 +1951,7 @@ export default function App() {
             title: chatName(before?.title, s.messages, before?.customTitle),
             latestResponse: latestAgentResponse(s.messages)?.text ?? before?.latestResponse,
             customTitle: before?.customTitle,
-            sessionId: s.sessionId ?? before?.sessionId,
+            sessionId: rowSession(pendingModelHandoffs.current.has(id), info.modelId, s, before?.sessionId),
             recordGeneration: catchUp.current.generation(keyFor(id)) ?? before?.recordGeneration,
             cwd: s.cwd ?? before?.cwd,
             messages: s.messages,
@@ -1922,6 +1995,7 @@ export default function App() {
             cwd: c.cwd ?? null,
             modelId: c.modelId ?? null,
             access: c.permission ?? null,
+            effort: c.effort ?? null,
             createdAt: c.createdAt,
             updatedAt: c.updatedAt,
             pinned: c.pinned ?? false,
@@ -2667,6 +2741,7 @@ export default function App() {
           cwd: completed.cwd ?? null,
           modelId: completed.modelId ?? null,
           access: completed.permission ?? null,
+          effort: completed.effort ?? null,
           createdAt: completed.createdAt,
           updatedAt: completed.updatedAt,
           pinned: completed.pinned ?? false,
@@ -2766,6 +2841,15 @@ export default function App() {
       const id = blank ? conversationId! : crypto.randomUUID();
 
       const sessionAccess = accessFor(session.agent, access);
+      // A blank chat that is already listed takes these as its own.
+      if (blank) {
+        recordEffort(id, kept);
+        if (sessionAccess !== access) {
+          void chatSettings.chooseAccess(id, keyFor(id), choice.agent, access, sessionAccess)
+            .then((held) => { if (held) refuseRaise(id, held); })
+            .catch(() => {});
+        }
+      }
       meta.current[id] = { projectId: forProject, modelId: model.id, access: sessionAccess, effort: kept };
       setChoice(model);
       setEffort(kept);
@@ -2827,7 +2911,7 @@ export default function App() {
       setProjectsScreen(false);
     },
     // `chats` is read through its ref, for one length, at the moment this runs.
-    [workspaces, projectId, conversationId, access, effort, patch, catchUpChat, flushChats],
+    [workspaces, projectId, conversationId, access, effort, choice, patch, catchUpChat, flushChats, chatSettings, refuseRaise, recordEffort],
   );
 
   /** Put a conversation's transcript in front of the reader: seed what is
@@ -3614,6 +3698,57 @@ export default function App() {
     [],
   );
 
+  /** What `lib/sendTurn` needs of this page to deliver a turn to any chat. */
+  const turnHost = useCallback((): TurnHost => ({
+    invoke: (command, args) => bridge.invoke(command, args),
+    state: (id) => chatsRef.current[id],
+    conversation: (id) => conversationsRef.current.find((c) => c.id === id),
+    patch,
+    onScreen: (id) => screenChats.current.has(id),
+    holds: (id) => catchUp.current.holds(keyFor(id)),
+    own: (id) => catchUp.current.own(keyFor(id)),
+    catchUp: catchUpChat,
+    remember: (id, entry) => { meta.current[id] = entry; },
+    switching: (id) => modelSwitches.current.get(id),
+    handoffPending: (id) => pendingModelHandoffs.current.has(id),
+    handoffDone: (id) => { pendingModelHandoffs.current.delete(id); },
+    // A user send is meaningful activity and moves the row immediately. The
+    // later streaming transcript saves preserve this timestamp until the agent
+    // finishes the turn and touches it once more.
+    record: (activity) => {
+      setConversations((current) => {
+        const next = [activity, ...current.filter((conversation) => conversation.id !== activity.id)];
+        saveConversations(next);
+        return next;
+      });
+      saveIndexEntry({
+        id: activity.id,
+        projectId: activity.projectId,
+        title: activity.title,
+        latestResponse: activity.latestResponse,
+        latestResponseVersion: activity.latestResponseVersion,
+        customTitle: activity.customTitle,
+        sessionId: activity.sessionId ?? null,
+        cwd: activity.cwd ?? null,
+        modelId: activity.modelId ?? null,
+        access: activity.permission ?? null,
+        createdAt: activity.createdAt,
+        updatedAt: activity.updatedAt,
+        pinned: activity.pinned ?? false,
+        generation: activity.generation,
+        launch: activity.launch,
+      });
+    },
+    running: (id) => runningRef.current.has(id),
+    setRunning: (id, on) => setRunning((prev) => {
+      const next = new Set(prev);
+      if (on) next.add(id); else next.delete(id);
+      return next;
+    }),
+    sending: sendingTurns.current,
+    syncQueue,
+  }), [patch, catchUpChat, syncQueue]);
+
   // Resolves true only once the chat has taken the turn (`chat_send` or
   // `chat_start` answered). A failure is still shown on the bubble; the
   // answer is for a caller that must not move on without the turn, such as
@@ -3725,27 +3860,6 @@ export default function App() {
           refresh: () => refreshClearedChat(id),
         });
       }
-      // A model choice is immediate in the UI, but a provider process may
-      // still be finishing its shutdown. Do not let a fast Send fall through
-      // to that old process.
-      const switchTask = modelSwitches.current.get(id);
-      if (switchTask) {
-        try {
-          await switchTask;
-        } catch {
-          return false;
-        }
-      }
-      const switchingModel = pendingModelHandoffs.current.has(id);
-      const handoff = switchingModel
-        ? modelHandoff(chatsRef.current[id]?.messages ?? [])
-        : undefined;
-      meta.current[id] = {
-        projectId: targetProject.id,
-        modelId: choice.id,
-        access,
-        effort,
-      };
       // The same files the agent is given, kept on the bubble so the message
       // shows what was sent with it. The object URLs are dropped: they are this
       // page's copy of the bytes, and a stored one points at nothing.
@@ -3755,50 +3869,40 @@ export default function App() {
         pastedTurns.current.set(turnId, pasted);
         if (pastedTurns.current.size > 200) pastedTurns.current.delete(pastedTurns.current.keys().next().value!);
       }
-      patch(id, (s) =>
-        addUserTurn(
-          s,
-          text,
-          attachments.map((a) => ({ path: a.path, name: a.name, isImage: !!a.isImage })),
-          undefined,
-          turnId,
-        ),
-      );
-      sendingTurns.current.add(turnId);
-      const fail = (err: unknown, refused = false, live?: boolean) =>
-        patch(id, (s) => unconfirmedSend(s, turnId, err, live ?? runningRef.current.has(id), refused));
-      try {
-        const held = conversationsRef.current.find((c) => c.id === id);
-        const recordedCwd = held?.cwd ?? chatsRef.current[id]?.cwd;
-        let launchCwd = recordedCwd ?? targetProject.primary_path ?? "";
-        let preparationError: unknown;
-
+      // Delivery is shared with an answer given from the action drawer
+      // (`lib/sendTurn`): this chat's settings are the pickers on screen.
+      const delivery = await deliverTurn(
+        turnHost(),
+        { id, project: targetProject, settings: { model: choice, access, effort, lite }, leadCurrent: leadSendCurrent },
+        {
+          text, typed, images, turnId, safetyBlock,
+          attached: attachments.map((a) => ({ path: a.path, name: a.name, isImage: !!a.isImage })),
+        },
         // A selected project is prepared by OctiqFlow before the provider sees
         // the first turn. Branch switching and worktree creation are therefore
-        // host setup, not a question delegated to the agent.
-        // A failed preparation has no recorded cwd, so retrying the message
-        // comes through here again instead of silently starting in the parent
-        // checkout. Once preparation succeeds its exact cwd makes this a
-        // one-time operation, including when provider startup later fails.
-        const prepareGit = !recordedCwd && !!project && project.id === targetProject.id && (
-          plan ? plan.prepare && plan.target === "project" : projectSlug(project.name) !== "general"
-        );
-        const prepBranch = plan ? plan.branch : branch;
-        const prepWorktree = plan ? plan.newWorktree : newWorktree;
-        // What was planned, recorded once on the chat so its details can tell
-        // the plan apart from what git later confirms (lib/taskEnvironment).
-        const launch: LaunchPlan | undefined = held ? undefined : {
-          projectId: targetProject.id,
-          projectName: targetProject.name,
-          path: targetProject.primary_path ?? "",
-          baseBranch: prepareGit ? prepBranch || (project?.id === targetProject.id ? branches.current : "") : "",
-          newWorktree: prepareGit && prepWorktree,
-          prepare: prepareGit,
-          chosenBy: plan ? plan.chosenBy : "person",
-          reason: plan?.reason ?? "",
-          decidedAt: Date.now(),
-        };
-        if (prepareGit && project) {
+        // host setup, not a question delegated to the agent. Once preparation
+        // succeeds its exact cwd makes this a one-time operation, including
+        // when provider startup later fails.
+        async (held, recordedCwd) => {
+          const prepareGit = !recordedCwd && !!project && project.id === targetProject.id && (
+            plan ? plan.prepare && plan.target === "project" : projectSlug(project.name) !== "general"
+          );
+          const prepBranch = plan ? plan.branch : branch;
+          const prepWorktree = plan ? plan.newWorktree : newWorktree;
+          // What was planned, recorded once on the chat so its details can tell
+          // the plan apart from what git later confirms (lib/taskEnvironment).
+          const launch: LaunchPlan | undefined = held ? undefined : {
+            projectId: targetProject.id,
+            projectName: targetProject.name,
+            path: targetProject.primary_path ?? "",
+            baseBranch: prepareGit ? prepBranch || (project?.id === targetProject.id ? branches.current : "") : "",
+            newWorktree: prepareGit && prepWorktree,
+            prepare: prepareGit,
+            chosenBy: plan ? plan.chosenBy : "person",
+            reason: plan?.reason ?? "",
+            decidedAt: Date.now(),
+          };
+          if (!prepareGit || !project) return { launch };
           try {
             const prepared = await bridge.invoke<PreparedWorkspace>(
               "git_prepare_chat_workspace",
@@ -3810,7 +3914,6 @@ export default function App() {
                 chatId: id,
               },
             );
-            launchCwd = prepared.cwd;
             setBranch(prepared.branch);
             setBranches((previous) => ({
               isRepo: prepared.is_repo,
@@ -3820,168 +3923,16 @@ export default function App() {
                 : previous.branches,
               isWorktree: prepared.is_worktree,
             }));
-            patch(id, (state) => ({ ...state, cwd: launchCwd }));
+            patch(id, (state) => ({ ...state, cwd: prepared.cwd }));
+            return { launch, cwd: prepared.cwd };
           } catch (error) {
-            preparationError = error;
+            return { launch, error };
           }
-        }
-
-        // Put the chat in the index NOW, before the agent is even started —
-        // rather than leaving it to the debounced save 700ms later.
-        //
-        // The transcript starts filling the moment the agent speaks, and
-        // `chat_index::reconcile` deletes, at every backend start, any transcript
-        // no index entry points at. The gap between "the agent is talking" and
-        // "the index has heard of this chat" is therefore a window in which a
-        // restart destroys the conversation. Writing the entry first closes it:
-        // an entry with no transcript is the harmless direction, and reconcile
-        // keeps it on purpose.
-        const startedAt = Date.now();
-        const activity: Conversation = rewriteConversation(held, {
-          ...(held ?? ({} as Conversation)),
-          id,
-          projectId: targetProject.id,
-          // A chat is named after the FIRST thing asked in it, so an existing one
-          // keeps the name it already has.
-          title: held?.title ?? shortTitle(typed),
-          latestResponse: held?.latestResponse,
-          customTitle: held?.customTitle,
-          sessionId: chatsRef.current[id]?.sessionId ?? held?.sessionId,
-          cwd: preparationError ? held?.cwd : launchCwd,
-          messages: chatsRef.current[id]?.messages ?? held?.messages ?? [],
-          modelId: choice.id,
-          permission: access,
-          effort,
-          createdAt: held?.createdAt ?? startedAt,
-          updatedAt: startedAt,
-          pinned: held?.pinned ?? false,
-          generation: held?.generation,
-          launch: held?.launch ?? launch,
-        });
-        // A user send is meaningful activity and moves the row immediately.
-        // The later streaming transcript saves preserve this timestamp until
-        // the agent finishes the turn and touches it once more.
-        setConversations((current) => {
-          const next = [activity, ...current.filter((conversation) => conversation.id !== id)];
-          saveConversations(next);
-          return next;
-        });
-        saveIndexEntry({
-          id: activity.id,
-          projectId: activity.projectId,
-          title: activity.title,
-          latestResponse: activity.latestResponse,
-          latestResponseVersion: activity.latestResponseVersion,
-          customTitle: activity.customTitle,
-          sessionId: activity.sessionId ?? null,
-          cwd: activity.cwd ?? null,
-          modelId: activity.modelId ?? null,
-          access: activity.permission ?? null,
-          createdAt: activity.createdAt,
-          updatedAt: activity.updatedAt,
-          pinned: activity.pinned ?? false,
-          generation: activity.generation,
-          launch: activity.launch,
-        });
-
-        if (preparationError) {
-          fail(preparationError);
-          return false;
-        }
-
-        // Already running: this is the next turn of a conversation in flight.
-        if (!switchingModel && runningRef.current.has(id)) {
-          try {
-            if (leadSendCurrent && !leadSendCurrent()) { fail("Checking with the server. Send again in a moment."); return false; }
-            await bridge.invoke("chat_send", { key: keyFor(id), text, images, turnId, safetyBlock });
-            return true;
-          } catch (err) {
-            if (!String((err as Error).message ?? err).includes("no such chat")) {
-              fail(err);
-              return false;
-            }
-            // The preceding process exited during send. Resume below; if its
-            // reaper already replaced it, the collision path sends to that one.
-          }
-        }
-
-        // No process yet — a new chat, or one being picked back up. The session
-        // id comes from the chat's own state if it has run this visit, and from
-        // the stored conversation otherwise.
-        const resume = switchingModel
-          ? null
-          : chatSessionFor(chatsRef.current[id], conversationsRef.current.find((c) => c.id === id));
-
-        // Speaking into a chat whose record this page does not hold. A brand-new
-        // one has no record to hold, so it is simply ours from here. Anything
-        // else — a chat opened while the replay failed, a session picked out of
-        // history — is read first, or this turn's events would fold onto a
-        // conversation with a hole where its past belongs.
-        if (!catchUp.current.holds(keyFor(id))) {
-          if (resume)
-            await catchUpChat(id, conversationsRef.current.find((c) => c.id === id)?.seq).catch(
-              () => {},
-            );
-          else catchUp.current.own(keyFor(id));
-        }
-
-        if (leadSendCurrent && !leadSendCurrent()) { fail("Checking with the server. Send again in a moment."); return false; }
-        // Whether a real turn was there before this send marked the chat
-        // running: only that one may keep the composer busy if the send fails.
-        const wasRunning = runningRef.current.has(id);
-        setRunning((prev) => new Set(prev).add(id));
-        // Already running (another tab, a session that outlived a crash, or
-        // another start of this chat still in progress): talk to it rather
-        // than reporting a collision as a failure. A model switch never does.
-        const outcome = await startOrSend({
-          start: () => bridge.invoke("chat_start", {
-              key: keyFor(id),
-              cwd: launchCwd,
-              // Where the host may continue this chat when `cwd` has been removed
-              // and cannot be rebuilt (`chat_recover.rs`).
-              fallbackCwd: targetProject.primary_path ?? null,
-              // A project can group several folders, and the chat starts in only
-              // one of them. The rest are named here so the agent can reach the
-              // whole project, the same way a terminal in it can.
-              extraDirs: targetProject.paths ?? [],
-              env: targetProject.env ?? {},
-              agent: choice.agent,
-              model: choice.flag || null,
-              access,
-              effort,
-              lite,
-              images,
-              prompt: text,
-              handoff: handoff ?? null,
-              turnId,
-              safetyBlock,
-              // Continuing an earlier conversation: the agent picks its own
-              // context back up instead of being handed a transcript to read.
-              resume,
-          }),
-          send: switchingModel
-            ? undefined
-            : () => bridge.invoke("chat_send", { key: keyFor(id), text, images, turnId, safetyBlock }),
-          current: leadSendCurrent ?? undefined,
-        });
-        if (outcome.ok) {
-          if (switchingModel) pendingModelHandoffs.current.delete(id);
-          return true;
-        }
-        // A refusal is definite: the host has no session for this chat, so no
-        // live turn exists whatever the page believed. Only an ambiguous error
-        // may leave a real turn's busy standing.
-        fail(outcome.error, outcome.refused, outcome.refused ? false : wasRunning);
-        setRunning((prev) => {
-          const next = new Set(prev);
-          next.delete(id);
-          return next;
-        });
-        return false;
-      } finally {
-        sendingTurns.current.delete(turnId);
-        void syncQueue(id).catch(() => {});
-      }
+        },
+      );
+      // A card the host says is taken is told so, not "the reply did not go".
+      if (!delivery.ok && safetyBlock && cardRefusal(delivery.reason)) throw new Error(delivery.reason);
+      return delivery.ok;
     },
     // NOT `chats` and NOT `conversations` — both are read through their refs
     // above, for one value each, at the moment this runs. Listing them meant a
@@ -4055,6 +4006,7 @@ export default function App() {
         pinned: false,
         generation: 0,
       },
+      keepsSettings: true,
     });
 
     meta.current[id] = { projectId: targetProject.id, modelId: choice.id, access: launchAccess, effort };
@@ -4280,14 +4232,48 @@ export default function App() {
       if (conversationId && meta.current[conversationId]) {
         meta.current[conversationId].modelId = c.id;
       }
+      if (conversationId) {
+        const chosen = conversationId;
+        // A provider without this level runs a narrower one, which is then
+        // the chat's level.
+        if (nextAccess !== access) {
+          void chatSettings.chooseAccess(chosen, keyFor(chosen), previous.agent, access, nextAccess)
+            .then((held) => { if (held) refuseRaise(chosen, held); })
+            .catch(() => {});
+        }
+        if (kept !== effort) recordEffort(chosen, kept);
+      }
+
+      // The row is what a turn started away from this screen runs as, so a pick
+      // is saved now, not with the next words. A session goes with its provider.
+      const saveTarget = (model: ModelChoice, sessionId: string | undefined) => {
+        const row = conversationsRef.current.find((conversation) => conversation.id === conversationId);
+        const info = conversationId ? meta.current[conversationId] : undefined;
+        if (!row) return;
+        saveIndexEntry(entryFromConversation({
+          ...row, modelId: model.id, sessionId,
+          effort: info?.effort ?? row.effort, permission: info?.access ?? row.permission,
+        }));
+      };
 
       // An untouched chat simply starts with the new choice.
-      if (!conversationId || chat.messages.length === 0) return;
+      if (!conversationId || chat.messages.length === 0) {
+        const held = conversationsRef.current.find((conversation) => conversation.id === conversationId);
+        saveTarget(c, c.agent === previous.agent ? held?.sessionId : undefined);
+        return;
+      }
 
       const id = conversationId;
-      const oldSessionId = chatsRef.current[id]?.sessionId ??
-        conversationsRef.current.find((conversation) => conversation.id === id)?.sessionId;
+      const oldSessionId = rowSession(
+        pendingModelHandoffs.current.has(id), previous.id, chatsRef.current[id],
+        conversationsRef.current.find((conversation) => conversation.id === id)?.sessionId,
+      );
       pendingModelHandoffs.current.add(id);
+      // The screen lets go of the session, so the next words go with a handoff.
+      // The row keeps it for its own provider: a turn started from the row
+      // alone has no handoff, and resumes what was said.
+      if (oldSessionId) switchedFrom.current.set(id, { agent: previous.agent, sessionId: oldSessionId });
+      const carried = switchedFrom.current.get(id);
 
       const setStoredTarget = (model: ModelChoice, sessionId?: string) => {
         setConversations((current) => {
@@ -4311,9 +4297,10 @@ export default function App() {
         }));
       };
 
-      // Persist the application-level choice immediately. The provider's old
-      // session id must never be resumed by a different model after a reload.
+      // Persist the application-level choice immediately. No session is ever
+      // resumed by another provider's model.
       setStoredTarget(c);
+      saveTarget(c, carried?.agent === c.agent ? carried.sessionId : undefined);
       clearNativeSession();
 
       // Repeated choices while the same stop is in flight only change the
@@ -4341,8 +4328,13 @@ export default function App() {
           remember(ACCESS_KEY, access);
           setEffort(effort);
           remember(EFFORT_KEY, effort);
-          if (meta.current[id]) meta.current[id].modelId = previous.id;
+          if (meta.current[id]) {
+            meta.current[id].modelId = previous.id;
+            meta.current[id].effort = effort;
+          }
+          if (kept !== effort) recordEffort(id, effort);
           setStoredTarget(previous, oldSessionId);
+          saveTarget(previous, oldSessionId);
           patch(id, (state) => ({
             ...state,
             sessionId: oldSessionId,
@@ -4354,7 +4346,7 @@ export default function App() {
         .finally(() => modelSwitches.current.delete(id));
       modelSwitches.current.set(id, stop);
     },
-    [chat.messages.length, effort, access, choice, conversationId, patch],
+    [chat.messages.length, effort, access, choice, conversationId, patch, chatSettings, refuseRaise, recordEffort],
   );
 
   /** Effort is fixed on the agent's command line, the same as permission mode.
@@ -4369,8 +4361,11 @@ export default function App() {
       // the agent, and was back to the old word after a reload. See
       // `lib/remember`.
       remember(EFFORT_KEY, e);
-      // This chat's own level from now on, saved with it like its access.
-      if (conversationId && meta.current[conversationId]) meta.current[conversationId].effort = e;
+      // This chat's own level from now on.
+      if (conversationId) {
+        if (meta.current[conversationId]) meta.current[conversationId].effort = e;
+        recordEffort(conversationId, e);
+      }
       const liveCommand = liveSettingCommand(choice.agent, "effort", e);
       if (liveCommand && tellSession(liveCommand)) return;
       // Otherwise the setting is on the command line, so the process has to go
@@ -4378,7 +4373,7 @@ export default function App() {
       // under the new level.
       if (conversationId) endSession(conversationId);
     },
-    [conversationId, endSession, choice.agent, tellSession],
+    [conversationId, endSession, choice.agent, tellSession, recordEffort],
   );
 
   // The pickers' own entry points. In a registered agent's chat a pick is a
@@ -4608,8 +4603,14 @@ export default function App() {
     && chatKindOf({ key: keyFor(conversationId), worker: workerChat }) === "main"
     && hasChatRunDecisions(orchestrationState.snapshot, keyFor(conversationId)),
     [conversationId, workerChat, orchestrationState.snapshot]);
+  const openSend = useRef<{ id: string | null; send: (text: string) => Promise<boolean> }>({ id: null, send: async () => false });
+  openSend.current = { id: conversationId, send: (text) => send(text) };
   const answerRunInChat = useCallback((key: string, message?: string) => {
-    if (message) setPendingGateDecision({ id: chatIdOf(key), text: message });
+    if (!message) return;
+    const id = chatIdOf(key);
+    // On screen: sent now, so the card can say it was. Elsewhere: once open.
+    if (id === openSend.current.id) return openSend.current.send(message);
+    setPendingGateDecision({ id, text: message });
   }, []);
   const planTail = useMemo(
     () => {
@@ -4640,11 +4641,15 @@ export default function App() {
       remember(ACCESS_KEY, p);
       if (!conversationId) return;
       if (meta.current[conversationId]) meta.current[conversationId].access = p;
-      if (!runningRef.current.has(conversationId)) return;
-      wantedAccess.current[conversationId] = p;
       const id = conversationId;
-      bridge
-        .invoke("chat_set_access", { key: keyFor(id), access: p })
+      // Asked for a stopped chat too: the choice is what records the level.
+      const running = runningRef.current.has(id);
+      if (running) wantedAccess.current[id] = p;
+      const agent = modelFromId(meta.current[id]?.modelId ?? null)?.agent ?? choice.agent;
+      chatSettings.chooseAccess(id, keyFor(id), agent, was, p)
+        .then((held) => {
+          if (held) refuseRaise(id, held);
+        })
         .catch((err) => {
           const why = String((err as Error).message ?? err);
           const then = pickerAfterRefusal(why);
@@ -4655,8 +4660,9 @@ export default function App() {
           // A raise the host could not record: nothing changed, so the picker
           // goes back to the level the chat still runs at and the agent is
           // left running. Restarting it here would end a turn in flight and
-          // start the next one at a level nobody recorded.
-          if (then === "put-back") {
+          // start the next one at a level nobody recorded. A chat with no
+          // agent has nothing to restart, so any refusal puts it back.
+          if (then === "put-back" || !running) {
             delete wantedAccess.current[id];
             if (meta.current[id]) meta.current[id].access = was;
             if (id === visibleRef.current) {
@@ -4671,7 +4677,7 @@ export default function App() {
           restartForAccess(id, why);
         });
     },
-    [conversationId, restartForAccess, access, patch],
+    [conversationId, restartForAccess, access, choice.agent, patch, chatSettings, refuseRaise],
   );
 
   /** Raise one chat's access from its access card: the picker's own change,
@@ -4682,28 +4688,60 @@ export default function App() {
   const raiseAccessFor = useCallback(
     async (id: string, p: AccessLevel): Promise<void> => {
       let restart: string | null = null;
-      if (runningRef.current.has(id)) {
-        wantedAccess.current[id] = p;
-        try {
-          await bridge.invoke("chat_set_access", { key: keyFor(id), access: p });
-        } catch (err) {
-          const why = String((err as Error).message ?? err);
-          // The process ended in between: the next message starts on the new
-          // level, which is what a raise means here too.
-          if (!why.includes("no such chat")) {
-            if (!why.includes("needs a fresh agent")) throw new Error(why);
-            restart = why;
+      const listed = conversationsRef.current.find((c) => c.id === id);
+      const agent = modelFromId(meta.current[id]?.modelId ?? listed?.modelId ?? null)?.agent ?? choice.agent;
+      const shown = meta.current[id]?.access
+        ?? accessFor(agent, (listed?.permission as AccessLevel | undefined) ?? (id === visibleRef.current ? access : "read"));
+      if (runningRef.current.has(id)) wantedAccess.current[id] = p;
+      let held: AccessLevel | null = null;
+      try {
+        held = await chatSettings.chooseAccess(id, keyFor(id), agent, shown, p);
+      } catch (err) {
+        const why = String((err as Error).message ?? err);
+        // The process ended in between: the next message starts on the new
+        // level, which is what a raise means here too.
+        if (!why.includes("no such chat")) {
+          if (!why.includes("needs a fresh agent")) {
+            // The host records a choice before it tells the agent. Nothing
+            // was raised, so the record goes back to the level shown.
+            let back: AccessLevel | null = null;
+            try {
+              back = await chatSettings.chooseAccess(id, keyFor(id), agent, p, shown);
+            } catch {
+              // A raise the host could not record left nothing higher behind.
+              if (!raiseNotRecorded(why)) {
+                chatSettings.hear(id, p);
+                showHeld(id, p);
+                const unsure = mayStandRaised(why, accessLabel(id, p));
+                patch(id, (s) => ({ ...s, notices: [...s.notices, unsure].slice(-8) }));
+                throw new Error(unsure);
+              }
+            }
+            if (back) showHeld(id, back);
+            throw new Error(why);
           }
+          restart = why;
         }
+      }
+      if (held) {
+        refuseRaise(id, held);
+        throw new Error(outdatedRaise(accessLabel(id, held)));
       }
       if (id === visibleRef.current) {
         setAccess(p);
         remember(ACCESS_KEY, p);
       }
       if (meta.current[id]) meta.current[id].access = p;
+      // A chat that is not on screen is sent to from its row (`lib/sendTurn`),
+      // so the row learns the level now rather than at that chat's next save.
+      const row = id === visibleRef.current ? undefined : conversationsRef.current.find((c) => c.id === id);
+      if (row && row.permission !== p) {
+        conversationsRef.current = conversationsRef.current.map((c) => (c.id === id ? { ...c, permission: p } : c));
+        turnHost().record({ ...row, permission: p });
+      }
       if (restart) restartForAccess(id, restart);
     },
-    [restartForAccess],
+    [restartForAccess, turnHost, access, choice.agent, patch, chatSettings, refuseRaise, showHeld, accessLabel],
   );
 
   /** The person's answer to an access card. The host's card is settled only
@@ -4776,7 +4814,7 @@ export default function App() {
     const activity: Conversation = {
       ...(held ?? {}), id, projectId: project.id, title: held?.title ?? shortTitle(objective),
       cwd: held?.cwd ?? chatsRef.current[id]?.cwd ?? project.primary_path,
-      sessionId: pendingModelHandoffs.current.has(id) ? undefined : chatsRef.current[id]?.sessionId ?? held?.sessionId,
+      sessionId: rowSession(pendingModelHandoffs.current.has(id), choice.id, chatsRef.current[id], held?.sessionId),
       messages: chatsRef.current[id]?.messages ?? held?.messages ?? [], modelId: choice.id, permission: access, effort,
       createdAt: held?.createdAt ?? now, updatedAt: now,
     };
@@ -4785,7 +4823,7 @@ export default function App() {
     await bridge.invoke("chat_index_save", { meta: {
       ...activity, messages: undefined, sessionId: activity.sessionId ?? null,
       access, pinned: activity.pinned ?? false, generation: activity.generation ?? 0,
-    } });
+    }, keepsSettings: true });
     meta.current[id] = { projectId: project.id, modelId: choice.id, access, effort };
     const next = [activity, ...conversationsRef.current.filter((item) => item.id !== id)];
     conversationsRef.current = next;
@@ -4963,6 +5001,58 @@ export default function App() {
     });
     return () => cancelAnimationFrame(frame);
   }, [cardFocus, showRunFor]);
+  // The action drawer: that same list, answered where it is listed.
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const closeDrawer = useCallback(() => setDrawerOpen(false), []);
+  const openDrawer = useCallback(() => setDrawerOpen(true), []);
+  const drawerPage = useRef<DrawerPage>(null!);
+  drawerPage.current = {
+    recheck: () => {
+      recheckWaits();
+      refillSafetyBlocks();
+    },
+    open: revealPending,
+    accessAnswer: answerAccess,
+    cleanupAnswer: answerCleanup,
+    cleanupDismiss: dismissCleanup,
+    decide: decideHandover,
+    setAsks,
+    setSafetyBlocks,
+    setQuestions,
+    turnHost,
+    turnId: userTurnId,
+    facts: (id) => ({
+      conversation: conversationsRef.current.find((c) => c.id === id),
+      projects: [...workspaces, ...shelved],
+      worker: isWorkerChat(id, chatParents),
+      completing: completingChats.has(id),
+      deleted: gone.current.has(id) || deletedChats.some((chat) => chat.id === id),
+      // Only the chat on screen is set by the pickers.
+      open: id === conversationId ? { model: choice, access, effort, lite } : null,
+      leadToken,
+    }),
+  };
+  const drawerHandlers = useMemo(() => makeDrawerHandlers(drawerPage), []);
+  const drawerSources = useMemo<CardSources>(
+    () => ({ orchestration, asks, safetyBlocks, accessRequests, cleanupRequests, questions, handovers }),
+    [orchestration, asks, safetyBlocks, accessRequests, cleanupRequests, questions, handovers],
+  );
+  // Worked out only while the drawer is open: closed, it costs nothing. A
+  // string, so a saved message that changes no heading redraws no card.
+  const drawerRows = useMemo(
+    () => drawerOpen ? aboutRows(conversations) : "[]",
+    [drawerOpen, conversations],
+  );
+  const drawerAbout = useMemo(
+    () => !drawerOpen ? noCardAbout : makeDrawerAbout({
+      conversations: JSON.parse(drawerRows) as AboutRow[],
+      projects: [...workspaces, ...shelved],
+      tasks: orchestration.tasks,
+      modelOf: (id) => meta.current[id]?.modelId,
+      deleted: (id) => gone.current.has(id) || deletedChats.some((chat) => chat.id === id),
+    }),
+    [drawerOpen, drawerRows, workspaces, shelved, orchestration.tasks, deletedChats],
+  );
   const pendingTasks = useMemo(() => pendingByTask(pendingList), [pendingList]);
   // Built by a module-level factory so no closure of the view keeps this render.
   const pendingView = useMemo<PendingActionsView>(
@@ -5331,7 +5421,7 @@ export default function App() {
           <ConnectionStatus state={conn} />
         </div>
 
-        {(showingProjects || (isMobile && !usageInBar)) && <div className="topbar-actions">
+        <div className="topbar-actions">
           {showingProjects ? (
             <button className="projects-return" type="button"
               aria-label="Return to chat"
@@ -5342,8 +5432,11 @@ export default function App() {
                 <path d="M5 12h14m-6-6 6 6-6 6" />
               </svg>
             </button>
-          ) : usageEntry}
-        </div>}
+          ) : isMobile && !usageInBar ? usageEntry : null}
+          {/* The one action in this bar: it is about every chat, not the
+              page under it (docs/agents/action-drawer.md). */}
+          <WaitingEntry count={pendingList.length} whole={pendingRead.whole} open={drawerOpen} onOpen={openDrawer} />
+        </div>
       </header>
 
       {/* The top bar names the page; its actions are a row of their own under
@@ -5681,6 +5774,9 @@ export default function App() {
                       // is over, whatever the record says. The strip above the
                       // prompt box is what says so.
                       busy={chat.busy && !cutOff}
+                      // As the live row has it (`liveOn`): no step spins
+                      // while the chat waits.
+                      waiting={waitingHere}
                       stoppedAt={chat.stoppedAt}
                       compactingSince={chat.compactingSince}
                       conversationId={conversationId ?? undefined}
@@ -5835,29 +5931,19 @@ export default function App() {
             />
           )}
 
-          {workerRequestIds.map((id) => {
-            const cards = safetyBlocks[id] ?? [];
-            const judged = cards.filter(isAutoModeRefusal);
-            const other = cards.filter((card) => !isAutoModeRefusal(card));
-            if ((asks[id]?.length ?? 0) + cards.length === 0) return null;
-            const title = conversations.find((chat) => chat.id === id)?.title ?? "agent";
-            const requests = (safety: typeof cards, includeAsks = false) => (
-              <ChatRequests asks={includeAsks ? asks[id] ?? [] : []} safetyBlocks={safety} safetyContext={title}
-                agent={modelFromId(conversations.find((item) => item.id === id)?.modelId ?? meta.current[id]?.modelId ?? null)?.agent}
-                onPermissionAnswered={(requestId) => setAsks((prev) => ({ ...prev, [id]: (prev[id] ?? []).filter((item) => item.id !== requestId) }))}
-                onSafetyAnswered={(requestId) => setSafetyBlocks((prev) => ({ ...prev, [id]: (prev[id] ?? []).filter((item) => item.id !== requestId) }))}
-                onContinue={(message, options) => send(`For your worker chat ${id}:\n\n${message}\n\nCoordinate any follow-up through the orchestration tools.`, [], options)} />
-            );
-            return (
-              <section key={id} aria-label="Agent safety approvals">
-                {(asks[id]?.length ?? 0) + other.length > 0 && <>
-                  <p className="worker-approval-context">Approval for {title}. Follow-up instructions go through this main chat.</p>
-                  {requests(other, true)}
-                </>}
-                {judged.length > 0 && requests(judged)}
-              </section>
-            );
-          })}
+          {workerRequestIds.map((id) => (
+            <WorkerRequests
+              key={id}
+              id={id}
+              title={conversations.find((chat) => chat.id === id)?.title ?? "agent"}
+              agent={modelFromId(conversations.find((item) => item.id === id)?.modelId ?? meta.current[id]?.modelId ?? null)?.agent}
+              asks={asks[id] ?? []}
+              cards={safetyBlocks[id] ?? []}
+              onPermissionAnswered={(requestId) => setAsks((prev) => ({ ...prev, [id]: (prev[id] ?? []).filter((item) => item.id !== requestId) }))}
+              onSafetyAnswered={(requestId) => setSafetyBlocks((prev) => ({ ...prev, [id]: (prev[id] ?? []).filter((item) => item.id !== requestId) }))}
+              onContinue={(message, options) => send(message, [], options)}
+            />
+          ))}
 
           {/* The rows that report, as one group on the composer (`ChatStatus`):
               the chat's folder is gone, the chat is completing, background
@@ -6153,6 +6239,18 @@ export default function App() {
       {/* A chat's video or recording that went on playing when the person
           left its chat: once, outside every transcript. */}
       <NowPlaying onBack={backToMedia} chatTitle={mediaChatTitle} />
+
+      {/* Every action waiting on the person, over whatever page is showing.
+          Outside every transcript: its cards hold their own fold and drafts. */}
+      <ActionDrawer
+        open={drawerOpen}
+        onClose={closeDrawer}
+        actions={pendingList}
+        whole={pendingRead.whole}
+        sources={drawerSources}
+        about={drawerAbout}
+        handlers={drawerHandlers}
+      />
     </div>
     </TaskStopContext.Provider>
     </PendingActionsContext.Provider>

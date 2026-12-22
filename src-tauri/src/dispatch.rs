@@ -219,6 +219,10 @@ fn peer_lead(
 enum FirstTurn {
     /// What the person typed, if anything.
     Person(Option<String>),
+    /// What the person typed to a chat that is not on their screen: the
+    /// settings are the host's own records, never the page's
+    /// (`agent_chat::recorded`).
+    Recorded(String),
     /// The host's wrap-up, for a completion of a chat with no process.
     WrapUp(String),
 }
@@ -269,6 +273,25 @@ fn start_chat(
             arg::<Option<std::collections::BTreeMap<String, String>>>(args, "env")?.as_ref(),
         );
     }
+    // The host's records, read again while nothing else can start this chat:
+    // what was read to find its folder may be older than a change to it.
+    let (_own, now);
+    let args = if matches!(first, FirstTurn::Recorded(_)) {
+        _own = svc.chats.hold_start(key)?;
+        let mut read = crate::agent_chat::recorded::settings(&svc.chats, &svc.workspaces, key)?;
+        if held.is_some() {
+            read.cwd = cwd.clone();
+        }
+        cwd = read.cwd.clone();
+        crate::lead_threads::validate_start(key, &cwd)?;
+        if let Some(resume) = &read.resume {
+            svc.chats.require_user_resume(resume)?;
+        }
+        now = read.args(arg::<Option<String>>(args, "safetyBlock")?.as_deref());
+        &now
+    } else {
+        args
+    };
     let (prompt, handoff, images, safety_block) = match first {
         FirstTurn::Person(prompt) => {
             (
@@ -282,6 +305,12 @@ fn start_chat(
                 arg(args, "safetyBlock")?,
             )
         }
+        FirstTurn::Recorded(text) => (
+            Some(refresh_lead_turn(svc, key, text)?),
+            None,
+            None,
+            arg(args, "safetyBlock")?,
+        ),
         // The host's own words: no evidence of the person's, no roster
         // brief, nothing attached.
         FirstTurn::WrapUp(text) => (Some(text), None, None, None),
@@ -754,6 +783,7 @@ pub fn dispatch(svc: &Services, cmd: &str, args: Value) -> Result<Value, String>
     // writer is blocked on profile I/O inside a ledger mutation.
     match cmd {
         "chat_start"
+        | "chat_start_recorded"
         | "chat_send"
         | "chat_cancel_auto_resume"
         | "chat_cancel_queued"
@@ -761,6 +791,7 @@ pub fn dispatch(svc: &Services, cmd: &str, args: Value) -> Result<Value, String>
         | "chat_start_queued"
         | "chat_interrupt"
         | "chat_set_access"
+        | "chat_choose_effort"
         | "chat_stop"
         | "chat_retarget"
         | "chat_switch_runtime"
@@ -1031,6 +1062,29 @@ pub fn dispatch(svc: &Services, cmd: &str, args: Value) -> Result<Value, String>
                 turn_id,
             ))
         }
+        // A turn to a chat that is not on the person's screen: the page names
+        // the chat and the words, the host says what it runs as. A name of its
+        // own, so an older host refuses it instead of running the page's
+        // settings.
+        "chat_start_recorded" => {
+            crate::profile::available()?;
+            let key: String = arg(&args, "key")?;
+            let turn_id = crate::agent_chat::fresh_turn_id(arg(&args, "turnId")?);
+            let words: String = arg(&args, "prompt")?;
+            crate::write_guard::person_typed(&turn_id, &words);
+            let read = crate::agent_chat::recorded::settings(&svc.chats, &svc.workspaces, &key)?;
+            if let Some(resume) = &read.resume {
+                svc.chats.require_user_resume(resume)?;
+            }
+            let args = read.args(arg::<Option<String>>(&args, "safetyBlock")?.as_deref());
+            unit(start_chat(
+                svc,
+                &key,
+                &args,
+                FirstTurn::Recorded(words),
+                turn_id,
+            ))
+        }
         // Complete a chat: the host's wrap-up turn, then done and stopped
         // (`agent_chat::chat_complete_impl`). The page's command and nobody
         // else's: no hook routes here and the MCP server has no such tool.
@@ -1129,10 +1183,27 @@ pub fn dispatch(svc: &Services, cmd: &str, args: Value) -> Result<Value, String>
             &svc.chats,
             arg(&args, "key")?,
         )),
-        "chat_set_access" => unit(crate::agent_chat::chat_set_access_impl(
+        // A page from before `seen` asks in the old form.
+        "chat_set_access" if args.get("seen").is_none() => {
+            unit(crate::agent_chat::chat_set_access_impl(
+                &svc.chats,
+                arg(&args, "key")?,
+                arg(&args, "access")?,
+            ))
+        }
+        "chat_set_access" => crate::agent_chat::chat_choose_access(
             &svc.chats,
             arg(&args, "key")?,
             arg(&args, "access")?,
+            arg(&args, "seen")?,
+        )
+        .map(|held| match held {
+            Some(level) => json!({ "outdated": crate::orchestration::access_id(level) }),
+            None => Value::Null,
+        }),
+        "chat_choose_effort" => unit(crate::agent_chat::chat_choose_effort(
+            arg(&args, "key")?,
+            arg(&args, "effort")?,
         )),
         "chat_stop" => unit(crate::agent_chat::chat_stop_impl(
             &svc.chats,
@@ -1331,7 +1402,14 @@ pub fn dispatch(svc: &Services, cmd: &str, args: Value) -> Result<Value, String>
             arg(&args, "agent")?,
             arg(&args, "sessionId")?,
         )),
-        "chat_index_save" => unit(crate::agent_chat::chat_index_save(arg(&args, "meta")?)),
+        "chat_index_save" => {
+            let mut meta: crate::chat_index::ChatMeta = arg(&args, "meta")?;
+            svc.chats.keep_session_pair(&mut meta);
+            unit(crate::agent_chat::chat_index_save_from_page(
+                meta,
+                arg::<Option<bool>>(&args, "keepsSettings")?.unwrap_or(false),
+            ))
+        }
         "chat_set_agent_title" => to_value(crate::agent_chat::chat_set_agent_title(
             arg(&args, "chatId")?,
             arg(&args, "title")?,
@@ -1494,6 +1572,12 @@ pub fn dispatch(svc: &Services, cmd: &str, args: Value) -> Result<Value, String>
         // card says why the refusal stands. It grants nothing and leaves the
         // card up.
         "safety_block_grant_exact" => Err(crate::safety_block::EXACT_GRANT_WITHDRAWN.to_string()),
+        // Save the project grant and keep the card: the turn that names it
+        // closes it. A host without this command keeps the card too.
+        "safety_block_grant_project" => {
+            let id: String = arg(&args, "id")?;
+            unit(crate::safety_block::grant_project(&id))
+        }
         "safety_block_authorize_project" => {
             let id: String = arg(&args, "id")?;
             Ok(json!(crate::safety_block::authorize_for_project(&id)?))

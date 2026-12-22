@@ -18,6 +18,13 @@ import { StatusDismiss } from "./ChatStatus";
 import { CopyBit, CopyIcon } from "./CopyBit";
 import { commandDrawn } from "../lib/cardFold";
 import { dropHeld, notePress, repeatsAnother } from "../lib/pressGuard";
+import { once, useInFlight } from "../lib/inFlight";
+import { cardRefusal } from "../lib/safetyAnswer";
+
+/** What a card's answer is sent under. A card can be on the page twice (its
+ *  chat's and the action drawer's), so the copies share the one send. This
+ *  covers one tab only: across tabs the host takes one turn per card. */
+export const safetyFlight = (blockId: string) => `safety:${blockId}`;
 
 function RefusalCommand({ text }: { text: string }) {
   const parts = useMemo(() => commandDrawn(text), [text]);
@@ -120,12 +127,28 @@ export type OutageChoice = "retry" | AllowScope | "dismiss";
 
 /** What a page's send answers: `false` when the chat did not take the turn.
  * Anything else (a send that answers nothing) counts as taken.
- * `safetyBlock` names the outage card the turn is the retry for; the send
- * carries it, and the host closes that card only once the turn is taken. */
+ * `safetyBlock` names the card the turn answers; the send carries it, and the
+ * host takes one turn for that card and closes it only once it is taken. A
+ * send refused because the card was taken rejects with the host's reason. */
 export type Continue = (
   message: string,
   options?: { safetyBlock?: string },
 ) => Promise<boolean | void> | boolean | void;
+
+/** Run one card's answer and take the card down. A card the host already has
+ *  an answer for, from this tab or another, simply leaves: nothing is left to
+ *  decide. Any other refusal is thrown, and the card stays up. */
+async function settleCard(id: string, onAnswered: (id: string) => void, run: () => Promise<void>) {
+  try {
+    await run();
+  } catch (error) {
+    if (cardRefusal(error) !== "answered") throw error;
+  }
+  onAnswered(id);
+}
+
+/** Said when a card's reply could not be queued; the card stays up. */
+export const REPLY_NOT_SENT = "The reply could not be sent to the agent, so this card stays open. Try again.";
 
 /** Said when the retry turn could not be queued; the card stays up. */
 export const RETRY_NOT_SENT = "The retry could not be sent to the agent, so this card stays open. Try again.";
@@ -159,16 +182,16 @@ export async function answerOutage(
     io.onAnswered(block.id);
     return;
   }
-  const message = choice === "retry"
-    ? outageRetryReply(actions)
-    : outageAllowedReply(
-      await io.invoke<AllowedOutage>("safety_block_allow_rule", { id: block.id, scope: choice }),
-      actions,
-    );
-  const taken = await io.onContinue(message, { safetyBlock: block.id });
-  if (taken === false) throw new Error(RETRY_NOT_SENT);
-  // Taken, and the host has closed the card with it.
-  io.onAnswered(block.id);
+  await settleCard(block.id, io.onAnswered, async () => {
+    const message = choice === "retry"
+      ? outageRetryReply(actions)
+      : outageAllowedReply(
+        await io.invoke<AllowedOutage>("safety_block_allow_rule", { id: block.id, scope: choice }),
+        actions,
+      );
+    // Taken, the host has closed the card with it.
+    if (await io.onContinue(message, { safetyBlock: block.id }) === false) throw new Error(RETRY_NOT_SENT);
+  });
 }
 
 /**
@@ -194,6 +217,7 @@ function OutageBlock({
   const bodyId = useId();
   const [sending, setSending] = useState<"retry" | AllowScope | "dismiss" | null>(null);
   const [error, setError] = useState("");
+  const busy = useInFlight(safetyFlight(block.id));
   const commands: OutageCommand[] = block.commands?.length
     ? block.commands
     : block.action ? [{ action: block.action, count: 1 }] : [];
@@ -204,7 +228,7 @@ function OutageBlock({
   const projectPath = rules.length ? block.allow?.project : undefined;
   const userPath = rules.length ? block.allow?.user : undefined;
 
-  const answer = async (choice: OutageChoice) => {
+  const answer = (choice: OutageChoice) => once(safetyFlight(block.id), async () => {
     setSending(choice);
     setError("");
     try {
@@ -213,7 +237,7 @@ function OutageBlock({
       setError(String((why as Error)?.message ?? why));
       setSending(null);
     }
-  };
+  });
   const press = (choice: OutageChoice) => (event: ReactMouseEvent<HTMLElement>) => {
     if (!repeatsAnother(event)) void answer(choice);
   };
@@ -247,7 +271,7 @@ function OutageBlock({
           </span>
         </span>
         <div className="safety-refusal-answers">
-          <button className="ask-btn is-primary" type="button" disabled={!!sending || !actions.length}
+          <button className="ask-btn is-primary" type="button" disabled={!!sending || busy || !actions.length}
             title="Ask the agent to make the same call once more. Claude checks it again."
             onKeyDown={dropHeld} onClick={press("retry")} data-icon-action
             aria-label={sending === "retry" ? "Retrying…" : "Retry once"}
@@ -255,14 +279,14 @@ function OutageBlock({
             <ActionIcon name="retry" label="Retry once" />
           </button>
         </div>
-        <button className="safety-refusal-toggle" type="button" aria-expanded={open} disabled={!!sending}
+        <button className="safety-refusal-toggle" type="button" aria-expanded={open} disabled={!!sending || busy}
           aria-controls={open ? bodyId : undefined} onKeyDown={dropHeld}
           title={open ? "Hide technical details" : "Technical details"} aria-label={open ? "Hide technical details" : "Technical details"}
           onClick={(event) => { notePress(event); setOpen((was) => !was); }}>
           <svg className="safety-card-chevron" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor"
             strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>
         </button>
-        <StatusDismiss label="Dismiss" visible disabled={!!sending} onKeyDown={dropHeld} onClick={press("dismiss")} />
+        <StatusDismiss label="Dismiss" visible disabled={!!sending || busy} onKeyDown={dropHeld} onClick={press("dismiss")} />
       </div>
       {!open && written}
       {!open && failed}
@@ -299,14 +323,14 @@ function OutageBlock({
             </pre>
             <div className="ask-card-buttons safety-card-buttons">
               {projectPath && (
-                <button className="ask-btn safety-allow" type="button" disabled={!!sending}
+                <button className="ask-btn safety-allow" type="button" disabled={!!sending || busy}
                   title={`Adds ${ruleText} to ${projectPath}, then retries. In a task worktree the rule goes when the worktree does.`}
                   onKeyDown={dropHeld} onClick={press("project")} data-icon-action aria-label={sending === "project" ? "Saving…" : "Always allow in this project"} aria-description={`Adds ${ruleText} to ${projectPath}, then retries. In a task worktree the rule goes when the worktree does.`}>
                   <ActionIcon name="alwaysProject" label="Allow project" />
                 </button>
               )}
               {userPath && (
-                <button className="ask-btn safety-allow" type="button" disabled={!!sending}
+                <button className="ask-btn safety-allow" type="button" disabled={!!sending || busy}
                   title={`Adds ${ruleText} to ${userPath}, then retries`}
                   onKeyDown={dropHeld} onClick={press("user")} data-icon-action aria-label={sending === "user" ? "Saving…" : "Always allow everywhere"} aria-description={`Adds ${ruleText} to ${userPath}, then retries`}>
                   <ActionIcon name="alwaysEverywhere" label="Allow everywhere" />
@@ -399,11 +423,12 @@ export async function answerJudged(
     onWritten?: (allowed: AllowedOutage) => void;
   },
 ): Promise<void> {
-  const allowed = await io.invoke<AllowedOutage>("safety_block_allow_rule", { id: block.id, scope });
-  io.onWritten?.(allowed);
-  const taken = await io.onContinue(judgedAllowedReply(allowed, block.action), { safetyBlock: block.id });
-  if (taken === false) throw new Error(ALLOW_NOT_SENT);
-  io.onAnswered(block.id);
+  await settleCard(block.id, io.onAnswered, async () => {
+    const allowed = await io.invoke<AllowedOutage>("safety_block_allow_rule", { id: block.id, scope });
+    io.onWritten?.(allowed);
+    const taken = await io.onContinue(judgedAllowedReply(allowed, block.action), { safetyBlock: block.id });
+    if (taken === false) throw new Error(ALLOW_NOT_SENT);
+  });
 }
 
 /**
@@ -464,10 +489,10 @@ export function allowForProjectReply(block: SafetyBlockNotice): string {
 }
 
 /**
- * "Use safer approach" or "Dismiss" on Claude's auto-mode card. Both take the
- * card down first; only the safer choice sends the agent a turn. "Dismiss"
- * is for when the person has dealt with the command themselves and the agent
- * needs no new instruction.
+ * "Use safer approach" or "Dismiss" on Claude's auto-mode card. The safer
+ * choice sends a turn that names the card, so one tab's answer is the only
+ * one, and the card stays up until it is taken. "Dismiss" sends nothing: it
+ * is for when the person has dealt with the command themselves.
  */
 export async function answerClaude(
   choice: "safer" | "dismiss",
@@ -478,9 +503,40 @@ export async function answerClaude(
     onContinue: Continue;
   },
 ): Promise<void> {
-  await io.invoke("safety_block_dismiss", { id: block.id });
-  io.onAnswered(block.id);
-  if (choice === "safer") await io.onContinue(SAFER_APPROACH_REPLY);
+  if (choice === "dismiss") {
+    await io.invoke("safety_block_dismiss", { id: block.id });
+    io.onAnswered(block.id);
+    return;
+  }
+  await settleCard(block.id, io.onAnswered, async () => {
+    const taken = await io.onContinue(SAFER_APPROACH_REPLY, { safetyBlock: block.id });
+    if (taken === false) throw new Error(REPLY_NOT_SENT);
+  });
+}
+
+export type CodexChoice = "local" | "allow" | "always";
+
+/**
+ * An answer on Codex's card: a fresh turn that names it. "Always" first saves
+ * the exact boundary for this project's later Codex processes, and the card
+ * stays up, so a turn that fails can still be sent.
+ */
+export async function answerCodex(
+  choice: CodexChoice,
+  block: SafetyBlockNotice,
+  io: {
+    invoke: <T>(cmd: string, args: Record<string, unknown>) => Promise<T>;
+    onAnswered: (id: string) => void;
+    onContinue: Continue;
+  },
+): Promise<void> {
+  const message = choice === "local"
+    ? saferReply(block)
+    : choice === "always" ? allowForProjectReply(block) : allowOnceReply(block);
+  await settleCard(block.id, io.onAnswered, async () => {
+    if (choice === "always") await io.invoke("safety_block_grant_project", { id: block.id });
+    if (await io.onContinue(message, { safetyBlock: block.id }) === false) throw new Error(REPLY_NOT_SENT);
+  });
 }
 
 /**
@@ -517,6 +573,7 @@ function ClaudeSafetyBlock({
   const [sending, setSending] = useState<"safer" | "dismiss" | AllowScope | null>(null);
   const [error, setError] = useState("");
   const [wrote, setWrote] = useState<AllowedOutage | null>(null);
+  const busy = useInFlight(safetyFlight(block.id));
   const detailsId = useId();
   const rules = block.rules ?? [];
   const uncovered = block.uncovered ?? [];
@@ -524,7 +581,7 @@ function ClaudeSafetyBlock({
   const userPath = rules.length ? block.allow?.user : undefined;
   const offersAllow = !!(projectPath || userPath);
 
-  const answer = async (choice: "safer" | "dismiss") => {
+  const answer = (choice: "safer" | "dismiss") => once(safetyFlight(block.id), async () => {
     setSending(choice);
     setError("");
     try {
@@ -533,9 +590,9 @@ function ClaudeSafetyBlock({
       setError(String((why as Error)?.message ?? why));
       setSending(null);
     }
-  };
+  });
 
-  const allow = async (scope: AllowScope) => {
+  const allow = (scope: AllowScope) => once(safetyFlight(block.id), async () => {
     setSending(scope);
     setError("");
     try {
@@ -546,7 +603,7 @@ function ClaudeSafetyBlock({
       setError(String((why as Error)?.message ?? why));
       setSending(null);
     }
-  };
+  });
 
   // Asked for from the notice's Details: open the line and bring it into
   // view, once the card under it has been drawn. Only a NEW ask does it: a
@@ -576,11 +633,11 @@ function ClaudeSafetyBlock({
       ? `The rule is already in ${block.written === "project" ? "this project's" : "your own"} settings.`
       : "";
 
-  const saferAnswer = <button className="ask-btn is-primary" type="button" disabled={!!sending} onKeyDown={dropHeld}
+  const saferAnswer = <button className="ask-btn is-primary" type="button" disabled={!!sending || busy} onKeyDown={dropHeld}
     onClick={(event) => { if (!repeatsAnother(event)) void answer("safer"); }} data-icon-action title={sending === "safer" ? "Continuing…" : "Use safer approach"} aria-label={sending === "safer" ? "Continuing…" : "Use safer approach"}>
     <ActionIcon name="safer" label="Safer approach" />
   </button>;
-  const dismissAnswer = <StatusDismiss label="Dismiss" visible disabled={!!sending} onKeyDown={dropHeld}
+  const dismissAnswer = <StatusDismiss label="Dismiss" visible disabled={!!sending || busy} onKeyDown={dropHeld}
     onClick={(event) => { if (!repeatsAnother(event)) void answer("dismiss"); }} />;
   const answers = <>{saferAnswer}{dismissAnswer}</>;
 
@@ -649,14 +706,14 @@ function ClaudeSafetyBlock({
             <p className="ask-card-note safety-card-rule">{JUDGED_ALLOW_NOTE}</p>
             <div className="ask-card-buttons safety-card-buttons">
               {projectPath && (
-                <button className="ask-btn safety-allow" type="button" disabled={!!sending}
+                <button className="ask-btn safety-allow" type="button" disabled={!!sending || busy}
                   title={`Adds ${rules.join(", ")} to ${projectPath}, then tells the agent`}
                   onKeyDown={dropHeld} onClick={(event) => { if (!repeatsAnother(event)) void allow("project"); }} data-icon-action aria-label={sending === "project" ? "Saving…" : "Always allow in this project"} aria-description={`Adds ${rules.join(", ")} to ${projectPath}, then tells the agent`}>
                   <ActionIcon name="alwaysProject" label="Allow project" />
                 </button>
               )}
               {userPath && (
-                <button className="ask-btn safety-allow" type="button" disabled={!!sending}
+                <button className="ask-btn safety-allow" type="button" disabled={!!sending || busy}
                   title={`Adds ${rules.join(", ")} to ${userPath}, then tells the agent`}
                   onKeyDown={dropHeld} onClick={(event) => { if (!repeatsAnother(event)) void allow("user"); }} data-icon-action aria-label={sending === "user" ? "Saving…" : "Always allow everywhere"} aria-description={`Adds ${rules.join(", ")} to ${userPath}, then tells the agent`}>
                   <ActionIcon name="alwaysEverywhere" label="Allow everywhere" />
@@ -767,31 +824,20 @@ function CodexSafetyBlock({
   const [open, setOpen] = useState(startOpen);
   const [sending, setSending] = useState<"local" | "allow" | "always" | null>(null);
   const [error, setError] = useState("");
+  const busy = useInFlight(safetyFlight(block.id));
 
-  const choose = async (choice: "local" | "allow" | "always") => {
+  const choose = (choice: CodexChoice) => once(safetyFlight(block.id), async () => {
     setSending(choice);
     setError("");
     try {
-      // The rejected command is already dead. A one-time choice removes its
-      // card; the project choice first saves the exact boundary for future
-      // Codex processes, then removes the card atomically on the backend.
-      if (choice === "always") {
-        await bridge.invoke("safety_block_authorize_project", { id: block.id });
-      } else {
-        await bridge.invoke("safety_block_dismiss", { id: block.id });
-      }
-      onAnswered(block.id);
-      const message = choice === "local"
-        ? saferReply(block)
-        : choice === "always"
-          ? allowForProjectReply(block)
-          : allowOnceReply(block);
-      await onContinue(message);
+      // The rejected command is already dead: whichever choice, the answer is
+      // a new turn, and the card leaves once the chat has taken it.
+      await answerCodex(choice, block, { invoke: bridge.invoke.bind(bridge), onAnswered, onContinue });
     } catch (why) {
       setError(String((why as Error)?.message ?? why));
       setSending(null);
     }
-  };
+  });
 
   const external = block.kind === "external-data";
 
@@ -829,7 +875,7 @@ function CodexSafetyBlock({
         <button
           className="ask-btn is-primary"
           type="button"
-          disabled={!!sending}
+          disabled={!!sending || busy}
           onClick={() => void choose("local")}
          data-icon-action title={sending === "local" ? "Continuing…" : external ? "Keep it local" : "Use safer approach"} aria-label={sending === "local" ? "Continuing…" : external ? "Keep it local" : "Use safer approach"}>
           <ActionIcon name="safer" label={external ? "Keep local" : "Safer approach"} />
@@ -837,7 +883,7 @@ function CodexSafetyBlock({
         <button
           className="ask-btn"
           type="button"
-          disabled={!!sending}
+          disabled={!!sending || busy}
           aria-expanded={open}
           onClick={() => setOpen((shown) => !shown)}
          data-icon-action title={open ? "Hide technical details" : "Technical details"} aria-label={open ? "Hide technical details" : "Technical details"}>
@@ -846,7 +892,7 @@ function CodexSafetyBlock({
         <button
           className="ask-btn safety-allow"
           type="button"
-          disabled={!!sending}
+          disabled={!!sending || busy}
           title="Remember this exact authorization for future chats and sessions in this project"
           onClick={() => void choose("always")}
          data-icon-action aria-label={sending === "always" ? "Saving…" : "Always allow in this project"} aria-description="Remember this exact authorization for future chats and sessions in this project">
@@ -855,7 +901,7 @@ function CodexSafetyBlock({
         <button
           className="ask-btn safety-allow"
           type="button"
-          disabled={!!sending}
+          disabled={!!sending || busy}
           onClick={() => void choose("allow")}
          data-icon-action title={sending === "allow" ? "Authorizing…" : "Allow once"} aria-label={sending === "allow" ? "Authorizing…" : "Allow once"}>
           <ActionIcon name="allow" label="Allow once" />

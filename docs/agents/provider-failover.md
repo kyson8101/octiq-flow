@@ -31,6 +31,14 @@ use a 15-minute cooldown. Registered agent defaults and identity do not change.
   Stop/new messages can cancel a handoff before its final spawn; the receipt
   is checked under the session lock. Background work and a turn still ending
   defer the handoff. Queued user turns retain their ids and FIFO order.
+- **The history handed over** (`provider_switch::fit_history`, one copy for
+  switches, session recovery and a plain chat's ordinary start) is at most
+  160,000 bytes. A record that fits goes as it is. Otherwise what was said and
+  done takes its room first, newest first, then everything else; an event too
+  large for its room has its long strings cut to their start and its base64
+  data replaced by a note, and one that still does not fit is left out with an
+  `octiq_history_left_out` note in its place. Size never refuses a start, and
+  the record on disk is not changed.
 - Workers use the normal recovery/reservation door, checkout and retry budget.
   All original approval/identity/destination gates run first; only the host
   then maps the runtime. `execution.provider_origin` records the canonical

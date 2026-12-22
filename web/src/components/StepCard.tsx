@@ -1,8 +1,9 @@
-// A turn's step list, drawn where the agent wrote it.
+// A step list: at the call that wrote it, or following the bottom of the chat
+// (`lib/stepList` says which).
 //
-// Labels and marks only. The active step spins while the turn can still move it
-// and stands still once the turn is over: a list left mid-step is a fact about
-// where it stopped, not work in progress.
+// Labels and marks only. The active step spins while the chat can still move it
+// and stands still once it cannot: a list left mid-step is a fact about where
+// it stopped, not work in progress.
 import type { Step } from "../lib/stepList";
 
 const SAID: Record<Step["state"], string> = {
@@ -11,9 +12,9 @@ const SAID: Record<Step["state"], string> = {
   pending: "Not started",
 };
 
-export function StepCard({ steps, live }: { steps: Step[]; live?: boolean }) {
+export function StepCard({ steps, live, className }: { steps: Step[]; live?: boolean; className?: string }) {
   return (
-    <ol className="step-card" aria-label="Steps">
+    <ol className={className ? `step-card ${className}` : "step-card"} aria-label="Steps">
       {steps.map((step, i) => (
         <li key={i} className="step" data-state={step.state}>
           <span

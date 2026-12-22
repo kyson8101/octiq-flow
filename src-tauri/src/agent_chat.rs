@@ -1113,6 +1113,9 @@ pub struct ChatManager {
     /// How each running agent was last started — see `StartContext`. Keyed by
     /// process key, so each chat resumes independently.
     starts: Mutex<HashMap<String, StartContext>>,
+    /// The sessions of agents a retarget ended, by chat and session id. A page
+    /// that had one can still save it. In memory only.
+    retired_sessions: Mutex<HashMap<(String, String), ChatAgent>>,
     /// Serializes native-id I/O with /clear, independently of process locks.
     /// Stop/interrupt never take this gate. Weak entries are swept in batches.
     native_writes: Mutex<HashMap<String, std::sync::Weak<Mutex<()>>>>,
@@ -1686,6 +1689,40 @@ impl ChatManager {
         self.starts.lock().ok()?.get(session_key).cloned()
     }
 
+    /// Takes out of a page's save a session this host knows belongs to another
+    /// provider than the model beside it: an agent that finishes while its
+    /// chat's model is being changed still reports its session to the page.
+    /// The row keeps the session it has, if that is the picked provider's.
+    pub(crate) fn keep_session_pair(&self, meta: &mut crate::chat_index::ChatMeta) {
+        let provider = |model: Option<&str>| {
+            model
+                .and_then(crate::orchestration::parse_model_id)
+                .map(|(agent, _)| agent)
+        };
+        let (Some(picked), Some(session)) =
+            (provider(meta.model_id.as_deref()), meta.session_id.clone())
+        else {
+            return;
+        };
+        let key = format!("chat:{}", meta.id);
+        let foreign = |agent: ChatAgent| agent != picked;
+        let started = self.start_context(&key).is_some_and(|start| {
+            start.session_id.as_deref() == Some(session.as_str()) && foreign(start.agent)
+        });
+        let retired = self.retired_sessions.lock().is_ok_and(|retired| {
+            retired
+                .get(&(key, session))
+                .is_some_and(|agent| foreign(*agent))
+        });
+        if started || retired {
+            meta.session_id = crate::chat_index::find(&meta.id)
+                .ok()
+                .flatten()
+                .filter(|row| provider(row.model_id.as_deref()) == Some(picked))
+                .and_then(|row| row.session_id);
+        }
+    }
+
     /// The folders a chat works in, the working directory first: where a Pi
     /// tool call is judged to be "in the project" (`pi_gate`). Empty for a
     /// chat the host has no record of.
@@ -2146,7 +2183,7 @@ impl ChatManager {
 
     /// Borrow this thread's recovery claim, or reserve a fresh launch. Even
     /// a refused duplicate browser start must not rewrite resume settings.
-    fn hold_start(&self, key: &str) -> Result<Option<StartClaim<'_>>, String> {
+    pub(crate) fn hold_start(&self, key: &str) -> Result<Option<StartClaim<'_>>, String> {
         let sessions = self.sessions.lock().map_err(|e| e.to_string())?;
         let replacing = self
             .handoffs
@@ -3162,9 +3199,11 @@ pub fn chat_start_answering_impl(
     if manager.auto_resumes.holds_pending_turn(&key, &turn_id) {
         return Err("This message is already saved with its provider choice. Use the provider card to continue or cancel it.".into());
     }
-    cancel_auto_resume(&manager, &key, "superseded by a user message");
     let chat = key.clone();
-    crate::safety_block::person_turn(&chat, answering.as_deref(), || {
+    let named = turn_id.clone();
+    crate::safety_block::person_turn(&chat, answering.as_deref(), Some(&named), || {
+        // Inside: a refused second answer changes nothing.
+        cancel_auto_resume(&manager, &key, "superseded by a user message");
         chat_start_with_user_turn(
             manager,
             key,
@@ -3429,6 +3468,21 @@ fn chat_start_with_user_turn(
             },
             previous_resume.as_deref(),
         )?;
+    }
+    // A plain chat has no other owner of its history: one that names no
+    // session and brings no handoff is handed the host's own record, whatever
+    // page or device sent it. A session only another provider announced can
+    // never be resumed, so it names none. A worker, registered or lead chat
+    // keeps its own.
+    if !key.starts_with("chat:orch-") && !registered_chat && !crate::lead_threads::is_key(&key) {
+        resume = resume.filter(|id| !runtime_switch::foreign_session(&key, agent, id));
+        if resume.is_none()
+            && handoff
+                .as_deref()
+                .is_none_or(|history| history.trim().is_empty())
+        {
+            handoff = owed_history(&key, user_turn_id.as_deref())?;
+        }
     }
     let visible_prompt = prompt.clone();
     let mut handed_over = false;
@@ -6423,15 +6477,16 @@ pub fn chat_send_answering_impl(
     record_user: Option<bool>,
     answering: Option<String>,
 ) -> Result<(), String> {
-    cancel_auto_resume(&manager, &key, "superseded by a user message");
     // A safety block is a choice about the NEXT user turn, not a tool call
     // OctiqFlow can resume. Any words the person sends supersede that card.
-    // The one exception is the turn an outage card itself sends as its retry
-    // (`answering`): that card is decided by the turn, and only once the
-    // chat has taken it (`safety_block::person_turn`).
+    // The one exception is the turn a card itself sends (`answering`): that
+    // card is decided by the turn, only once the chat has taken it, and takes
+    // one turn (`safety_block::person_turn`).
     let user_turn_id = (record_user != Some(false)).then(|| fresh_turn_id(turn_id));
     let chat = key.clone();
-    crate::safety_block::person_turn(&chat, answering.as_deref(), || {
+    let named = user_turn_id.clone();
+    crate::safety_block::person_turn(&chat, answering.as_deref(), named.as_deref(), || {
+        cancel_auto_resume(&manager, &key, "superseded by a user message");
         chat_send_with_user_turn(manager, key, text, images, to, user_turn_id)
     })
 }
@@ -7821,6 +7876,9 @@ pub use resume_schedule::*;
 mod access;
 pub use access::*;
 
+// What a turn to a chat that is not on screen runs as.
+pub(crate) mod recorded;
+
 mod codex_app;
 use codex_app::*;
 
@@ -7860,7 +7918,9 @@ mod provider_switch;
 mod registered_runtime;
 #[path = "runtime_switch.rs"]
 mod runtime_switch;
-use provider_switch::{announce_provider_switch, provider_history, run_provider_switch};
+use provider_switch::{
+    announce_provider_switch, owed_history, provider_history, run_provider_switch,
+};
 pub use runtime_switch::{chat_switch_runtime_impl, Request as SwitchRequest};
 
 #[path = "codex_elicitation.rs"]

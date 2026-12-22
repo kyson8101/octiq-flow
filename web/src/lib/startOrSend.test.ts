@@ -2,8 +2,6 @@ import { describe, expect, it, vi } from "vitest";
 import { addUserTurn, emptyChat } from "./chat";
 import { reconcileUnsentMessages } from "./recovery";
 import { unconfirmedSend } from "./messageQueue";
-import { lf } from "./sourceText";
-import appSource from "../App.tsx?raw";
 import { START_BACKOFF_MS, START_ROUNDS, STARTED_ELSEWHERE, startOrSend } from "./startOrSend";
 
 const ALREADY = new Error("chat 'x' is already running");
@@ -132,15 +130,5 @@ describe("what the page shows", () => {
     const state = unconfirmedSend(sent(), "turn", new Error("connection closed"), false, false);
     expect(state.messages[0]).toMatchObject({ delivery: "unknown", queueError: "connection closed" });
     expect(state.messages[0]?.queueLost).toBeUndefined();
-  });
-});
-
-describe("App hand-off", () => {
-  const app = lf(appSource);
-  it("sends through startOrSend and passes the refusal on", () => {
-    expect(app).toContain("await startOrSend({");
-    expect(app).toContain("fail(outcome.error, outcome.refused, outcome.refused ? false : wasRunning);");
-    expect(app).toContain("unconfirmedSend(s, turnId, err, live ?? runningRef.current.has(id), refused)");
-    expect(app).toContain("const wasRunning = runningRef.current.has(id);");
   });
 });

@@ -7,6 +7,7 @@ import { bridge } from "../lib/bridge";
 import { jobLine, jobRowNote } from "../lib/jobs";
 import { elapsedLabel } from "../lib/working";
 import { useRunningJob } from "./Background";
+import { DrawerDrafts, useDraft } from "../lib/inDrawer";
 import "./OrchestrationPanel.css";
 import { AGENT_NAME } from "../lib/agentProviders";
 import { executionNeedsAttention, pendingDecision, runIsLive, shortBranch, shortWorkspacePath, stepLabel, taskProgress, taskStage, taskStateLabel, taskStepSummary, TASK_LABELS, useElapsedTick } from "../lib/agentTaskBoard";
@@ -1624,10 +1625,13 @@ export function DeliveryActions({ task, run, busy, active, onAction }: {
 export function ReopenQuestion({ task, busy, onCancel, onReopen }: {
   task: OrchestrationTask; busy: boolean; onCancel: () => void; onReopen: (spec: string) => void;
 }) {
-  const [spec, setSpec] = useState("");
+  const drafts = useContext(DrawerDrafts);
+  const [spec, setSpec] = useDraft(`spec:${task.id}`, "");
   const box = useRef<HTMLTextAreaElement>(null);
+  /** Half-written fixes put back by the action drawer take no focus. */
+  const restored = useRef(!!drafts?.has(`spec:${task.id}`));
   // The safe place for the keyboard: Enter in the box is a new line.
-  useEffect(() => { box.current?.focus(); }, []);
+  useEffect(() => { if (!restored.current) box.current?.focus(); }, []);
   const flying = useInFlight(taskFlight(task.id));
   const careful = useCarefulAnswer(() => { if (!busy && !flying && spec.trim()) onReopen(spec.trim()); });
   return <div className="orch-followup" role="group" aria-label={`Continue ${task.title} after review`}

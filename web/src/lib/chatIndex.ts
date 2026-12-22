@@ -77,7 +77,7 @@ export type IndexEntry = {
 export type DeletedIndexEntry = IndexEntry & { deletedAt: number };
 
 /** Metadata from a browser-held conversation, in the server index's shape. */
-function entryFromConversation(chat: Conversation): IndexEntry {
+export function entryFromConversation(chat: Conversation): IndexEntry {
   return {
     id: chat.id,
     projectId: chat.projectId,
@@ -348,7 +348,7 @@ function send(pending: Pending): void {
   const id = pending.kind === "save" ? pending.entry.id : pending.id;
   const [command, payload] =
     pending.kind === "save"
-      ? (["chat_index_save", { meta: pending.entry }] as const)
+      ? (["chat_index_save", { meta: pending.entry, keepsSettings: true }] as const)
       : ([
           "chat_index_remove",
           {

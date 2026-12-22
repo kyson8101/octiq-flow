@@ -24,6 +24,9 @@ use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
 
+use crate::access_request::rank;
+use crate::agent_provider::Access;
+
 /// A deleted chat remains restorable for one day. The transcript is the
 /// valuable half; keeping its small index row beside it makes restore a single
 /// metadata change instead of a file move that can be interrupted halfway.
@@ -486,8 +489,77 @@ pub(crate) fn list_checked() -> Result<Vec<ChatMeta>, String> {
     Ok(chats)
 }
 
-/// Add a chat or update the one with this id.
-pub fn upsert(mut meta: ChatMeta) -> Result<(), String> {
+/// Add a chat or update the one with this id. For the host's own writes; a
+/// page's save comes in by `save_from_page`.
+pub fn upsert(meta: ChatMeta) -> Result<(), String> {
+    save(meta, None)
+}
+
+/// A page's save: a title, a pin, a read mark, the transcript, activity.
+/// `keeps_settings` says the page knows that what a chat runs as is not its
+/// save's to change (see `keep_settings`).
+pub(crate) fn save_from_page(meta: ChatMeta, keeps_settings: bool) -> Result<(), String> {
+    save(meta, Some(keeps_settings))
+}
+
+/// `meta` as `save_from_page` would record it now, for what has to be said
+/// about a save before it is made.
+pub(crate) fn as_saved_from_page(
+    mut meta: ChatMeta,
+    keeps_settings: bool,
+) -> Result<ChatMeta, String> {
+    if let Some(row) = find(&meta.id)? {
+        keep_settings(&row, &mut meta, keeps_settings);
+    }
+    Ok(meta)
+}
+
+fn level_of(text: Option<&str>) -> Option<Access> {
+    text.and_then(|level| serde_json::from_value::<Access>(serde_json::json!(level)).ok())
+}
+
+/// The provider a model id names, whether or not the rest of it is known.
+fn provider_of(model: Option<&str>) -> Option<&str> {
+    model
+        .and_then(|id| id.split_once(':'))
+        .map(|(provider, _)| provider)
+}
+
+/// Whether two model ids are known to be of different providers, so a session
+/// of one must not be recorded beside the other.
+fn other_provider(a: Option<&str>, b: Option<&str>) -> bool {
+    matches!((provider_of(a), provider_of(b)), (Some(a), Some(b)) if a != b)
+}
+
+/// A recorded level and effort change only by the person's own choice
+/// (`choose_access`, `choose_effort`). A page's save carries whatever its tab
+/// last held, which may predate a change made elsewhere, so it records them
+/// only where the row has none. The model and its session are the save's: the
+/// page is also how a model the agent reports, or one put back after a failed
+/// switch, reaches the row.
+///
+/// A page from before the choice commands may still lower the level with a
+/// save, and never raises it.
+fn keep_settings(row: &ChatMeta, save: &mut ChatMeta, keeps_settings: bool) {
+    let sent = level_of(save.access.as_deref());
+    let held = level_of(row.access.as_deref());
+    let old_page_lowers = !keeps_settings
+        && matches!((sent, held), (Some(sent), Some(held)) if rank(sent) < rank(held));
+    if row.access.is_some() && !old_page_lowers {
+        save.access = row.access.clone();
+    }
+    // A lowering whose write is still owed is paid by any save that lands.
+    if let (Some(owed), Some(level)) = (access_ceiling(&row.id), level_of(save.access.as_deref())) {
+        if rank(owed) < rank(level) {
+            save.access = Some(crate::orchestration::access_id(owed).to_string());
+        }
+    }
+    if row.effort.is_some() {
+        save.effort = row.effort.clone();
+    }
+}
+
+fn save(mut meta: ChatMeta, page: Option<bool>) -> Result<(), String> {
     let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut index = match read_checked() {
         Ok(index) => index,
@@ -507,11 +579,13 @@ pub fn upsert(mut meta: ChatMeta) -> Result<(), String> {
             .get(&key)
             .is_some_and(|ids| ids.contains(id))
     }) {
-        // Keep a newer provider-owned identity when a stale tab saves an old one.
+        // Keep a newer provider-owned identity when a stale tab saves an old
+        // one, never beside another provider's model.
         meta.session_id = index
             .chats
             .iter()
             .find(|row| row.id == meta.id)
+            .filter(|row| !other_provider(row.model_id.as_deref(), meta.model_id.as_deref()))
             .and_then(|row| row.session_id.clone());
     }
     // The browser cannot create or adopt a reserved lead identity.
@@ -531,6 +605,9 @@ pub fn upsert(mut meta: ChatMeta) -> Result<(), String> {
         // `created_at` is historical identity, not activity. A later save may
         // move `updated_at`, but can never rewrite when the chat began.
         Some(existing) => {
+            if let Some(keeps_settings) = page {
+                keep_settings(existing, &mut meta, keeps_settings);
+            }
             if existing.lead_of.is_some() {
                 meta.cwd = existing.cwd.clone();
                 meta.project_id = existing.project_id.clone();
@@ -818,6 +895,171 @@ pub fn set_cwd(id: &str, cwd: &str) -> Result<bool, String> {
     }
     chat.cwd = Some(cwd.to_string());
     write(&index).map(|()| true)
+}
+
+/// Levels the person lowered that the row may not hold yet, by chat id. A
+/// start the host decides alone reads this first (`access_ceiling`), so a
+/// lowering holds whether or not its write landed.
+static LOWERED: Mutex<BTreeMap<String, Access>> = Mutex::new(BTreeMap::new());
+
+/// Write a lowering of a chat's level to its row, and never a raise. The page
+/// saves the level too, but later and only while the chat is on its screen; a
+/// chat the host starts from the row (`agent_chat::recorded`) must not find
+/// the level the person had just left.
+pub(crate) fn lower_access(id: &str, level: Access) -> Result<(), String> {
+    let lowered = || LOWERED.lock().unwrap_or_else(|e| e.into_inner());
+    lowered().insert(id.to_string(), level);
+    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut index = read_checked().map_err(|_| {
+        crate::profile::available()
+            .err()
+            .unwrap_or_else(|| "the chat index could not be read".to_string())
+    })?;
+    if let Some(chat) = index.chats.iter_mut().find(|chat| chat.id == id) {
+        let was = chat
+            .access
+            .as_deref()
+            .and_then(|was| serde_json::from_value::<Access>(serde_json::json!(was)).ok());
+        if was.is_none_or(|was| rank(level) < rank(was)) {
+            chat.access = Some(crate::orchestration::access_id(level).to_string());
+            write(&index)?;
+        }
+    }
+    lowered().remove(id);
+    Ok(())
+}
+
+/// A lowering of `id` whose write is still owed.
+pub(crate) fn access_ceiling(id: &str) -> Option<Access> {
+    LOWERED
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(id)
+        .copied()
+}
+
+/// The person has chosen a level since: an owed lowering no longer speaks.
+pub(crate) fn forget_lowering(id: &str) {
+    LOWERED.lock().unwrap_or_else(|e| e.into_inner()).remove(id);
+}
+
+/// What became of the person's choice of level (`choose_access`).
+#[derive(Debug, PartialEq)]
+pub(crate) enum LevelChoice {
+    /// Recorded, or owed. `was` is the level it replaces.
+    Taken { was: Option<Access> },
+    /// A raise from somebody who had not seen the level held: that level.
+    Outdated(Access),
+}
+
+/// Record the person's choice of level for a chat. A lowering is taken from
+/// anyone, and never waits on the write (`lower_access`). A raise is taken
+/// only from one who had seen the level it replaces (`seen`), and only once
+/// it is written; an error says it was not, and nothing changed.
+pub(crate) fn choose_access(
+    id: &str,
+    level: Access,
+    seen: Option<Access>,
+) -> Result<LevelChoice, String> {
+    let guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut index = read_checked().map_err(|_| {
+        crate::profile::available()
+            .err()
+            .unwrap_or_else(|| "the chat index could not be read".to_string())
+    })?;
+    let Some(chat) = index.chats.iter_mut().find(|chat| chat.id == id) else {
+        // Nothing is recorded yet: the first save records it.
+        drop(guard);
+        forget_lowering(id);
+        return Ok(LevelChoice::Taken { was: None });
+    };
+    let held = level_of(chat.access.as_deref());
+    let was = match (held, access_ceiling(id)) {
+        (Some(held), Some(owed)) if rank(owed) < rank(held) => Some(owed),
+        _ => held,
+    };
+    if let Some(current) = was {
+        if rank(level) <= rank(current) {
+            drop(guard);
+            if let Err(why) = lower_access(id, level) {
+                crate::unsaved::say("the chat's access level", why);
+            }
+            return Ok(LevelChoice::Taken { was });
+        }
+        if seen != Some(current) {
+            return Ok(LevelChoice::Outdated(current));
+        }
+    }
+    chat.access = Some(crate::orchestration::access_id(level).to_string());
+    write(&index)?;
+    forget_lowering(id);
+    Ok(LevelChoice::Taken { was })
+}
+
+/// Record the person's choice of effort. The last choice made is the one held.
+/// `false` for a chat not listed, whose first save records it.
+pub(crate) fn choose_effort(id: &str, effort: &str) -> Result<bool, String> {
+    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut index = read_checked().map_err(|_| "the chat index could not be read".to_string())?;
+    let Some(chat) = index
+        .chats
+        .iter_mut()
+        .find(|chat| chat.id == id && chat.deleted_at.is_none())
+    else {
+        return Ok(false);
+    };
+    chat.effort = Some(effort.to_string());
+    write(&index).map(|()| true)
+}
+
+/// Record the runtime the host moved a chat to (a failover, a switch). The
+/// row's level is left alone when it has one: moving a chat is no choice of
+/// level. Answers the level the row holds, `None` for a chat not listed.
+pub(crate) fn set_runtime(
+    id: &str,
+    model_id: String,
+    effort: Option<String>,
+    access: Access,
+    session_id: Option<String>,
+) -> Result<Option<Access>, String> {
+    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Ok(mut index) = read_checked() else {
+        return Ok(None);
+    };
+    let forgotten = session_id.as_ref().is_some_and(|session| {
+        index
+            .forgotten_sessions
+            .get(&format!("chat:{id}"))
+            .is_some_and(|ids| ids.contains(session))
+    });
+    let Some(chat) = index
+        .chats
+        .iter_mut()
+        .find(|chat| chat.id == id && chat.deleted_at.is_none())
+    else {
+        return Ok(None);
+    };
+    let changes_provider = other_provider(chat.model_id.as_deref(), Some(&model_id));
+    chat.model_id = Some(model_id);
+    if effort.is_some() {
+        chat.effort = effort;
+    }
+    if chat.access.is_none() {
+        chat.access = Some(crate::orchestration::access_id(access).to_string());
+    }
+    // The old provider's id is invalid on the new one; startup supplies its
+    // own, and neither the page nor a restart reuses a forgotten one.
+    if !forgotten {
+        chat.session_id = session_id;
+    } else if changes_provider {
+        chat.session_id = None;
+    }
+    let held = level_of(chat.access.as_deref()).unwrap_or(access);
+    write(&index)?;
+    Ok(Some(match access_ceiling(id) {
+        Some(owed) if rank(owed) < rank(held) => owed,
+        _ => held,
+    }))
 }
 
 /// The folder `id` runs in now, when `asked` is the one it was moved out of.

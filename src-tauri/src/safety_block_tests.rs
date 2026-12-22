@@ -76,6 +76,8 @@ fn a_saved_grant_is_reloaded_only_for_the_same_project() {
         written: None,
         writing: false,
         close_after_write: None,
+        answering: None,
+        granted: false,
         rules: Vec::new(),
         uncovered: Vec::new(),
     };
@@ -1032,8 +1034,8 @@ fn always_allow_on_a_judged_card_writes_exact_rules_and_closes_with_the_turn() {
     );
     assert_eq!(shown["uncovered"], serde_json::json!(["node build.js"]));
 
-    // A turn naming the card before any rule exists answers nothing: it
-    // supersedes the card like any other turn.
+    // A turn naming the card before any rule exists is the safer approach:
+    // it closes the card as dismissed.
     observe_claude_denial(
         &chat,
         None,
@@ -1044,7 +1046,7 @@ fn always_allow_on_a_judged_card_writes_exact_rules_and_closes_with_the_turn() {
         .into_iter()
         .find(|c| c.id != card.id)
         .unwrap();
-    assert_eq!(answered_as(&other.id), None);
+    assert_eq!(answered_as(&other.id), Some("dismissed"));
 
     let done =
         serde_json::to_value(allow_rule(&card.id, crate::claude_allow::Scope::Project).unwrap())
@@ -1074,11 +1076,11 @@ fn always_allow_on_a_judged_card_writes_exact_rules_and_closes_with_the_turn() {
 
     // A send that fails leaves both cards up.
     let failed: Result<(), String> =
-        person_turn(&chat, Some(&card.id), || Err("no process".into()));
+        person_turn(&chat, Some(&card.id), None, || Err("no process".into()));
     assert!(failed.is_err());
     assert_eq!(cards_in(&chat).len(), 2);
     // Taken: the card closes as the allow; the card beside it is superseded.
-    person_turn(&chat, Some(&card.id), || Ok::<_, String>(())).unwrap();
+    person_turn(&chat, Some(&card.id), None, || Ok::<_, String>(())).unwrap();
     assert!(cards_in(&chat).is_empty());
     assert_eq!(decision(&card.id), Some("allowed_project"));
     assert_eq!(decision(&other.id), Some("superseded"));
@@ -1119,7 +1121,7 @@ fn always_allow_everywhere_on_a_judged_card_writes_the_config_dir() {
         !project.join(".claude").exists(),
         "the project is untouched"
     );
-    person_turn(&chat, Some(&card.id), || Ok::<_, String>(())).unwrap();
+    person_turn(&chat, Some(&card.id), None, || Ok::<_, String>(())).unwrap();
     assert_eq!(decision(&card.id), Some("allowed_user"));
     fs::remove_dir_all(project).unwrap();
     fs::remove_dir_all(config).unwrap();
@@ -1256,7 +1258,7 @@ fn a_close_during_the_write_waits_for_it_and_one_before_it_writes_nothing() {
     claim_write(&card.id, is_judged).unwrap();
     assert!(dismiss(&card.id), "the dismiss is taken, and held");
     forget_chat(&chat);
-    let _: Result<(), String> = person_turn(&chat, None, || Ok(()));
+    let _: Result<(), String> = person_turn(&chat, None, None, || Ok(()));
     assert!(allow_judged(&card.id, Scope::Project)
         .unwrap_err()
         .contains("already being written"));
@@ -1339,6 +1341,324 @@ fn an_outage_allow_holds_its_card_the_same_way() {
     assert_eq!(decision(&card.id), Some("allowed_project"));
     // Closed: a later allow writes nothing.
     assert!(allow_outage(&card.id, Scope::Project).is_err());
+    assert!(!project.join(".claude").exists());
+    fs::remove_dir_all(project).unwrap();
+}
+
+/// One card, one turn, however many tabs send at once: the host decides, and
+/// the loser's `send` is never called.
+#[test]
+fn two_turns_racing_for_one_card_send_once() {
+    for round in 0..20 {
+        let chat = format!("chat:test-{}", uuid::Uuid::new_v4());
+        let card = test_codex_card(&chat, "");
+        let sent = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let start = std::sync::Arc::new(std::sync::Barrier::new(2));
+        let tabs: Vec<_> = ["tab-a", "tab-b"]
+            .into_iter()
+            .map(|turn| {
+                let (chat, card) = (chat.clone(), card.clone());
+                let (sent, start) = (sent.clone(), start.clone());
+                std::thread::spawn(move || {
+                    start.wait();
+                    person_turn(&chat, Some(&card), Some(turn), || {
+                        sent.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        std::thread::sleep(std::time::Duration::from_millis(5));
+                        Ok::<_, String>(())
+                    })
+                })
+            })
+            .collect();
+        let results: Vec<_> = tabs.into_iter().map(|tab| tab.join().unwrap()).collect();
+        assert_eq!(
+            sent.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "round {round}"
+        );
+        assert_eq!(
+            results.iter().filter(|r| r.is_ok()).count(),
+            1,
+            "round {round}"
+        );
+        for why in results.iter().filter_map(|r| r.as_ref().err()) {
+            assert!(
+                why == BEING_ANSWERED || why == ALREADY_ANSWERED,
+                "round {round}: {why}"
+            );
+        }
+    }
+}
+
+/// While a turn holds a card, every other one is refused; a send that fails
+/// or panics lets go, and the card is answered by the next one.
+#[test]
+fn a_held_card_refuses_and_a_failed_send_releases_it() {
+    let chat = format!("chat:test-{}", uuid::Uuid::new_v4());
+    let card = test_codex_card(&chat, "");
+    let never = || -> Result<(), String> { panic!("the refused turn was sent") };
+
+    let failed: Result<(), String> = person_turn(&chat, Some(&card), Some("one"), || {
+        assert_eq!(
+            person_turn(&chat, Some(&card), Some("two"), never),
+            Err(BEING_ANSWERED.to_string())
+        );
+        assert_eq!(
+            person_turn(&chat, Some(&card), Some("one"), never),
+            Err(STILL_SENDING.to_string())
+        );
+        Err("no process".into())
+    });
+    assert_eq!(failed, Err("no process".to_string()));
+    assert!(test_is_pending(&card));
+
+    let crashed = std::panic::catch_unwind(|| {
+        let _: Result<(), String> = person_turn(&chat, Some(&card), Some("one"), || panic!("boom"));
+    });
+    assert!(crashed.is_err());
+    assert!(test_is_pending(&card));
+
+    person_turn(&chat, Some(&card), Some("three"), || Ok::<_, String>(())).unwrap();
+    assert!(!test_is_pending(&card));
+}
+
+/// A closed card takes no turn, whoever closed it. The very turn that was
+/// taken, sent again after a lost reply, is told so and not sent twice.
+#[test]
+fn a_closed_card_refuses_and_the_taken_turn_repeats_quietly() {
+    let chat = format!("chat:test-{}", uuid::Uuid::new_v4());
+    let never = || -> Result<(), String> { panic!("the refused turn was sent") };
+
+    let card = test_codex_card(&chat, "");
+    assert!(dismiss(&card));
+    assert_eq!(
+        person_turn(&chat, Some(&card), Some("late"), never),
+        Err(ALREADY_ANSWERED.to_string())
+    );
+
+    let card = test_codex_card(&chat, "");
+    person_turn(&chat, Some(&card), Some("taken"), || Ok::<_, String>(())).unwrap();
+    assert_eq!(
+        person_turn(&chat, Some(&card), Some("taken"), never),
+        Ok(())
+    );
+    for turn in [Some("another"), None] {
+        assert_eq!(
+            person_turn(&chat, Some(&card), turn, never),
+            Err(ALREADY_ANSWERED.to_string())
+        );
+    }
+}
+
+/// A card whose rule is still being written stays pending after it took its
+/// turn. It takes no other one, and the taken turn sent again is not resent,
+/// however the write ends.
+#[test]
+fn a_taken_turn_is_the_only_one_while_the_rule_is_written() {
+    use crate::claude_allow::Scope;
+    let never = || -> Result<(), String> { panic!("the refused turn was sent") };
+    let project = temp_dir("answered-while-writing");
+    for (ok, closed_as) in [(true, "allowed_project"), (false, "dismissed")] {
+        let chat = format!("chat:test-{}", uuid::Uuid::new_v4());
+        remember_claude_launch(&chat, true, project.to_str().unwrap(), false, None);
+        let card = judged_card(&chat, "toolu_aw", "git push origin main");
+        claim_write(&card.id, is_judged).unwrap();
+        person_turn(&chat, Some(&card.id), Some("tab-a"), || Ok::<_, String>(())).unwrap();
+        assert!(test_is_pending(&card.id), "the close waits for the write");
+
+        for turn in [Some("tab-b"), Some(""), None] {
+            assert_eq!(
+                person_turn(&chat, Some(&card.id), turn, never),
+                Err(ALREADY_ANSWERED.to_string()),
+                "{turn:?}"
+            );
+        }
+        assert!(claim_write(&card.id, is_judged).is_err());
+
+        finish_write(&card.id, Scope::Project, ok);
+        assert!(!test_is_pending(&card.id));
+        assert_eq!(decision(&card.id), Some(closed_as));
+        assert_eq!(
+            person_turn(&chat, Some(&card.id), Some("tab-b"), never),
+            Err(ALREADY_ANSWERED.to_string())
+        );
+    }
+    fs::remove_dir_all(project).unwrap();
+}
+
+/// The taken turn sent again after a lost reply, while the card still waits
+/// for its write, is told it was taken.
+#[test]
+fn the_taken_turn_repeats_quietly_while_the_rule_is_written() {
+    let never = || -> Result<(), String> { panic!("the taken turn was sent again") };
+    let chat = format!("chat:test-{}", uuid::Uuid::new_v4());
+    let project = temp_dir("repeat-while-writing");
+    remember_claude_launch(&chat, true, project.to_str().unwrap(), false, None);
+    let card = judged_card(&chat, "toolu_rw", "git push origin main");
+    claim_write(&card.id, is_judged).unwrap();
+    person_turn(&chat, Some(&card.id), Some("tab-a"), || Ok::<_, String>(())).unwrap();
+    assert!(test_is_pending(&card.id));
+    assert_eq!(
+        person_turn(&chat, Some(&card.id), Some("tab-a"), never),
+        Ok(())
+    );
+    finish_write(&card.id, crate::claude_allow::Scope::Project, true);
+    assert_eq!(
+        person_turn(&chat, Some(&card.id), Some("tab-a"), never),
+        Ok(())
+    );
+    fs::remove_dir_all(project).unwrap();
+}
+
+/// A close asked while the rule is being written is already decided: the card
+/// takes no first answer while it waits to go, however the write ends.
+#[test]
+fn a_card_closed_during_its_write_refuses_a_late_answer() {
+    use crate::claude_allow::Scope;
+    let never = || -> Result<(), String> { panic!("the refused turn was sent") };
+    let project = temp_dir("closed-while-writing");
+    for (ok, superseded, closed_as) in [
+        (true, false, "allowed_project"),
+        (false, false, "dismissed"),
+        (true, true, "allowed_project"),
+        (false, true, "superseded"),
+    ] {
+        let chat = format!("chat:test-{}", uuid::Uuid::new_v4());
+        remember_claude_launch(&chat, true, project.to_str().unwrap(), false, None);
+        let card = judged_card(&chat, "toolu_cw", "git push origin main");
+        claim_write(&card.id, is_judged).unwrap();
+        if superseded {
+            forget_chat(&chat);
+        } else {
+            assert!(dismiss(&card.id));
+        }
+        assert!(test_is_pending(&card.id), "the close waits for the write");
+        for turn in [Some("late"), Some(""), None] {
+            assert_eq!(
+                person_turn(&chat, Some(&card.id), turn, never),
+                Err(ALREADY_ANSWERED.to_string()),
+                "{turn:?}, superseded {superseded}"
+            );
+        }
+        finish_write(&card.id, Scope::Project, ok);
+        assert!(!test_is_pending(&card.id));
+        assert_eq!(decision(&card.id), Some(closed_as));
+    }
+    fs::remove_dir_all(project).unwrap();
+}
+
+/// A turn without an id still uses the card up, and no later turn without one
+/// passes for it.
+#[test]
+fn a_turn_without_an_id_uses_up_a_card_being_written() {
+    let never = || -> Result<(), String> { panic!("the refused turn was sent") };
+    let chat = format!("chat:test-{}", uuid::Uuid::new_v4());
+    let project = temp_dir("answered-without-id");
+    remember_claude_launch(&chat, true, project.to_str().unwrap(), false, None);
+    let card = judged_card(&chat, "toolu_ni", "git push origin main");
+    claim_write(&card.id, is_judged).unwrap();
+    person_turn(&chat, Some(&card.id), None, || Ok::<_, String>(())).unwrap();
+    assert!(test_is_pending(&card.id));
+    for turn in [None, Some(""), Some("later")] {
+        assert_eq!(
+            person_turn(&chat, Some(&card.id), turn, never),
+            Err(ALREADY_ANSWERED.to_string()),
+            "{turn:?}"
+        );
+    }
+    finish_write(&card.id, crate::claude_allow::Scope::Project, false);
+    assert!(!test_is_pending(&card.id));
+    fs::remove_dir_all(project).unwrap();
+}
+
+/// A send that fails during a write takes nothing: the card is answered by the
+/// next turn, during the write or after it, whether or not the write worked.
+#[test]
+fn a_failed_send_during_a_write_leaves_the_card_answerable() {
+    use crate::claude_allow::Scope;
+    let project = temp_dir("failed-send-while-writing");
+    for (ok, during, closed_as) in [
+        (true, true, "allowed_project"),
+        (false, true, "dismissed"),
+        (true, false, "allowed_project"),
+        (false, false, "dismissed"),
+    ] {
+        let chat = format!("chat:test-{}", uuid::Uuid::new_v4());
+        remember_claude_launch(&chat, true, project.to_str().unwrap(), false, None);
+        let card = judged_card(&chat, "toolu_fs", "git push origin main");
+        claim_write(&card.id, is_judged).unwrap();
+        let failed: Result<(), String> = person_turn(&chat, Some(&card.id), Some("one"), || {
+            Err("no process".into())
+        });
+        assert_eq!(failed, Err("no process".to_string()));
+        if !during {
+            finish_write(&card.id, Scope::Project, ok);
+        }
+        assert!(test_is_pending(&card.id), "ok {ok}, during {during}");
+        let mut sent = false;
+        person_turn(&chat, Some(&card.id), Some("one"), || {
+            sent = true;
+            Ok::<_, String>(())
+        })
+        .unwrap();
+        assert!(sent, "ok {ok}, during {during}");
+        if during {
+            finish_write(&card.id, Scope::Project, ok);
+        }
+        assert!(!test_is_pending(&card.id));
+        assert_eq!(decision(&card.id), Some(closed_as));
+    }
+    fs::remove_dir_all(project).unwrap();
+}
+
+/// A worker's card is answered through its main chat: the card closes, the
+/// main chat's own cards are superseded, the worker's other cards stay.
+#[test]
+fn a_workers_card_answered_in_the_main_chat_is_claimed_by_its_id() {
+    let main = format!("chat:test-{}", uuid::Uuid::new_v4());
+    let worker = format!("chat:orch-{}", uuid::Uuid::new_v4());
+    let answered = test_codex_card(&worker, "/a");
+    let kept = test_codex_card(&format!("{worker}-other"), "/a");
+    let own = test_codex_card(&main, "/a");
+    person_turn(&main, Some(&answered), Some("t"), || Ok::<_, String>(())).unwrap();
+    assert!(!test_is_pending(&answered));
+    assert!(!test_is_pending(&own));
+    assert!(test_is_pending(&kept));
+    dismiss(&kept);
+}
+
+/// "Allow for this project" saves the grant and keeps the card for its turn:
+/// a send that fails leaves it answerable, and the grant decides how it
+/// closes. A held card takes no new grant and no new rule.
+#[test]
+fn a_project_grant_keeps_the_card_until_its_turn_is_taken() {
+    let project = temp_dir("grant-claim");
+    let chat = format!("chat:test-{}", uuid::Uuid::new_v4());
+    let card = test_codex_card(&chat, project.to_str().unwrap());
+    grant_project(&card).unwrap();
+    assert!(test_is_pending(&card));
+    assert!(project_authorizations(project.to_str().unwrap()).is_some());
+    let failed: Result<(), String> =
+        person_turn(&chat, Some(&card), Some("t"), || Err("no process".into()));
+    assert!(failed.is_err());
+    assert!(test_is_pending(&card));
+    person_turn(&chat, Some(&card), Some("t"), || {
+        assert_eq!(grant_project(&card), Err(BEING_ANSWERED.to_string()));
+        Ok::<_, String>(())
+    })
+    .unwrap();
+    assert_eq!(decision(&card), Some("authorized_project"));
+    fs::remove_dir_all(project).unwrap();
+
+    let chat = format!("chat:test-{}", uuid::Uuid::new_v4());
+    let project = temp_dir("held-write");
+    remember_claude_launch(&chat, true, project.to_str().unwrap(), false, None);
+    let judged = judged_card(&chat, "toolu_hw", "git push origin main");
+    person_turn(&chat, Some(&judged.id), Some("t"), || {
+        let why = allow_judged(&judged.id, crate::claude_allow::Scope::Project).unwrap_err();
+        assert!(why.ends_with("Nothing was written."), "{why}");
+        Ok::<_, String>(())
+    })
+    .unwrap();
     assert!(!project.join(".claude").exists());
     fs::remove_dir_all(project).unwrap();
 }

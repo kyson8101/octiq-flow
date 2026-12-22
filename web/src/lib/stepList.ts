@@ -3,9 +3,12 @@
 // Three calls write a list whole: Claude's `TodoWrite`, OctiqFlow's own
 // `task_status`, and Codex's `todo_list` item. Claude's `TaskCreate` and
 // `TaskUpdate` build one list call by call, so that one is folded from the
-// chat (`taskLists`). Only the newest list of a turn is drawn, as a checklist
-// where it was written; every earlier one is an ordinary call and folds with
-// the run around it.
+// chat (`taskLists`). Only the newest list of a turn is drawn, as a checklist;
+// every earlier one is an ordinary call and folds with the run around it.
+//
+// Where it is drawn: the chat's newest list is the last thing in the transcript
+// while a step is left (`followingSteps`), and every other card stands at the
+// call that wrote it, once that list is finished (`cardInTurn`).
 import type { Block, Message } from "./chat";
 
 export type Step = { title: string; state: "done" | "active" | "pending" };
@@ -24,6 +27,12 @@ function stateOf(status: unknown, completed?: unknown): Step["state"] {
 /** The list a call wrote, or `null` for any other call, an empty list, and a
  *  call that failed (its list was never taken). */
 export function stepsOf(tool: Tool): Step[] | null {
+  const steps = writtenList(tool);
+  return steps?.length ? steps : null;
+}
+
+/** Like `stepsOf`, but a call that wrote an empty list says so (`[]`). */
+function writtenList(tool: Tool): Step[] | null {
   if (tool.state === "error" || tool.state === "stopped") return null;
   const name = tool.name.toLowerCase();
   const args = bag(tool.args);
@@ -40,7 +49,8 @@ export function stepsOf(tool: Tool): Step[] | null {
       ? [{ title: title.trim(), state: stateOf(step.status ?? step.state, step.completed) }]
       : [];
   });
-  return steps.length ? steps : null;
+  // Entries with no title are a list we cannot read, not a cleared one.
+  return steps.length || !list.length ? steps : null;
 }
 
 export const isTaskCall = (tool: Tool): boolean => /^task(create|update)$/i.test(tool.name);
@@ -98,4 +108,42 @@ export function turnSteps(blocks: Block[], tasks?: ReadonlyMap<string, Step[]>):
     if (steps) return steps.length ? { id: block.id, steps } : undefined;
   }
   return undefined;
+}
+
+const finished = (steps: readonly Step[]): boolean => steps.every((step) => step.state === "done");
+
+/** The card that follows the bottom of the chat: the newest list of the main
+ *  conversation, while one of its steps is not done. A subagent's list and
+ *  another seat's are not it. A newer list replaces it, and a list cleared or
+ *  emptied leaves nothing: an older one never comes back. */
+export function followingSteps(
+  messages: readonly Message[],
+  tasks: ReadonlyMap<string, Step[]>,
+): { id: string; steps: Step[] } | undefined {
+  for (let m = messages.length - 1; m >= 0; m--) {
+    const { parent, speaker, blocks } = messages[m];
+    if (parent || speaker) continue;
+    for (let i = blocks.length - 1; i >= 0; i--) {
+      const block = blocks[i];
+      if (block.kind !== "tool") continue;
+      const steps = tasks.get(block.id) ?? writtenList(block);
+      if (steps) return finished(steps) ? undefined : { id: block.id, steps };
+    }
+  }
+  return undefined;
+}
+
+/** The card a turn draws at its own call. An unfinished list of the main
+ *  conversation is either following the bottom or was replaced by a newer one,
+ *  so neither is drawn here. A room seat's turns are outside the rule and keep
+ *  theirs, and so does every turn of a `past` window, which does not hold the
+ *  end of the chat and cannot know which list is newest. */
+export function cardInTurn(
+  blocks: Block[],
+  tasks: ReadonlyMap<string, Step[]> | undefined,
+  speaker?: Message["speaker"],
+  past = false,
+): { id: string; steps: Step[] } | undefined {
+  const card = turnSteps(blocks, tasks);
+  return card && (past || speaker || finished(card.steps)) ? card : undefined;
 }

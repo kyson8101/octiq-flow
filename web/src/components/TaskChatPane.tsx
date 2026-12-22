@@ -100,6 +100,7 @@ export const TaskChatPane = forwardRef(function TaskChatPane(props: TaskChatPane
                   messages={messages}
                   conversationId={chatId}
                   busy={busy}
+                  waiting={props.waiting}
                   stoppedAt={props.stoppedAt}
                   compactingSince={props.compactingSince}
                   hasEarlier={props.hasEarlier}

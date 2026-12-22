@@ -36,7 +36,9 @@ import { LiveArrivals } from "./Arrive";
 import { useLiveAppend } from "../lib/useArrival";
 import { SentFiles } from "./Thumb";
 import { turnFold } from "../lib/turnFold";
-import { taskLists, turnSteps, type Step } from "../lib/stepList";
+import { cardInTurn, followingSteps, taskLists, type Step } from "../lib/stepList";
+import { StepCard } from "./StepCard";
+import type { ChatHold } from "../lib/chatWait";
 import { copyText } from "../lib/clipboard";
 import { ConfigWorldProvider } from "./ConfigPanel";
 import { seatKey, seatTints } from "../lib/seatTint";
@@ -73,6 +75,7 @@ function TurnView({
   fresh,
   mapTurnId,
   tasks,
+  past,
   stopped,
   onWorkOpen,
   hostName,
@@ -114,6 +117,8 @@ function TurnView({
   mapTurnId?: string;
   /** Claude's task list as it stood after each call of it (`taskLists`). */
   tasks?: ReadonlyMap<string, Step[]>;
+  /** The transcript is a past window: see `cardInTurn`. */
+  past?: boolean;
 }) {
   const [workOpen, setWorkOpen] = useReadingState<boolean>("work", false);
   const wasSettled = useRef(false);
@@ -148,7 +153,7 @@ function TurnView({
     else if (role === "assistant" && !streaming && sawRunning.current) wasSettled.current = true;
   }, [role, streaming, turnLive]);
   // The checklist stays in view when the turn's work folds away.
-  const card = role === "assistant" ? turnSteps(blocks, tasks) : undefined;
+  const card = role === "assistant" ? cardInTurn(blocks, tasks, speaker, past) : undefined;
   const stepsId = card?.id;
   const plan = turnFold(messages, {
     live: turnLive, stopped,
@@ -486,8 +491,12 @@ const MessageListBody = function MessageList({
   marks,
   liveTurn,
   onLiveRowSight,
+  waiting = null,
 }: {
   messages: Message[];
+  /** What the chat waits for (`chatWaits`), or null. While it waits no step
+   *  of its list is being worked. */
+  waiting?: ChatHold | null;
   /** The running turn's own line, while there is work to say. Memoised by the
    *  caller, like `tail`. */
   liveTurn?: LiveTurn;
@@ -1061,6 +1070,10 @@ const MessageListBody = function MessageList({
     return { turns: foldNoticeReplies(groupTurns(top)), kids };
   }, [messages]);
   const tasks = useMemo(() => taskLists(messages), [messages]);
+  // The one unfinished list, drawn after everything else (`followingSteps`). A
+  // past window ends before the chat does, so it follows nothing.
+  const past = !!onLoadLatest;
+  const following = useMemo(() => past ? undefined : followingSteps(messages, tasks), [messages, tasks, past]);
 
   const initialWindow = () => {
     const placed = conversationId ? chatPlaceOf(conversationId)?.turn : undefined;
@@ -1362,6 +1375,7 @@ const MessageListBody = function MessageList({
             <TurnView
               messages={turn}
               tasks={tasks}
+              past={past}
               stopped={!!stoppedAt && turn.some((m) => m.id === stoppedAt)}
               onWorkOpen={() => {
                 stopGlide(); releasePlace(); stick.current = false;
@@ -1403,6 +1417,7 @@ const MessageListBody = function MessageList({
           <LiveRow {...liveTurn} hasFace={!!hostPersona} blocks={liveBlocks} messages={messages}
             agentByTool={agentByTool} onOpenAgent={onOpenAgent} onSight={onLiveRowSight} />
         )}
+        {following && <StepCard steps={following.steps} live={busy && !waiting} className="enter-fade" />}
         <div ref={endRef} />
       </div>
       </AnsweredPlacesContext.Provider>

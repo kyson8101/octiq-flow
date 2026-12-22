@@ -100,6 +100,17 @@ export function reclaimedMessage(message: Message, pasted?: ReadonlyMap<string, 
   };
 }
 
+/** Take back a bubble this page put up for words the host will never take from
+ *  it, so nothing offers to restore or send them again. One the agent already
+ *  has is left alone. */
+export function dropUnsentTurn(state: ChatState, turnId: string, running: boolean): ChatState {
+  return {
+    ...state,
+    busy: running ? state.busy : false,
+    messages: state.messages.filter((m) => !(m.turnId === turnId && !m.echo && !m.takenUp)),
+  };
+}
+
 /** A send the host refused or never answered. The message stays on screen as
  * unconfirmed, carrying the host's own words: a refusal is written for the
  * person to act on ("The chat's folder … was removed and could not be
