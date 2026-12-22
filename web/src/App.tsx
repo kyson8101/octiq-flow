@@ -228,6 +228,7 @@ import { CopyChatIdButton } from "./components/CopyChatIdButton";
 import { ActionBar, type BarAction } from "./components/ActionBar";
 import { BAR_SEEN_KEY, barSeen, holdsBar } from "./lib/actionBar";
 import { ChatTaskBar } from "./components/ChatTaskBar";
+import { WorktreeRow } from "./components/WorktreeRow";
 import { BesideBar, BesideMainHead, TaskChatPane } from "./components/TaskChatPane";
 import { besideFor, besideTask, readBeside, roomBeside, type Beside } from "./lib/chatBeside";
 import { useCloseFile } from "./components/OpenFile";
@@ -5998,6 +5999,15 @@ export default function App() {
                 <Arrive when={stripShown} scope={conversationId}>
                   {runStrip && <RunProgressStrip strip={runStrip.strip} onOpen={openAgentsPanel} onHide={hideStrip} />}
                 </Arrive>
+              )}
+              {/* Last, so it sits right on the composer. */}
+              {!workerChat && (
+                <WorktreeRow
+                  chatId={conversationId}
+                  busy={chat.busy && !cutOff}
+                  running={chat.busy}
+                  connected={conn === "open"}
+                />
               )}
             </ChatStatus>
           )}

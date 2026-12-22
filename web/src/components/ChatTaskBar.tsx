@@ -134,11 +134,17 @@ export function ChatTaskBar({
     // burst of changes ends with ONE more ask, after the cache has lapsed.
     const git = withTrailingRun(singleFlight(() => load(false)), SETTLED_AFTER_MS);
     const offGit = bridge.on("git-status-changed", git.trigger);
+    // The chat was just moved into a worktree, from here or from the row
+    // above the composer: its folder and branch are new.
+    const offMoved = bridge.on<{ key: string; event?: { type?: unknown } }>("chat-event", (payload) => {
+      if (payload?.key === `chat:${chatId}` && payload.event?.type === "octiq_chat_moved") load(true);
+    });
     const onVisible = () => { if (!document.hidden) load(true); };
     document.addEventListener("visibilitychange", onVisible);
     return () => {
       offStatus();
       offGit();
+      offMoved();
       git.cancel();
       document.removeEventListener("visibilitychange", onVisible);
     };
@@ -189,7 +195,7 @@ export function ChatTaskBar({
       onReleaseCheck={setReleaseCheck}
       context={context}
       action={action}
-      move={<MoveToWorktree chatId={chatId} busy={busy} onMoved={() => load(true)} />}
+      move={<MoveToWorktree chatId={chatId} busy={busy} />}
     />
   );
 }

@@ -128,9 +128,11 @@ missing. The order:
 
 ### A chat has at most one worktree, and only the person makes it
 
-- **The move** (`chat_move.rs`): the Task details panel offers **Move to a new
-  worktree** to a chat that has none (`chat_worktree_offer`, derived from where
-  the chat is, never a stored flag). The new branch starts from the current one;
+- **The move** (`chat_move.rs`): the Task details panel, and a row right above
+  the composer (`WorktreeRow`), offer **Move to a new worktree** to a chat that
+  has none (`chat_worktree_offer`, derived from where the chat is, never a
+  stored flag). Both ask and send through `useWorktreeMove`, so there is one
+  set of guards. The new branch starts from the current one;
   uncommitted changes stay in the old folder. It is taken only while the chat is
   idle (no turn, queued turn, auto-resume, background work or job, and no worker
   of its runs at work), and checked again last, under the workspace lifecycle
