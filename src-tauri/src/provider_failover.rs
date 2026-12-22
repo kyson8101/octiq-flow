@@ -290,8 +290,8 @@ pub(crate) fn equivalent(source: &Settings, target: AgentKind) -> Option<Setting
                 exact.unwrap_or(
                     [
                         "claude-haiku-5-5",
-                        "claude-sonnet-5-5",
-                        "claude-opus-5-5",
+                        "claude-sonnet-5-6",
+                        "claude-opus-5-6",
                         "claude-fable-5-2"
                     ][tier]
                 )
@@ -484,12 +484,12 @@ mod tests {
         // Anthropic API key is the one account left.
         let next = state.choose(&source, 101, |_| true).unwrap();
         assert_eq!(next.agent, AgentKind::Pi);
-        assert_eq!(next.model.as_deref(), Some("anthropic/claude-opus-5-5"));
+        assert_eq!(next.model.as_deref(), Some("anthropic/claude-opus-5-6"));
         assert_eq!(next.effort.as_deref(), Some("max"));
         assert_eq!(next.access, Access::Auto, "access is preserved");
         state.limited(
             AgentKind::Pi,
-            Some("anthropic/claude-opus-5-5"),
+            Some("anthropic/claude-opus-5-6"),
             Some(700),
             100,
         );
@@ -535,8 +535,8 @@ mod tests {
     #[test]
     fn a_claude_limited_chat_falls_back_to_the_same_claude_model_on_the_api() {
         for (model, mapped) in [
-            ("opus", "anthropic/claude-opus-5-5"),
-            ("sonnet", "anthropic/claude-sonnet-5-5"),
+            ("opus", "anthropic/claude-opus-5-6"),
+            ("sonnet", "anthropic/claude-sonnet-5-6"),
             ("haiku", "anthropic/claude-haiku-5-5"),
             ("fable", "anthropic/claude-fable-5-2"),
             // An exact id is the same model, not a tier.

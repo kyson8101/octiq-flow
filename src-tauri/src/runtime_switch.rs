@@ -456,21 +456,16 @@ fn validate(request: &Request, current: &Settings) -> Result<Settings, String> {
         if provider_for(request.agent).effort(effort) != Some(effort) {
             return Err("This provider does not support that effort. Choose a supported effort or model default.".into());
         }
-        // Claude's catalog is bundled and lists each model's efforts.
+        // Claude's list names the efforts of each model, when it was read.
         if request.agent == ChatAgent::Claude {
-            if let Some(listed) = crate::agents::agent_models(ChatAgent::Claude)
-                .ok()
-                .and_then(|catalog| {
-                    catalog
-                        .models
-                        .into_iter()
-                        .find(|row| Some(row.model.as_str()) == model.as_deref())
-                })
-                .filter(|row| !row.supported_efforts.is_empty())
+            let listed = crate::agents::agent_models(ChatAgent::Claude)
+                .map(|catalog| catalog.models)
+                .unwrap_or_default();
+            if model
+                .as_deref()
+                .is_some_and(|model| !crate::agents::claude_effort_fits(&listed, model, effort))
             {
-                if !listed.supported_efforts.iter().any(|e| e == effort) {
-                    return Err("This model does not support that effort. Choose one of its efforts or model default.".into());
-                }
+                return Err("This model does not support that effort. Choose one of its efforts or model default.".into());
             }
         }
     }

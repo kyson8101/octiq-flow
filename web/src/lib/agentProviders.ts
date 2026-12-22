@@ -209,6 +209,8 @@ export const providers = {
     // what a Pi chat offers only until the host's catalog (`pi --list-models`,
     // filtered to the logins that are ready) has been read; it replaces them.
     models: [
+      { id: "pi:anthropic-opus-5-6", agent: "pi", name: "pi.dev", model: "Claude Opus 5.6 · API", flag: "anthropic/claude-opus-5-6", hint: "Claude through the Anthropic API", composerStyle: "pi-sol" },
+      { id: "pi:anthropic-sonnet-5-6", agent: "pi", name: "pi.dev", model: "Claude Sonnet 5.6 · API", flag: "anthropic/claude-sonnet-5-6", hint: "Claude through the Anthropic API", composerStyle: "pi-terra" },
       { id: "pi:anthropic-opus-5-5", agent: "pi", name: "pi.dev", model: "Claude Opus 5.5 · API", flag: "anthropic/claude-opus-5-5", hint: "Claude through the Anthropic API", composerStyle: "pi-sol" },
       { id: "pi:anthropic-sonnet-5-5", agent: "pi", name: "pi.dev", model: "Claude Sonnet 5.5 · API", flag: "anthropic/claude-sonnet-5-5", hint: "Claude through the Anthropic API", composerStyle: "pi-terra" },
       { id: "pi:anthropic-haiku-5-5", agent: "pi", name: "pi.dev", model: "Claude Haiku 5.5 · API", flag: "anthropic/claude-haiku-5-5", hint: "Claude through the Anthropic API", composerStyle: "pi-luna" },

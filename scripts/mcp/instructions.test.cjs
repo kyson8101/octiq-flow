@@ -118,7 +118,7 @@ test("every tool the instructions used to name is still named", async () => {
     "feedback_list", "feedback_submit", "feedback_update",
     "vault_info", "vault_list", "vault_search", "vault_read",
     "set_chat_title",
-    "agent_list", "agent_register", "agent_update", "agent_delete", "agent_policy_update",
+    "agent_list", "agent_register", "agent_update", "agent_update_many", "agent_delete", "agent_policy_update",
     "team_create", "team_update",
     "request_access",
     "handover", "handover_ask", "handover_outcome",

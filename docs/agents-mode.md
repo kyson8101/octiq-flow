@@ -745,7 +745,7 @@ started with.
 ### Registering agents from a chat
 
 An agent can be asked to hire, adjust or remove agents, and to make or change
-a peer-help team, through seven MCP tools (`team_tools.rs`,
+a peer-help team, through eight MCP tools (`team_tools.rs`,
 `POST /hook/agents`):
 
 - `agent_list` reads the roster, the peer-help teams and the projects, with
@@ -755,9 +755,29 @@ a peer-help team, through seven MCP tools (`team_tools.rs`,
   `{ id, name, projectId, members }`, with `members` the names of the agents
   on it in registration order. A listing scoped to one project still names
   every member of a team.
-- `agent_register` and `agent_update` only **propose** a change. Projects,
-  managers and teams may be named by id or by name. An update keeps every
-  field it does not name, and `""` clears one that may be empty.
+- `agent_register` only **proposes** a change. Projects, managers and teams
+  may be named by id or by name. An update keeps every field it does not name,
+  and `""` clears one that may be empty.
+- `agent_update` **saves model and effort at once, with no card** (decided
+  2026-12-22: moving a roster to a new model took one card per agent), and
+  **proposes** every other change. No card means nothing but `model` and
+  `effort` differs on the stored agent (`team_tools::runtime_only`), so the
+  provider and every other field are as they were; a call that changes one of
+  them too waits on the card whole. The quiet save is checked as Settings →
+  Agents checks it, the effort as well (one the provider has, and for Claude
+  one the model takes in Claude Code's own list), written only if the agent is
+  still the version the call read, and answered `Saved without a card: …`. It
+  asks nothing at any access level: what holds it is the tool's instruction to
+  change only what the person asked. Workers have no agent-changing tool.
+- `agent_update_many` takes `changes`, 2 to 50 items of `agent_update`'s
+  fields, each agent at most once, and saves all of them in one write or none
+  (`team::save_many`). Items apply in the order given, so a later one sees the
+  earlier ones (a manager moves to a project before its report does). One
+  invalid item refuses the whole call, naming its agent, before any card. A
+  list of model and effort changes alone is saved with no card; any other list
+  goes on **one card** as a whole, and on Allow every item is checked again
+  against the roster as it then is: an agent changed or removed meanwhile
+  saves none.
 - `agent_delete` only **proposes** removing one agent, by id or name. The
   card names the agent with its role, project and manager, says when it is
   the head, lists the direct reports that will move up to
@@ -982,6 +1002,7 @@ Which rows each card carries (`team_tools.rs`: `facts`, `delete_facts`,
 | --- | --- |
 | `agent_register` | A plain row for each of `Name`, `Role`, `Provider`, `Model`, `Effort`, `Access`, `Available in`, `Reports to`, `Team`, then `Persistent prompt` when one is proposed. |
 | `agent_update` | A move for each of those fields that changes, and no row for one that stays. `Persistent prompt` comes last when the change touches it: plain when it is set where there was none, a move when it is replaced or cleared. |
+| `agent_update_many` | One plain `Changes` row holding, for each agent, its name and a `field: before → after` line for each field that changes, with the persistent prompt whole. Further lines of a value are marked `\|`, so none reads as another field or agent. It is folded, with a summary such as `3 agents: Model, Access`, so an access change is named before the list is opened. |
 | `agent_delete` | A plain row for each field but `Name`, which the lead carries. Then what the removal does to the chart, each a plain row holding a sentence: `Head` when that seat empties, `Direct report` or `Direct reports` naming who moves up and to whom (with a summary), `Unfinished tasks` when tasks nobody is working on still name it (with a summary), and `Memory note` last. |
 | `agent_policy_update` | One `Policy` row: plain when a policy is set where there was none, a move when it is replaced or cleared. |
 | `team_create` | Plain rows `Available in` (always `every project`) and `Members` (the names, with how many as its summary, or `none`), then `Other teams` when a member is on another team (with a summary), then `Membership`. |

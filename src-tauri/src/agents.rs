@@ -18,6 +18,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::io::{BufRead, BufReader, Write};
+use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::sync::Mutex;
@@ -105,15 +106,33 @@ pub struct AgentModel {
 }
 
 /// Where a catalog came from matters. Codex and API-key Claude sessions can
-/// enumerate the account's current models. Claude Code subscription OAuth does
-/// not expose a machine-readable versioned catalog, so that path receives a
-/// bundled active-model list plus an exact-id field in the client.
+/// enumerate the account's current models, and a Claude Code login is read off
+/// the list Claude Code keeps (`claude_catalog`). `bundled` is what is left
+/// when neither answers, and the client then adds its own rows to it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentModelCatalog {
     pub source: String,
     pub models: Vec<AgentModel>,
     pub note: Option<String>,
+}
+
+/// Whether Claude's `model` takes `effort`, by the models listed here. A model
+/// the list does not name, or names without efforts, is not refused: the CLI
+/// judges those. `ultracode` is not a level in Claude Code's list; it runs at
+/// `xhigh`, so a model that takes `xhigh` takes it.
+pub(crate) fn claude_effort_fits(models: &[AgentModel], model: &str, effort: &str) -> bool {
+    let level = if effort == "ultracode" {
+        "xhigh"
+    } else {
+        effort
+    };
+    models
+        .iter()
+        .find(|row| row.model == model)
+        .is_none_or(|row| {
+            row.supported_efforts.is_empty() || row.supported_efforts.iter().any(|e| e == level)
+        })
 }
 
 /// Load the models the selected provider can name today.
@@ -377,9 +396,9 @@ fn parse_antigravity_models(stdout: &str) -> Vec<AgentModel> {
 
 /// Claude Platform's public Models API is authoritative when the server has an
 /// API key. A Claude Pro/Max login uses Claude Code OAuth instead and does not
-/// hand that credential to OctiqFlow; in that common case use the active
-/// versioned ids bundled below. The exact-id field remains the escape hatch for
-/// a newly released or organization-specific model between app releases.
+/// hand that credential to OctiqFlow; in that common case the list is the one
+/// Claude Code itself keeps. The exact-id field remains the escape hatch for a
+/// model neither names.
 fn claude_models() -> AgentModelCatalog {
     #[cfg(not(test))]
     {
@@ -406,11 +425,42 @@ fn claude_models() -> AgentModelCatalog {
         }
     }
 
+    claude_login_models(claude_dir().as_deref())
+}
+
+/// The config dir whose model list this server reads. A test reads the scratch
+/// home only, never a config dir this machine set.
+fn claude_dir() -> Option<std::path::PathBuf> {
+    if cfg!(test) {
+        crate::paths::home_dir().map(|home| home.join(".claude"))
+    } else {
+        crate::chat_recover::claude_config_dir(None)
+    }
+}
+
+/// The models Claude Code's own list names on this machine, or none. A file
+/// read only, for a caller that must not wait on a network.
+pub(crate) fn claude_listed() -> Vec<AgentModel> {
+    claude_dir()
+        .and_then(|dir| crate::claude_catalog::models_in(&dir))
+        .unwrap_or_default()
+}
+
+/// What a Claude Code login can name: Claude Code's own list, else the bundled
+/// one. A list that cannot be read is never an error in a picker.
+fn claude_login_models(config_dir: Option<&Path>) -> AgentModelCatalog {
+    if let Some(models) = config_dir.and_then(crate::claude_catalog::models_in) {
+        return AgentModelCatalog {
+            source: "claude-code".into(),
+            models,
+            note: Some("From Claude Code's model list on this machine.".into()),
+        };
+    }
     AgentModelCatalog {
         source: "bundled".into(),
         models: bundled_claude_models(),
         note: Some(
-            "Claude Code subscription login has no model-list API; showing active versioned ids plus exact-id entry."
+            "Claude Code's model list could not be read; showing the bundled versioned ids plus exact-id entry."
                 .into(),
         ),
     }
@@ -470,16 +520,19 @@ fn parse_claude_models(body: ClaudeModelsResponse) -> Vec<AgentModel> {
 /// model, and therefore should never be mistaken for one of these rows.
 fn bundled_claude_models() -> Vec<AgentModel> {
     [
+        ("claude-opus-5-6", "Claude Opus 5.6"),
         ("claude-opus-5-5", "Claude Opus 5.5"),
         ("claude-opus-5", "Claude Opus 5"),
         ("claude-opus-4-8", "Claude Opus 4.8"),
         ("claude-opus-4-7", "Claude Opus 4.7"),
         ("claude-opus-4-6", "Claude Opus 4.6"),
         ("claude-opus-4-5-20251101", "Claude Opus 4.5"),
+        ("claude-sonnet-5-6", "Claude Sonnet 5.6"),
         ("claude-sonnet-5-5", "Claude Sonnet 5.5"),
         ("claude-sonnet-5", "Claude Sonnet 5"),
         ("claude-sonnet-4-6", "Claude Sonnet 4.6"),
         ("claude-sonnet-4-5-20250929", "Claude Sonnet 4.5"),
+        ("claude-haiku-5-5", "Claude Haiku 5.5"),
         ("claude-haiku-4-5-20251001", "Claude Haiku 4.5"),
     ]
     .into_iter()
@@ -1280,6 +1333,59 @@ mod tests {
         assert_eq!(models[sonnet].display_name, "Claude Sonnet 5.5");
         assert_eq!(opus + 1, index("claude-opus-5").unwrap());
         assert_eq!(sonnet + 1, index("claude-sonnet-5").unwrap());
+    }
+
+    #[test]
+    fn bundled_claude_catalog_offers_the_newest_models_first_in_their_family() {
+        let models = bundled_claude_models();
+        let index = |id: &str| models.iter().position(|model| model.model == id).expect(id);
+        assert_eq!(index("claude-opus-5-6") + 1, index("claude-opus-5-5"));
+        assert_eq!(index("claude-sonnet-5-6") + 1, index("claude-sonnet-5-5"));
+        assert_eq!(
+            index("claude-haiku-5-5") + 1,
+            index("claude-haiku-4-5-20251001")
+        );
+    }
+
+    #[test]
+    fn a_listed_model_takes_its_own_efforts_and_ultracode_with_xhigh() {
+        let row = |model: &str, efforts: &[&str]| AgentModel {
+            model: model.into(),
+            display_name: model.into(),
+            description: None,
+            supported_efforts: efforts.iter().map(|e| e.to_string()).collect(),
+            is_default: false,
+        };
+        let models = [
+            row("claude-wide", &["low", "xhigh"]),
+            row("claude-narrow", &["low", "max"]),
+            row("claude-unsaid", &[]),
+        ];
+        let fits = |model, effort| claude_effort_fits(&models, model, effort);
+        assert!(fits("claude-wide", "low") && fits("claude-wide", "ultracode"));
+        assert!(!fits("claude-wide", "max"));
+        assert!(!fits("claude-narrow", "ultracode"));
+        assert!(fits("claude-unsaid", "max") && fits("claude-unlisted", "ultracode"));
+    }
+
+    #[test]
+    fn a_login_offers_claude_codes_list_and_the_bundled_one_without_it() {
+        let dir = crate::test_dir::TestDir::new("claude-login-models");
+        let without = claude_login_models(Some(&dir));
+        assert_eq!(without.source, "bundled");
+        assert_eq!(without.models, bundled_claude_models());
+
+        let lists = dir.join("cache").join("model-catalog");
+        std::fs::create_dir_all(&lists).unwrap();
+        std::fs::write(
+            lists.join("account-cc.json"),
+            include_str!("fixtures/claude-model-catalog-cc.json"),
+        )
+        .unwrap();
+        let with = claude_login_models(Some(&dir));
+        // Not "bundled": the client would add its own rows over the list.
+        assert_eq!(with.source, "claude-code");
+        assert_eq!(with.models[0].model, "claude-opus-5-6");
     }
 
     #[test]

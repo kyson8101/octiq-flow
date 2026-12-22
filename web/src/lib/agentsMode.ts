@@ -128,9 +128,10 @@ export async function loadTeam(projectId: string | null, all = false): Promise<T
   return await bridge.invoke<TeamAgent[]>("team_list", { projectId, all });
 }
 
-/** The host saved an agent or the agent policy: one the person approved an
- *  agent's `agent_register` / `agent_update` / `agent_policy_update` for, or
- *  one saved on another device.
+/** The host saved an agent or the agent policy: one an agent's
+ *  `agent_register` / `agent_update` / `agent_update_many` /
+ *  `agent_policy_update` saved (approved on a card, or a model and effort
+ *  change that needs none), or one saved on another device.
  *  Whatever holds the roster reads it again. Returns the unsubscribe. */
 export function onTeamChanged(listener: () => void): () => void {
   return bridge.on("team-changed", () => listener());
@@ -329,8 +330,11 @@ export function teamModelLabel(agent: Pick<TeamAgent, "agent" | "model">): strin
 /** The chat settings a lead starts with. */
 export function leadSettings(agent: TeamAgent): { choice: ModelChoice; effort: Effort; access: AccessLevel } | null {
   const choice = MODELS.find((m) => m.agent === agent.agent && sameModelFlag(agent.agent, m.flag, agent.model))
-    // A Pi model the host's catalog lists is not in the authored rows.
-    ?? (agent.agent === "pi" ? modelChoiceForFlag("pi", agent.model) : undefined);
+    // A Pi or Claude model the host's catalog lists is not in the authored
+    // rows. A Claude one must still read as a Claude id.
+    ?? (agent.agent === "pi" || (agent.agent === "claude" && claudeModelName(agent.model))
+      ? modelChoiceForFlag(agent.agent, agent.model)
+      : undefined);
   if (!choice) return null;
   return {
     choice,

@@ -1,8 +1,11 @@
 //! What an agent may do to the person's registered agents through its MCP:
-//! `agent_list`, `agent_register`, `agent_update`, `agent_delete`,
-//! `agent_policy_update`, `team_create` and `team_update`.
+//! `agent_list`, `agent_register`, `agent_update`, `agent_update_many`,
+//! `agent_delete`, `agent_policy_update`, `team_create` and `team_update`.
 //!
-//! Reading the roster is free. A change is only ever PROPOSED by the agent.
+//! Reading the roster is free, and so is changing only the model and effort of
+//! agents that stay with their provider: that is checked as Settings checks it
+//! and saved at once (`runtime_only`). Every other change is only ever PROPOSED
+//! by the agent.
 //! The host builds the whole draft itself, runs it through every rule the
 //! Settings → Agents form is held to (`team::check`), and then asks the person
 //! on the same permission card a provider's own tool call raises
@@ -24,6 +27,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::agent_chat::{Access, ChatAgent};
+use crate::agents::AgentModel;
 use crate::outcome::{ReasonClass, Refusal};
 use crate::permission::Answer;
 use crate::team::{AgentPolicy, AgentTeam, Removal, TeamAgent, TeamChange, TeamDraft, TeamRequest};
@@ -86,6 +90,21 @@ pub struct Proposal {
     pub worker_servers: Option<Vec<String>>,
     /// How long the person's card may stay up, in seconds. The MCP sets it
     /// from what its provider will wait for a tool call; the host clamps it.
+    #[serde(default)]
+    pub wait_seconds: Option<u64>,
+}
+
+/// The fewest and most agents one `agent_update_many` changes; one alone is
+/// `agent_update`.
+pub const MANY_MIN: usize = 2;
+pub const MANY_MAX: usize = 50;
+
+/// `agent_update_many`'s arguments: what `agent_update` takes, once per agent.
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ManyProposal {
+    pub changes: Vec<Proposal>,
+    /// As `Proposal::wait_seconds`, for the one card of the whole list.
     #[serde(default)]
     pub wait_seconds: Option<u64>,
 }
@@ -164,6 +183,8 @@ pub struct Roster {
     pub projects: Vec<Workspace>,
     pub head: Option<String>,
     pub policy: AgentPolicy,
+    /// Claude Code's own model list, for the efforts each model takes.
+    pub claude_models: Vec<AgentModel>,
 }
 
 impl Roster {
@@ -174,6 +195,7 @@ impl Roster {
             projects,
             head: crate::team::head(team)?.map(|agent| agent.id),
             policy: crate::team::policy(team)?,
+            claude_models: crate::agents::claude_listed(),
         })
     }
 
@@ -997,7 +1019,14 @@ pub fn policy_saved_text(policy: &AgentPolicy) -> Value {
 /// What a saved change answers with: the agent as `agent_list` shows it.
 /// `roster` is the one the change was proposed against; it names the team.
 pub fn saved_text(roster: &Roster, kind: Kind, agent: &TeamAgent) -> Value {
+    // The rule `propose` asked: what differs from the roster it read.
+    let quiet = kind == Kind::Update
+        && roster
+            .agents
+            .iter()
+            .any(|before| before.id == agent.id && runtime_only(before, agent));
     let said = match kind {
+        _ if quiet => format!("Saved without a card: {} is updated.", agent.name),
         Kind::Register => format!("The person approved it: {} is registered.", agent.name),
         Kind::Update => format!("The person approved it: {} is updated.", agent.name),
     };
@@ -1016,7 +1045,221 @@ pub fn settle(saved: &TeamAgent) -> Option<String> {
     memory
 }
 
-/// Propose a change, put it to the person, and save it only on their Allow.
+/// Whether nothing but the model and the effort differs: the provider and every
+/// other field are as they were. Compared on the stored values, never on the
+/// names a card shows, which two projects or two agents can share.
+fn runtime_only(before: &TeamAgent, after: &TeamAgent) -> bool {
+    *after
+        == TeamAgent {
+            model: after.model.clone(),
+            effort: after.effort.clone(),
+            updated_at: after.updated_at,
+            ..before.clone()
+        }
+}
+
+/// A model and effort that go together, asked where no card shows them to
+/// anybody and of every change a list makes: the level is one the provider has
+/// (or `auto` where Settings offers it), and for Claude one the listed model
+/// takes. No effort is the model's own.
+fn effort_fits(roster: &Roster, agent: &TeamAgent) -> Result<(), String> {
+    let Some(effort) = agent.effort.as_deref() else {
+        return Ok(());
+    };
+    let auto =
+        effort == "auto" && matches!(agent.agent, ChatAgent::Claude | ChatAgent::Antigravity);
+    let takes = auto
+        || (crate::agent_provider::provider_for(agent.agent).effort(effort) == Some(effort)
+            && (agent.agent != ChatAgent::Claude
+                || crate::agents::claude_effort_fits(&roster.claude_models, &agent.model, effort)));
+    if takes {
+        Ok(())
+    } else {
+        Err(format!(
+            "{}: the model {} does not take the effort {effort}. Choose one it takes, or \"\" for the model's own.",
+            agent.name, agent.model
+        ))
+    }
+}
+
+/// What a list of changes saved, and whether the person was asked first.
+#[derive(Debug)]
+pub struct ManySaved {
+    pub agents: Vec<TeamAgent>,
+    pub on_card: bool,
+}
+
+/// A value on a list card's line. Each further line of it is marked, so none of
+/// it can read as a field or as the next agent's name.
+fn quoted(value: &str) -> String {
+    value
+        .split(ends_a_line)
+        .collect::<Vec<_>>()
+        .join("\n    | ")
+}
+
+/// What a list card says of one agent: its name, then each field that changes,
+/// old → new, and the persistent prompt whole on both sides. The second value
+/// names the fields.
+fn block(roster: &Roster, change: &Draft, after: &TeamAgent) -> (String, Vec<&'static str>) {
+    let Some(before) = &change.before else {
+        return (one_line(&after.name), Vec::new());
+    };
+    let mut text = one_line(&before.name);
+    let mut labels = Vec::new();
+    for (label, was, now) in moves(roster, before, after) {
+        text.push_str(&format!("\n{label}: {} → {}", quoted(&was), quoted(&now)));
+        labels.push(label);
+    }
+    let (was, now) = (&before.persistent_prompt, &after.persistent_prompt);
+    if was != now {
+        let whole = |prompt: &str| format!("\n    | {}", quoted(prompt));
+        if now.is_empty() {
+            text.push_str(&format!(
+                "\nPersistent prompt: cleared. It was:{}",
+                whole(was)
+            ));
+        } else if was.is_empty() {
+            text.push_str(&format!("\nPersistent prompt set:{}", whole(now)));
+        } else {
+            text.push_str(&format!(
+                "\nPersistent prompt before:{}\nPersistent prompt after:{}",
+                whole(was),
+                whole(now)
+            ));
+        }
+        labels.push("Persistent prompt");
+    }
+    if labels.is_empty() {
+        text.push_str("\nNothing changes.");
+    }
+    (text, labels)
+}
+
+/// A list card's text and rows. The rows are one: every agent and field in it,
+/// behind the card's disclosure, with the fields that change named in the line
+/// that stays on the folded card.
+fn many_card(roster: &Roster, changes: &[Draft], after: &[TeamAgent]) -> (String, ChangeFacts) {
+    let mut named: Vec<&'static str> = Vec::new();
+    let mut blocks = Vec::new();
+    for (change, after) in changes.iter().zip(after) {
+        let (text, labels) = block(roster, change, after);
+        blocks.push(text);
+        for label in labels {
+            if !named.contains(&label) {
+                named.push(label);
+            }
+        }
+    }
+    let count = blocks.len();
+    let all = blocks.join("\n\n");
+    let lead = format!("Change {count} agents.");
+    let summary = clipped(
+        &format!("{count} agents: {}", named.join(", ")),
+        SUMMARY_MAX,
+    );
+    (
+        format!("{lead}\n\n{all}"),
+        ChangeFacts {
+            lead,
+            rows: vec![summed("Changes", all, summary)],
+        },
+    )
+}
+
+/// Change several agents at once, all or none. Saved with no card when every
+/// change is of model and effort alone; otherwise one card for the whole list,
+/// and nothing is written before its Allow. Each change is held to the rules in
+/// the order given, so a later one sees the earlier ones.
+pub async fn propose_many<A, F>(
+    roster: &Roster,
+    team: &Path,
+    chat_key: &str,
+    proposal: ManyProposal,
+    ask: A,
+) -> Result<ManySaved, Refusal>
+where
+    A: FnOnce(crate::permission::Request) -> F,
+    F: Future<Output = Answer>,
+{
+    let invalid = |error: String| Refusal::new(ReasonClass::Validation, error);
+    if !(MANY_MIN..=MANY_MAX).contains(&proposal.changes.len()) {
+        return Err(invalid(format!(
+            "Change {MANY_MIN} to {MANY_MAX} agents in one call; use agent_update for one."
+        )));
+    }
+    let mut changes: Vec<Draft> = Vec::new();
+    for (at, item) in proposal.changes.iter().enumerate() {
+        let spec = item.agent.as_deref().map(str::trim).unwrap_or_default();
+        let change = draft(roster, Kind::Update, item).map_err(|error| {
+            invalid(if spec.is_empty() {
+                format!("Change {}: {error}", at + 1)
+            } else {
+                format!("{spec}: {error}")
+            })
+        })?;
+        if changes.iter().any(|c| c.draft.id == change.draft.id) {
+            return Err(invalid(format!(
+                "{spec} is named twice. Give each agent one change."
+            )));
+        }
+        changes.push(change);
+    }
+    let befores: Vec<&TeamAgent> = changes.iter().filter_map(|c| c.before.as_ref()).collect();
+    let drafts: Vec<(TeamDraft, i64)> = changes
+        .iter()
+        .zip(&befores)
+        .map(|(change, before)| (change.draft.clone(), before.updated_at))
+        .collect();
+    let said = |(at, error): crate::team::ManyRefused| match at.and_then(|at| befores.get(at)) {
+        Some(before) => format!("{}: {error}", before.name),
+        None => error,
+    };
+    let after = crate::team::check_many(team, &drafts).map_err(|e| invalid(said(e)))?;
+    for (before, after) in befores.iter().zip(&after) {
+        if before.model != after.model || before.effort != after.effort {
+            effort_fits(roster, after).map_err(invalid)?;
+        }
+    }
+    let on_card = !befores
+        .iter()
+        .zip(&after)
+        .all(|(before, after)| runtime_only(before, after));
+    if on_card {
+        let wait = wait_for(proposal.wait_seconds);
+        let (change, facts) = many_card(roster, &changes, &after);
+        let request = crate::permission::Request {
+            chat_key: Some(chat_key.to_string()),
+            tool_name: Some("mcp__octiq__agent_update_many".into()),
+            tool_input: Some(json!({ "change": change, "changeFacts": facts })),
+            once: true,
+            answer_within_secs: Some(wait.as_secs()),
+            ..Default::default()
+        };
+        approved(&ask(request).await, wait)?;
+    }
+    let agents = crate::team::save_many(team, &drafts)
+        .map_err(|e| Refusal::from(format!("Nothing was saved. {}", said(e))))?;
+    Ok(ManySaved { agents, on_card })
+}
+
+/// What a saved list answers with: each agent as `agent_list` shows it.
+pub fn many_saved_text(roster: &Roster, saved: &ManySaved) -> Value {
+    let count = saved.agents.len();
+    let how = if saved.on_card {
+        "The person approved it"
+    } else {
+        "Saved without a card"
+    };
+    json!({
+        "status": "saved",
+        "text": format!("{how}: {count} agents are updated."),
+        "agents": saved.agents.iter().map(|a| public(roster, a)).collect::<Vec<_>>(),
+    })
+}
+
+/// Propose a change, put it to the person, and save it only on their Allow. A
+/// change of an agent's model and effort alone is saved without asking.
 /// `ask` raises the card and waits for the answer; `save` writes the approved
 /// draft (`team::save_unchanged` and its memory note, in the running app).
 pub async fn propose<A, F>(
@@ -1036,6 +1279,11 @@ where
     // The Settings form's rules, against the agents as they are now. A
     // proposal that would be refused is never put to the person.
     let after = crate::team::check(team, change.draft.clone()).map_err(invalid)?;
+    if let Some(before) = change.before.as_ref().filter(|b| runtime_only(b, &after)) {
+        effort_fits(roster, &after).map_err(invalid)?;
+        return crate::team::save_unchanged(team, change.draft, before.updated_at)
+            .map_err(Refusal::from);
+    }
     let wait = wait_for(proposal.wait_seconds);
     let request = crate::permission::Request {
         chat_key: Some(chat_key.to_string()),

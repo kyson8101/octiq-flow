@@ -44,6 +44,11 @@ describe("agents mode", () => {
     expect(leadSettings({ ...ada, model: "not-a-model" })).toBeNull();
   });
 
+  it("leads on a Claude model only the host's catalog lists", () => {
+    expect(leadSettings({ ...ada, model: "claude-opus-5-6" })?.choice)
+      .toMatchObject({ flag: "claude-opus-5-6", model: "Opus 5.6" });
+  });
+
   it("allows Fable workers, keeps Astra lead only, and never offers Default", () => {
     expect(leadOnly({ model: "fable" })).toBe(false);
     expect(leadOnly({ model: "claude-fable-5-1" })).toBe(false);

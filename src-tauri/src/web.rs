@@ -2426,8 +2426,8 @@ async fn agents_handler(
 /// A proposal to change the roster is put to the person as the chat's
 /// registered agent, on a card in that chat. A room seat's capability proves
 /// the chat, not that identity, so every action that changes something is
-/// refused it before any card: register, update, delete, policy_update,
-/// team_create, team_update. Reading the roster (`list`) stays open.
+/// refused it before any card: register, update, update_many, delete,
+/// policy_update, team_create, team_update. Reading the roster (`list`) stays open.
 fn roster_seat_refusal(action: &str, caller: &HookCaller) -> Option<crate::outcome::Refusal> {
     (action != "list" && caller.session_key != caller.chat_key).then(|| {
         crate::outcome::Refusal::new(
@@ -2446,7 +2446,7 @@ async fn agents_hook(
     use crate::outcome::{ReasonClass, Refusal};
     use crate::team_tools::{Kind, Roster};
     let kind = match action {
-        "list" | "policy_update" | "delete" | "team_create" | "team_update" => None,
+        "list" | "policy_update" | "delete" | "team_create" | "team_update" | "update_many" => None,
         "register" => Some(Kind::Register),
         "update" => Some(Kind::Update),
         _ => {
@@ -2528,6 +2528,26 @@ async fn agents_hook(
         };
         crate::bus::emit("team-changed", json!({ "team": saved.id }));
         return Ok(crate::team_tools::team_saved_text(&saved, &change));
+    }
+    if action == "update_many" {
+        let saved = crate::team_tools::propose_many(
+            &roster,
+            &team,
+            chat_key,
+            serde_json::from_value(args).map_err(invalid)?,
+            crate::permission::ask,
+        )
+        .await?;
+        let mut value = crate::team_tools::many_saved_text(&roster, &saved);
+        let errors: Vec<String> = saved
+            .agents
+            .iter()
+            .filter_map(crate::team_tools::settle)
+            .collect();
+        if let (false, Some(object)) = (errors.is_empty(), value.as_object_mut()) {
+            object.insert("memoryError".into(), Value::String(errors.join("; ")));
+        }
+        return Ok(value);
     }
     let Some(kind) = kind else {
         let saved = crate::team_tools::propose_policy(

@@ -54,6 +54,8 @@ pub const DENIED: &str = "you denied it";
 /// One list drives Claude's allow rules, its plan-mode exception, Codex's
 /// per-tool configuration. Actual elicitations still require a card. Starting work or
 /// widening a boundary is deliberately absent (even if the hook gates it too).
+/// `agent_update` and `agent_update_many` raise their own card for every change
+/// but one: model and effort alone are saved without one (`team_tools`).
 pub const HOST_BOOKKEEPING: &[&str] = &[
     "vault_agent_memory_append",
     "vault_agent_memory_read",
@@ -85,6 +87,7 @@ pub const HOST_BOOKKEEPING: &[&str] = &[
     "agent_list",
     "agent_register",
     "agent_update",
+    "agent_update_many",
     "agent_delete",
     "agent_policy_update",
     "team_create",

@@ -1042,7 +1042,7 @@ const READ_CONVERSATION = {
 const WORKER_SETTINGS_PROPERTIES = {
   agent: { type: "string", enum: ["codex", "claude", "antigravity", "pi"], description: "Choose the provider suitable for this task; tasks may use different providers. An Antigravity worker cannot be asked about a command: at edits or read access it refuses every shell command and the refusal ends its turn, while auto and full run everything unguarded. Pi (pi.dev) asks on the normal card like Claude; its auto runs as edits." },
   access: { type: "string", enum: ["read", "manual", "edits", "auto", "full"] },
-  model: { type: "string", description: "Choose a provider-native execution model: Codex gpt-5.6-sol, gpt-5.6-terra, gpt-5.6-luna; Claude opus, sonnet, haiku, fable; Antigravity gemini-3.1-pro-high, gemini-3.8-flash-high (an Antigravity Gemini id names its own effort); Pi <upstream>/<model> such as anthropic/claude-sonnet-5-5 (Claude through the Anthropic API) or a bare gpt id for Codex. Astra is reserved for orchestrators. Fable is costly: prefer Sol/Opus/Sonnet for ad-hoc workers; registered Fable assignees run on Fable. If omitted, uses Sol for Codex or Pi, Sonnet for Claude or gemini-3.1-pro-high for Antigravity, never a CLI default." },
+  model: { type: "string", description: "Choose a provider-native execution model: Codex gpt-5.6-sol, gpt-5.6-terra, gpt-5.6-luna; Claude opus, sonnet, haiku, fable; Antigravity gemini-3.1-pro-high, gemini-3.8-flash-high (an Antigravity Gemini id names its own effort); Pi <upstream>/<model> such as anthropic/claude-sonnet-5-6 (Claude through the Anthropic API) or a bare gpt id for Codex. Astra is reserved for orchestrators. Fable is costly: prefer Sol/Opus/Sonnet for ad-hoc workers; registered Fable assignees run on Fable. If omitted, uses Sol for Codex or Pi, Sonnet for Claude or gemini-3.1-pro-high for Antigravity, never a CLI default." },
   effort: { type: "string", description: "Provider-native reasoning effort suited to this task's complexity." },
   recovery: { type: "object", description: "Host recovery for transient provider failures. Defaults to two retries with exponential backoff. Retains the task workspace and starts a new attempt; pending tools and disconnects require coordinator review.", properties: {
     maxRetries: { type: "integer", minimum: 0, maximum: 5, description: "0 disables automatic retries; default 2." },
@@ -1671,10 +1671,11 @@ const FEEDBACK_TOOLS = [
   }, ["id", "status"]),
 ];
 
-// The person's registered agents (agents mode). Reading is free; a change is
-// only proposed here. The host checks it against every rule of Settings →
-// Agents, puts it on a one-off permission card in this chat, and saves it only
-// on the person's Allow.
+// The person's registered agents (agents mode). Reading is free, and so is a
+// change of model and effort alone, which the host checks and saves at once.
+// Every other change is only proposed here: the host checks it against every
+// rule of Settings → Agents, puts it on a one-off permission card in this chat,
+// and saves it only on the person's Allow.
 const AGENT_FIELDS = {
   name: { type: "string", minLength: 1, maxLength: 60 },
   role: { type: "string", maxLength: 2000, description: "What the agent does, in the person's words." },
@@ -1704,10 +1705,20 @@ const AGENT_LIST = agentTool("list", "Agents mode: list the person's registered 
   project: { type: "string", description: "Only the agents this project sees: its own and the global ones. A project id or name." },
 }, [], true);
 const AGENT_REGISTER = agentTool("register", "Agents mode: propose registering a new agent, with the same fields and the same validation as Settings → Agents." + AGENT_APPROVAL, AGENT_FIELDS, ["name", "provider", "model"], false);
-const AGENT_UPDATE = agentTool("update", "Agents mode: propose changing one registered agent. Pass only the fields that change; the rest are kept. Validated like Settings → Agents." + AGENT_APPROVAL, {
+const AGENT_UPDATE = agentTool("update", "Agents mode: change one registered agent. Pass only the fields that change; the rest are kept. Validated like Settings → Agents. A change of model and/or effort alone, keeping the provider, is saved at once with no card, so make it only on the person's instruction. Any other field, or a mix, is a proposal." + AGENT_APPROVAL, {
   agent: { type: "string", minLength: 1, description: "The agent to change: its id or name from agent_list." },
   ...AGENT_FIELDS,
 }, ["agent"], false);
+const AGENT_UPDATE_MANY = agentTool("update_many",
+  "Agents mode: change several registered agents in one call, all or none. Each item of changes takes agent_update's fields and names one agent; no agent twice. " +
+  "Changes apply in the order listed, so put an agent's manager before it. One invalid item refuses the whole call. " +
+  "When every item changes only model and/or effort, keeping the provider, all are saved at once with no card. " +
+  "Otherwise the whole list goes on ONE card in this chat, which shows each agent and changed field; only a result with status saved means it was saved. " +
+  "A refusal, a decline or an unanswered card changes nothing: say so, and propose again only when the person asks. Only on the person's instruction.",
+  { changes: { type: "array", minItems: 2, maxItems: 50, items: { type: "object", properties: {
+    agent: { type: "string", minLength: 1, description: "The agent to change: its id or name from agent_list." },
+    ...AGENT_FIELDS,
+  }, required: ["agent"], additionalProperties: false } } }, ["changes"], false);
 const AGENT_POLICY_UPDATE = agentTool("policy_update", "Agents mode: propose replacing the shared agent policy, the person's rules that every registered agent's brief starts with, ahead of its own standing instructions and role. Pass the whole new text; \"\" clears it." + AGENT_APPROVAL, {
   policy: { type: "string", maxLength: 4000, description: "The whole new policy text." },
 }, ["policy"], false);
@@ -1740,7 +1751,7 @@ const TEAM_UPDATE = teamTool("update", "Agents mode: propose renaming one peer-h
 }, ["team"]);
 /** An orchestration worker settles its own attempt; who is on the team is not
  *  its call. The host refuses a change from one too. */
-const AGENT_TOOLS = (worker) => (worker ? [AGENT_LIST] : [AGENT_LIST, AGENT_REGISTER, AGENT_UPDATE, AGENT_DELETE, AGENT_POLICY_UPDATE, TEAM_CREATE, TEAM_UPDATE]);
+const AGENT_TOOLS = (worker) => (worker ? [AGENT_LIST] : [AGENT_LIST, AGENT_REGISTER, AGENT_UPDATE, AGENT_UPDATE_MANY, AGENT_DELETE, AGENT_POLICY_UPDATE, TEAM_CREATE, TEAM_UPDATE]);
 /** The hook action a roster tool stands for: an agent tool's name without
  *  its prefix, a team tool's name whole. */
 const agentAction = (name) => (name.startsWith("agent_") ? name.slice(6) : name);
@@ -1771,7 +1782,7 @@ const BASE_SERVER_INSTRUCTIONS =
   "Never make git worktrees; the person does. " +
   "Use orchestration only for explicitly requested multi-agent work or DAGs, or delegation in an agents-mode brief. The master creates one run and a shallow DAG, starts the full ready wave before waiting, and trusts orchestration_snapshot. Astra is reserved for orchestrators. Fable is costly: prefer Sol/Opus/Sonnet for ad-hoc workers; registered Fable assignees run on Fable. A worker settles its exact attempt with orchestration_worker_report. " +
   "A teammate in your agents-mode brief is a peer, not a report: use orchestration_peer_ask for questions or orchestration_peer_request for one bounded job, started at once as asked. " +
-  "For agent, policy or team changes, read agent_list, then propose with agent_register, agent_update, agent_delete, agent_policy_update, team_create or team_update; the person approves on a card. " +
+  "Agent/team changes: agent_list, then agent_register, agent_update, agent_update_many, agent_delete, agent_policy_update, team_create or team_update. A card asks, except for model/effort alone. " +
   "When this chat's access level stops work the person asked for, use request_access with the least level that lets it through; the person decides on a card. " +
   "Request batch cleanup with orchestration_workspace_cleanup_request (finished runs by runIds); the person approves one card. " +
   "Use handover only when asked to pass your task, or when you cannot continue and have said so; never to split work. In a handed-over chat, handover_ask asks the sender and handover_outcome reports done or blocked. " +

@@ -451,6 +451,46 @@ fn save_checked(path: &Path, draft: TeamDraft, expected: Option<i64>) -> Result<
     Ok(saved)
 }
 
+/// What a change of several agents was refused for: the one it names by its
+/// place in the list (none when the store itself could not be read or written),
+/// and why.
+pub type ManyRefused = (Option<usize>, String);
+
+/// What `save_many` would make of `changes`, without writing anything.
+pub fn check_many(
+    path: &Path,
+    changes: &[(TeamDraft, i64)],
+) -> Result<Vec<TeamAgent>, ManyRefused> {
+    let _guard = LOCK.lock().map_err(|e| (None, e.to_string()))?;
+    let mut stored = read(path).map_err(|e| (None, e))?;
+    apply_all(&mut stored, changes)
+}
+
+/// `save_unchanged` for several agents at once: each change is applied in the
+/// order given to one reading of the store, held to every rule and to the
+/// version it was made against, and the store is written once. One refusal
+/// writes nothing.
+pub fn save_many(path: &Path, changes: &[(TeamDraft, i64)]) -> Result<Vec<TeamAgent>, ManyRefused> {
+    let _guard = LOCK.lock().map_err(|e| (None, e.to_string()))?;
+    let mut stored = read(path).map_err(|e| (None, e))?;
+    let saved = apply_all(&mut stored, changes)?;
+    write(path, &stored).map_err(|e| (None, e))?;
+    Ok(saved)
+}
+
+fn apply_all(
+    stored: &mut Stored,
+    changes: &[(TeamDraft, i64)],
+) -> Result<Vec<TeamAgent>, ManyRefused> {
+    changes
+        .iter()
+        .enumerate()
+        .map(|(at, (draft, expected))| {
+            apply(stored, draft.clone(), Some(*expected)).map_err(|e| (Some(at), e))
+        })
+        .collect()
+}
+
 /// One agent added or changed in `stored`, every rule checked. The caller holds
 /// `LOCK` and decides whether the result is written.
 fn apply(

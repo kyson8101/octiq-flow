@@ -10,7 +10,7 @@ Pi (`pi.dev`, `pi` 1.5.x) is launched like Claude and Codex: one long-lived
 The person uses it when a weekly limit is reached, to keep working on Claude
 through the API.
 
-- **Model ids are `<upstream>/<model>`** (`anthropic/claude-opus-5-5`,
+- **Model ids are `<upstream>/<model>`** (`anthropic/claude-opus-5-6`,
   `openai-codex/gpt-5.6-sol`), passed to `--model` as-is; there is never a
   `--provider` pin when a model is named. A bare id means `openai-codex`, and
   `validate_model(Pi)` accepts a bare id only for the Codex family. Models and
