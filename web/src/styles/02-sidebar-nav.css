@@ -1,7 +1,6 @@
 /* ---- Task-oriented chat navigation -----------------------------------
-   Projects are execution context now, not folders in the primary hierarchy.
-   Every row therefore spends its three lines on the task title, the latest
-   agent response, and the project that owns the workspace. */
+   The column, its places, and the marks a chat row is built from. The list
+   itself (sections, project headings, rows) is components/ChatList.css. */
 /* The column runs the full height of the window, so its first row sits level
    with the workspace's top bar (48px plus the same safe-area inset) and names
    the app. Everything under it is spent on chats: the places are one tight
@@ -166,63 +165,6 @@
   padding: 0;
 }
 
-.task-chat-list .chat-row + .chat-row { margin-top: 2px; }
-.task-chat-list .chat {
-  --chat-project-color: var(--fg-3);
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) 34px;
-  align-items: center;
-  background: linear-gradient(
-    108deg,
-    color-mix(in srgb, var(--chat-project-color) 16%, var(--bg-sunken)) 0%,
-    color-mix(in srgb, var(--chat-project-color) 6%, var(--bg-sunken)) 58%,
-    var(--bg-sunken) 100%
-  );
-  transition: background 120ms ease, box-shadow 120ms ease;
-}
-.task-chat-list .chat:hover {
-  background: linear-gradient(
-    108deg,
-    color-mix(in srgb, var(--chat-project-color) 21%, var(--bg-1)) 0%,
-    color-mix(in srgb, var(--chat-project-color) 8%, var(--bg-1)) 62%,
-    var(--bg-1) 100%
-  );
-}
-.task-chat-list .chat.is-on {
-  background: linear-gradient(
-    108deg,
-    color-mix(in srgb, var(--chat-project-color) 26%, var(--bg-1)) 0%,
-    color-mix(in srgb, var(--chat-project-color) 11%, var(--bg-1)) 66%,
-    var(--bg-1) 100%
-  );
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--chat-project-color) 30%, var(--border));
-}
-/* One of this run's workers is on screen: the run's own row keeps the outline
-   without the wash, so you can still see which main chat the task list is. */
-.task-chat-list .chat.is-worker-on {
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--chat-project-color) 30%, var(--border));
-}
-.task-chat-list .chat::after { left: 45px; right: 14px; }
-/* The left gutter holds the tick as well as the state dot now, and holds it at
-   a fixed width whether or not the tick is showing: a control that appears on
-   hover must not be able to move the title it sits beside. */
-/* At least three lines tall, and taller when a run adds its status line: a
-   fixed 78px held four lines (74px) in 62px of room, so they spilled out of
-   both edges and the meta line's chips were cut off at the bottom. */
-.task-chat-list .chat-btn {
-  grid-column: 1;
-  width: 100%;
-  height: auto;
-  min-height: 78px;
-  /* `.sidebar .task-chat-list .chat-btn` in MobileSidebar.css outranks this
-     and carries the same numbers; change both or neither. */
-  padding: 9px 6px 9px 45px;
-}
-.task-chat-list .chat-rename {
-  grid-column: 1 / -1;
-  height: 78px;
-  padding: 0 12px;
-}
 /* The whole cell stays the target — 32px, or 44px for a thumb — but only a
    circle inside it is painted. Filling the cell put a slab against the row's
    right edge, twice the size of the dots it was for. */
@@ -259,62 +201,26 @@
   outline: 2px solid var(--accent);
   outline-offset: -2px;
 }
-.task-chat-list .chat-summary { display: block; }
-.task-chat-list .chat-heading { min-width: 0; }
-.task-chat-list .chat-title {
-  font-size: 13.5px;
-  font-weight: 650;
-  line-height: 20px;
-}
-.task-chat-list .chat-time { margin-left: auto; font-size: 9.5px; }
-.task-chat-list .chat-snippet {
-  height: 18px;
-  margin: 1px 0 0;
-  padding: 0;
-  font-size: 11.5px;
-  line-height: 18px;
-}
-.task-chat-list .chat:hover .chat-snippet,
-.task-chat-list .chat:focus-within .chat-snippet,
-.task-chat-list .chat.is-pinned .chat-snippet { padding-right: 0; }
-.task-chat-list .chat-workflow-status { margin-top: 1px; line-height: 17px; }
-/* Let the metadata line contain the 28px agent avatar and project chips.
-   A fixed text-line height clips the avatar and undercounts the card's room. */
+/* The chips of a chat that works in several projects. A minimum height, so
+   they are never clipped. */
 .chat-meta {
   display: flex;
   align-items: center;
   gap: 8px;
-  min-height: 28px;
+  min-height: 18px;
   height: auto;
-  margin-top: 2px;
+  margin-top: 1px;
   overflow: hidden;
   color: var(--fg-3);
   font-size: 10.5px;
   line-height: 18px;
   white-space: nowrap;
 }
-/* Whoever the chat is with sits at the end of the line, so the agent lines up
-   down the list whatever the projects before it take. */
-.chat-meta > .chat-model { margin-left: auto; }
-.chat-project,
-.chat-model {
-  min-width: 0;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-.chat-project { flex: 1 1 auto; }
-.chat-project-name,
 .chat-model > span {
   min-width: 0;
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
-}
-.chat-model {
-  flex: 0 1 auto;
-  max-width: 46%;
-  color: var(--fg-2);
 }
 
 /* The one mark on the left of a chat row.
@@ -548,9 +454,6 @@
   .sidebar-place { min-height: 40px; }
   .sidebar-collapse { width: 40px; height: 40px; }
   .sidebar .sidebar-section-head .sidebar-filter-trigger { width: auto; height: 36px; }
-  .task-chat-list .chat { grid-template-columns: minmax(0, 1fr) 44px; }
-  .task-chat-list .chat-btn { min-height: 82px; }
-  .task-chat-list .chat-rename { height: 82px; }
   .task-chat-list .chat-actions-trigger { --chat-actions-mark: 32px; }
 }
 

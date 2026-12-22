@@ -6,9 +6,10 @@
 // project (work across several, a discussion with no tasks yet, a project
 // since removed) shares one last-resort group instead of borrowing a project.
 //
-// Only projects with a listed chat get a group, and nothing is sorted here:
-// the list arrives newest first, so the project of the newest chat leads and
-// each group keeps the order its chats came in.
+// Only projects with a listed chat get a group. The groups stand in the
+// person's own project order, never by activity: a chat that answers moves up
+// inside its project, and no project changes place because of it. Each group
+// keeps the order its chats came in (newest first).
 import type { ChatNode } from "./chatTree";
 import { conversationColorProjectId, type ConversationProjectInfo } from "./conversationProjects";
 import { recall, remember } from "./remember";
@@ -28,18 +29,23 @@ export type ChatProjectGroup = {
 export function chatProjectGroups(
   nodes: readonly ChatNode[],
   infoOf: (chat: ChatNode["chat"]) => ConversationProjectInfo,
-  isRegistered: (projectId: string) => boolean,
+  /** The registered projects, in the person's order. */
+  projectIds: readonly string[],
 ): ChatProjectGroup[] | null {
+  const registered = new Set(projectIds);
   const groups = new Map<string, ChatNode[]>();
   for (const node of nodes) {
     const info = infoOf(node.chat);
     if (info.status === "loading") return null;
-    const key = conversationColorProjectId(info, isRegistered) ?? OTHER_CHATS;
+    const key = conversationColorProjectId(info, (id) => registered.has(id)) ?? OTHER_CHATS;
     const group = groups.get(key);
     if (group) group.push(node);
     else groups.set(key, [node]);
   }
-  return [...groups].map(([key, members]) => ({ key, nodes: members }));
+  return [...registered, OTHER_CHATS].flatMap((key) => {
+    const members = groups.get(key);
+    return members ? [{ key, nodes: members }] : [];
+  });
 }
 
 const COLLAPSED_PROJECTS_KEY = "octiq.chat.collapsed-projects";

@@ -16,12 +16,14 @@ const none = (status: "discussion" | "loading"): ConversationProjectInfo =>
   ({ status, destinations: [], taskCount: 0, unknownTaskCount: 0 });
 
 const group = (infos: Record<string, ConversationProjectInfo>) =>
-  chatProjectGroups(Object.keys(infos).map(node), (chat) => infos[chat.id], (id) => id !== "removed")
+  chatProjectGroups(Object.keys(infos).map(node), (chat) => infos[chat.id], ["p1", "p2", "p3"])
     ?.map(({ key, nodes }) => [key, nodes.map((item) => item.chat.id)]) ?? null;
 
 describe("chatProjectGroups", () => {
-  it("leads with the newest chat's project and keeps each group's order", () => {
-    expect(group({ a: home("p2"), b: home("p1"), c: home("p2") })).toEqual([["p2", ["a", "c"]], ["p1", ["b"]]]);
+  it("keeps the person's project order whichever chat is newest, and each group's own order", () => {
+    const settled = [["p1", ["b"]], ["p2", ["a", "c"]], [OTHER_CHATS, ["x"]]];
+    expect(group({ x: home("removed"), a: home("p2"), b: home("p1"), c: home("p2") })).toEqual(settled);
+    expect(group({ b: home("p1"), a: home("p2"), c: home("p2"), x: home("removed") })).toEqual(settled);
   });
 
   it("lists a coordinator where its tasks run, and beside no project when that is not one known project", () => {

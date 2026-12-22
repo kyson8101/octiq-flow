@@ -40,6 +40,7 @@ import { useDonePush, useKeptRows, type PushPhase } from "../lib/donePush";
 import { DonePushRobot } from "./DonePushRobot";
 import { Arrive } from "./Arrive";
 import "./MobileSidebar.css";
+import "./ChatList.css";
 import { AppearanceToggle } from "./AppearanceToggle";
 import "./SidebarArchive.css";
 
@@ -264,7 +265,7 @@ export function Sidebar({
   // Archived workers stay one flat list, and so does everything until every
   // listed chat's project is known.
   const groups = showArchived || !projectsReady ? null
-    : chatProjectGroups(recentNodes, projectInfoOf, (id) => projectById.has(id));
+    : chatProjectGroups(recentNodes, projectInfoOf, knownProjects.map((project) => project.id));
   // A chat that answers goes to the top of its list and the rows it passed
   // drop by one: each of them moves there (`lib/rowMotion`). Only the listed
   // rows; a chat's own task chats move with the row that holds them. A
@@ -381,8 +382,16 @@ export function Sidebar({
     const workflowLabel = workflowLine?.text ?? null;
     const branch = projectInfo.status === "home" ? (attempt?.branch || (parent ? "" : branches[chat.projectId])) : "";
     const projectContext = branch ? `${projectName} | ${branch}` : projectName;
-    // Under its own project's heading the row does not repeat the name.
-    const projectText = groupKey === chat.projectId ? branch : projectContext;
+    // A row whose heading already names its one project has no project line.
+    const headingSaysProject = groupKey !== undefined && groupKey === (projectInfo.status === "home" ? projectInfo.homeProjectId
+      : projectInfo.destinations.length === 1 ? projectInfo.destinations[0].projectId : undefined);
+    // What a row no heading speaks for says of its project, at the head of its
+    // second line. A project that is gone has the "?" tile and says no more.
+    const where = headingSaysProject ? null
+      : projectInfo.status === "home" ? project?.name ?? null
+      : projectInfo.status === "discussion" ? "Discussion"
+      : projectInfo.status === "unknown" ? "Project unknown"
+      : projectInfo.status === "loading" ? "Projects loading…" : null;
     const model = modelFromId(chat.modelId ?? null);
     // Agents mode: a chat handed to a registered agent is named for the agent,
     // not the model it runs on; the model stays in the tooltip.
@@ -451,23 +460,21 @@ export function Sidebar({
               }}>
               <span className="chat-summary">
                 <span className="chat-heading">
-                  {unread && <span className="chat-unread-dot" aria-hidden="true" />}
                   <span className="chat-title">{chat.title}</span>
+                  {unread && <span className="chat-unread-dot" aria-hidden="true" />}
                   <time className="chat-time" dateTime={new Date(chat.updatedAt).toISOString()} title={new Date(chat.updatedAt).toLocaleString()}>{chatTime(chat.updatedAt)}</time>
                 </span>
-                <span className="chat-snippet">{plainSnippet(snippet)}</span>
-                {/* The ledger answers after the list does, so this line turns
-                    up under a row already drawn: it opens its own height. */}
-                <Arrive inline when={!!workflowLabel}>
-                  <span className="chat-workflow-status" data-tone={workflowLine?.tone ?? undefined} title={workflowLabel ?? undefined}>{workflowLabel}</span>
-                </Arrive>
-                <span className="chat-meta">
-                  {projectInfo.status === "home" ? !!projectText && <span className="chat-project">
-                    <span className="chat-project-name" title={projectContext}>{projectText}</span>
-                  </span> : <ConversationProjects info={projectInfo} projects={knownProjects} taskCount={!run} />}
+                {/* One second line, always: where (only with no heading to say
+                    it), then the run's status when a run speaks for the row,
+                    else the reply; then whoever the chat is with. */}
+                <span className="chat-line">
+                  {where && <span className="chat-where" title={projectContext}>{where}</span>}
+                  {workflowLabel
+                    ? <span key="status" className="chat-workflow-status" data-tone={workflowLine?.tone ?? undefined} title={workflowLabel}>{workflowLabel}</span>
+                    : <span key="snippet" className="chat-snippet">{plainSnippet(snippet)}</span>}
                   {persona ? (
                     <span className="chat-model chat-persona" title={`${persona.name}${model ? ` · ${model.name} ${model.model}` : ""}`}>
-                      <AgentAvatar name={persona.name} avatar={persona.avatar} id={persona.id ?? persona.name} size={28} removed={persona.removed} decorative />
+                      <AgentAvatar name={persona.name} avatar={persona.avatar} id={persona.id ?? persona.name} size={14} removed={persona.removed} decorative />
                       <span>{persona.name}</span>
                     </span>
                   ) : model && (
@@ -477,11 +484,16 @@ export function Sidebar({
                     </span>
                   )}
                 </span>
+                {!headingSaysProject && projectInfo.status === "projects" && <span className="chat-meta">
+                  <ConversationProjects info={projectInfo} projects={knownProjects} taskCount={!run} />
+                </span>}
               </span>
             </ChatPreviewButton>
           )}
           <Arrive when={renaming !== chat.id && pending.length > 0} className="chat-pending-slot">
             <PendingActionBadge className="chat-pending" actions={pending} subject={chat.title} />
+            {/* What the second line said, beside the badge that took its place. */}
+            <span className="chat-pending-rest" data-tone={workflowLine?.tone ?? undefined} aria-hidden="true">{workflowLabel ?? plainSnippet(snippet)}</span>
           </Arrive>
 
           {/* One slot on the left, answering three questions at once: whose
@@ -599,7 +611,7 @@ export function Sidebar({
     const listId = `chat-group-${key || "other"}`;
     return <div className="chat-group" key={key}>
       <ChatProjectGroupHead groupKey={key} name={key === OTHER_CHATS ? "Other chats" : project?.name ?? "Unknown project"}
-        color={project && projectColor(project)} count={nodes.length} open={open} listId={listId}
+        color={project && projectColor(project)} branch={branches[key]} count={nodes.length} open={open} listId={listId}
         hidden={open ? NOTHING_HIDDEN : hiddenIn(nodes)} onToggle={() => toggleProject(key)} />
       <ul id={listId} className="chat-list task-chat-list" hidden={!open}>
         {open && nodes.map((node) => renderChat(node, key))}
@@ -691,7 +703,9 @@ export function Sidebar({
                   items={recentMenu} />
               </div>
               {recentNodes.length === 0 ? emptyRecent() : groups ? groups.map(renderGroup)
-                : <ul className="chat-list task-chat-list">{recentNodes.map((node) => renderChat(node))}</ul>}
+                // Flat because the groups are on their way: a row drawn as it
+                // will be under its heading does not change height then.
+                : <ul className="chat-list task-chat-list">{recentNodes.map((node) => renderChat(node, showArchived ? undefined : node.chat.projectId))}</ul>}
             </section>
           </div>
         ) : (

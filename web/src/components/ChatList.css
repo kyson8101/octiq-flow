@@ -1,0 +1,408 @@
+/* The chat list: sections, project headings, rows.
+   ------------------------------------------------------------------
+   Quiet list, loud exceptions. A row at rest is ink on the column's own
+   ground: no card, no wash. Colour is spent only on what differs — the
+   project's logo, the open chat, work in flight, and what waits on the
+   person. Every row is two lines and one height; nothing a row can say adds
+   a line except the badge for what waits on the person (4px) and the chips
+   of a chat that works in several projects.
+
+   Loaded after MobileSidebar.css. Every selector starts `.sidebar` so it
+   outranks the base row rules in 12-sidebar-legacy.css. The logo's ring,
+   tick and pin are drawn in 02-sidebar-nav.css. */
+
+/* ---- Sections: Pinned, Recent ---------------------------------------- */
+.sidebar .task-chat-content { padding: 4px 6px 12px; }
+.sidebar .sidebar-chat-section + .sidebar-chat-section { margin-top: 8px; }
+.sidebar .sidebar-section-heading {
+  margin: 0 9px;
+  color: var(--fg-3);
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 26px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+.sidebar .sidebar-section-head { margin: 0; }
+
+/* ---- A project's heading --------------------------------------------- */
+/* The order of the groups is the person's own and says nothing of recency,
+   so a heading carries no time and no "new" mark: name, branch, count. What
+   is happening inside is said by the rows, or by the heading once folded. */
+.sidebar .chat-group + .chat-group { margin-top: 4px; }
+.sidebar .chat-group-head {
+  --chat-project-color: var(--fg-3);
+  position: sticky;
+  /* Over the scroller's own 4px of padding: at 0 it sticks under it, and the
+     rows show through the gap above. */
+  top: -4px;
+  z-index: 3;
+  margin: 0;
+  background: var(--bg-sunken);
+  font: inherit;
+}
+.sidebar .chat-group-toggle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+  min-height: 28px;
+  padding: 0 8px 0 9px;
+  border: 0;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--fg-1);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  transition: background-color 140ms ease-out, color 140ms ease-out;
+}
+.sidebar .chat-group-toggle[aria-expanded="false"] { color: var(--fg-2); }
+@media (hover: hover) {
+  .sidebar .chat-group-toggle:hover { background: var(--bg-1); color: var(--fg-0); }
+}
+.sidebar .chat-group-toggle:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+/* The chevron is the project's colour: the heading's one mark of identity,
+   with no dot beside it. */
+.sidebar .chat-group-chevron {
+  flex: none;
+  margin: 0 1px;
+  color: color-mix(in srgb, var(--chat-project-color) 72%, var(--fg-2));
+  transition: transform 160ms ease-out;
+}
+.sidebar .chat-group-toggle[aria-expanded="true"] .chat-group-chevron { transform: rotate(90deg); }
+/* Name and branch share one clipped line of a wrapping box. The branch asks
+   for 64px at least: with less than that left beside the name it wraps to a
+   second line nobody sees, so it is there whole, cut with an ellipsis, or
+   not at all, and never a stray icon. The name is never cut for it. */
+.sidebar .chat-group-label {
+  display: flex;
+  flex: 1 1 auto;
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: 6px;
+  min-width: 0;
+  height: 18px;
+  overflow: hidden;
+  line-height: 18px;
+}
+.sidebar .chat-group-name { flex: 0 1 auto; min-width: 0; max-width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.sidebar .chat-group-branch {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex: 1 1 64px;
+  min-width: 0;
+  height: 18px;
+  overflow: hidden;
+  color: var(--fg-3);
+  font-family: var(--mono);
+  font-size: 10.5px;
+  font-weight: 400;
+  white-space: nowrap;
+}
+.sidebar .chat-group-branch svg { flex: none; }
+.sidebar .chat-group-branch span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.sidebar .chat-group-end { display: inline-flex; align-items: center; flex: none; gap: 8px; }
+.sidebar .chat-group-fact {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--fg-1);
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+/* What waits on the person is the one fact with a word and a tint. */
+.sidebar .chat-group-fact.is-waiting {
+  height: 18px;
+  padding: 0 7px;
+  border: 1px solid color-mix(in srgb, var(--decide) 44%, var(--border));
+  border-radius: var(--r-pill, 999px);
+  background: color-mix(in srgb, var(--decide) 12%, transparent);
+  color: var(--decide);
+}
+/* The other two echo the rows' own marks: the ring round a logo, the dot. */
+.sidebar .chat-group-fact.is-working i { width: 9px; height: 9px; border: 1.5px solid var(--ok); border-radius: 3px; }
+.sidebar .chat-group-fact.is-unread i { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
+.sidebar .chat-group-count {
+  min-width: 14px;
+  color: var(--fg-3);
+  font-size: 11px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+/* ---- A row ------------------------------------------------------------ */
+.sidebar .task-chat-list .chat-row + .chat-row { margin-top: 1px; }
+.sidebar .task-chat-list .chat {
+  --chat-project-color: var(--fg-3);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: center;
+  border-radius: var(--r-sm);
+  background: transparent;
+  transition: background-color 140ms ease-out, box-shadow 140ms ease-out;
+}
+.sidebar .task-chat-list .chat:hover { background: transparent; }
+@media (hover: hover) {
+  .sidebar .task-chat-list .chat:hover { background: var(--bg-1); }
+}
+/* The open chat: the project's colour as a tint, never a fill. */
+.sidebar .task-chat-list .chat.is-on,
+.sidebar .task-chat-list .chat.is-on:hover {
+  background: color-mix(in srgb, var(--chat-project-color) 13%, var(--bg-1));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--chat-project-color) 28%, var(--border));
+}
+.sidebar .task-chat-list .chat.is-worker-on {
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--chat-project-color) 28%, var(--border));
+}
+
+/* 5 + 18 + 16 + 5 = 44. */
+.sidebar .task-chat-list .chat-btn {
+  grid-column: 1;
+  display: block;
+  width: 100%;
+  height: auto;
+  min-height: 44px;
+  padding: 5px 8px 5px 45px;
+  transition:
+    opacity 160ms ease-out,
+    min-height var(--enter-reveal-duration) var(--enter-ease),
+    padding-bottom var(--enter-reveal-duration) var(--enter-ease);
+}
+.sidebar .task-chat-list .chat-rename { grid-column: 1 / -1; height: 44px; padding: 0 8px 0 45px; }
+.sidebar .task-chat-list .chat-summary { display: block; }
+
+.sidebar .task-chat-list .chat-heading { display: flex; align-items: center; gap: 6px; min-width: 0; height: 18px; }
+.sidebar .task-chat-list .chat-title {
+  flex: 1 1 auto;
+  color: var(--fg-1);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 18px;
+  letter-spacing: -0.003em;
+}
+.sidebar .task-chat-list .chat.is-on .chat-title { color: var(--fg-0); }
+/* Unread is weight and a dot at the END of the line: the titles keep one
+   left edge down the list. */
+.sidebar .task-chat-list .chat.is-unread .chat-title { color: var(--fg-0); font-weight: 650; }
+.sidebar .task-chat-list .chat-unread-dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
+.sidebar .task-chat-list .chat-time {
+  flex: none;
+  min-width: 28px;
+  margin-left: 0;
+  color: var(--fg-3);
+  font-size: 10.5px;
+  line-height: 18px;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  transition: opacity 120ms ease-out;
+}
+.sidebar .task-chat-list .chat.is-unread .chat-time { color: var(--fg-1); }
+
+.sidebar .task-chat-list .chat-line { display: flex; align-items: center; gap: 6px; min-width: 0; height: 16px; }
+.sidebar .task-chat-list .chat-snippet,
+.sidebar .task-chat-list .chat-workflow-status {
+  display: block;
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 16px;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  font-size: 11.5px;
+  line-height: 16px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.sidebar .task-chat-list .chat-snippet { color: var(--fg-2); }
+/* The status takes the reply's place when a run starts to speak for the row:
+   it fades in where the reply was, and the row's height does not change. */
+.sidebar .task-chat-list .chat-workflow-status { font-weight: 500; animation: enter-fade var(--enter-duration) var(--enter-ease); }
+/* The ring says working. The words stay the colour of words. */
+.sidebar .task-chat-list .chat.is-busy .chat-snippet { color: var(--fg-2); }
+.sidebar .task-chat-list .chat.is-busy .chat-time { color: var(--fg-3); }
+.sidebar .task-chat-list .chat:hover .chat-snippet,
+.sidebar .task-chat-list .chat:focus-within .chat-snippet,
+.sidebar .task-chat-list .chat.is-pinned .chat-snippet { padding-right: 0; }
+/* The project, only where no heading names it. */
+.sidebar .task-chat-list .chat-where {
+  flex: none;
+  max-width: 34%;
+  overflow: hidden;
+  color: color-mix(in srgb, var(--chat-project-color) 38%, var(--fg-2));
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 16px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.sidebar .task-chat-list .chat-where + .chat-snippet::before,
+.sidebar .task-chat-list .chat-where + .chat-workflow-status::before {
+  content: "\00b7";
+  margin-right: 6px;
+  color: var(--fg-3);
+  font-weight: 400;
+}
+.sidebar .task-chat-list .chat-model {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  gap: 4px;
+  max-width: 38%;
+  color: var(--fg-3);
+  font-size: 10.5px;
+  line-height: 16px;
+  white-space: nowrap;
+}
+.sidebar .task-chat-list .chat-meta { min-height: 18px; margin-top: 2px; }
+
+/* The logo keeps to the row's two lines: a row that grows (the badge, the
+   agents line under it) grows below the logo, not round it. (44 - 30) / 2. */
+.sidebar .task-chat-list .chat-badge { top: 7px; transform: none; }
+
+/* What waits on the person takes the second line: the badge, then what the
+   line said. Laid over the line it replaces, so the row grows by 4px for the
+   badge's height and by nothing else. Only the badge takes a press. */
+.sidebar .task-chat-list .chat.has-pending .chat-btn { min-height: 48px; padding-bottom: 9px; }
+.sidebar .task-chat-list .chat.has-pending .chat-line { visibility: hidden; }
+.sidebar .task-chat-list .chat-pending-slot {
+  position: absolute;
+  top: 24px;
+  left: 45px;
+  right: 8px;
+  grid-area: auto;
+  max-width: none;
+  pointer-events: none;
+}
+.sidebar .task-chat-list .chat-pending-slot > .arrive-body { display: flex; align-items: center; gap: 7px; min-width: 0; }
+.sidebar .task-chat-list .chat-pending {
+  position: relative;
+  flex: none;
+  height: 20px;
+  margin: 0;
+  padding: 0 8px 0 6px;
+  font-size: 10.5px;
+  line-height: 18px;
+  pointer-events: auto;
+}
+.sidebar .task-chat-list .chat-pending-rest {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--fg-3);
+  font-size: 11.5px;
+  line-height: 20px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.sidebar .task-chat-list .chat-pending-rest[data-tone="danger"] { color: var(--danger); }
+
+/* The "⋯" menu. On a phone it has its own 44px column, as before. With a
+   mouse it takes the time's place while the row is pointed at, focused by
+   keyboard, or its menu is open: the time keeps its box, so nothing moves. */
+.sidebar .task-chat-list .chat-actions-trigger { color: var(--fg-2); }
+@media (min-width: 860px) and (hover: hover) and (pointer: fine) {
+  .sidebar .task-chat-list .chat-actions-trigger {
+    --chat-actions-mark: 22px;
+    position: absolute;
+    top: 2px;
+    right: 4px;
+    width: 30px;
+    height: 24px;
+    grid-area: auto;
+    opacity: 0;
+    transition: opacity 120ms ease-out;
+  }
+  .sidebar .task-chat-list .chat-actions-trigger::before { width: 28px; height: 20px; border-radius: 6px; }
+  .sidebar .task-chat-list .chat:hover > .chat-actions-trigger,
+  .sidebar .task-chat-list .chat:has(> :focus-visible) > .chat-actions-trigger,
+  .sidebar .task-chat-list .chat.is-going > .chat-actions-trigger,
+  .sidebar .task-chat-list .chat-actions-trigger[aria-expanded="true"] { opacity: 1; }
+  .sidebar .task-chat-list .chat:hover > .chat-btn .chat-time,
+  .sidebar .task-chat-list .chat:has(> :focus-visible) > .chat-btn .chat-time,
+  .sidebar .task-chat-list .chat.is-going > .chat-btn .chat-time,
+  .sidebar .task-chat-list .chat:has(> .chat-actions-trigger[aria-expanded="true"]) > .chat-btn .chat-time { opacity: 0; }
+}
+
+/* Under "Pinned" the pin says nothing the heading has not. */
+.sidebar .sidebar-chat-section[aria-labelledby="sidebar-pinned-heading"] > .chat-list > .chat-row > .chat-row-content > .chat > .chat-badge > .chat-badge-pin { display: none; }
+
+/* A chat's own agents: a slim line under it, lined up with the title. */
+.sidebar .chat-children-toggle {
+  grid-column: 1 / -1;
+  gap: 5px;
+  min-height: 22px;
+  margin: 0 4px 3px 39px;
+  padding: 0 6px;
+  border-radius: 6px;
+  color: var(--fg-3);
+  font-size: 10.5px;
+  transition: background-color 140ms ease-out, color 140ms ease-out;
+}
+.sidebar .chat-children-toggle svg { width: 10px; height: 10px; transition: transform 160ms ease-out; }
+.sidebar .chat-children { margin: 1px 0 4px 21px; padding: 0 0 0 5px; border-left: 1px solid var(--border); }
+
+/* ---- Phone, and any thumb -------------------------------------------- */
+/* Here the whole column scrolls, and its scroller has no padding to cover. */
+@media (max-width: 859.98px) {
+  .sidebar .chat-group-head { top: 0; }
+}
+@media (max-width: 859.98px), (pointer: coarse) {
+  .sidebar .sidebar-section-heading { line-height: 30px; font-size: 11px; }
+  .sidebar .chat-group-toggle { min-height: 44px; font-size: 13.5px; gap: 7px; }
+  .sidebar .chat-group-label, .sidebar .chat-group-branch { height: 20px; line-height: 20px; }
+  .sidebar .chat-group-branch { font-size: 11.5px; }
+  .sidebar .chat-group-fact, .sidebar .chat-group-count { font-size: 12px; }
+  .sidebar .chat-group-fact.is-waiting { height: 22px; padding: 0 9px; }
+
+  /* 6 + 20 + 18 + 6 = 50. */
+  .sidebar .task-chat-list .chat { grid-template-columns: minmax(0, 1fr) 44px; }
+  .sidebar .task-chat-list .chat-btn { min-height: 50px; padding: 6px 0 6px 54px; }
+  .sidebar .task-chat-list .chat-rename { height: 50px; padding-left: 54px; }
+  .sidebar .task-chat-list .chat-heading { height: 20px; }
+  .sidebar .task-chat-list .chat-title { font-size: 15px; line-height: 20px; }
+  .sidebar .task-chat-list .chat-time { font-size: 11.5px; line-height: 20px; }
+  .sidebar .task-chat-list .chat-line { height: 18px; }
+  .sidebar .task-chat-list .chat-snippet,
+  .sidebar .task-chat-list .chat-workflow-status,
+  .sidebar .task-chat-list .chat-where { height: 18px; font-size: 13px; line-height: 18px; }
+  .sidebar .task-chat-list .chat-model { font-size: 11.5px; line-height: 18px; }
+
+  /* The logo is a 44px target; the ring and the logo keep their size in it. */
+  .sidebar .task-chat-list .chat-badge { top: 3px; left: 4px; width: 44px; height: 44px; }
+  .sidebar .chat-badge-ring { inset: 6px; }
+  .sidebar .chat-badge-check { right: 3px; bottom: 3px; }
+  .sidebar .chat-badge-pin { right: 2px; top: 2px; }
+
+  /* 6 + 20 + 2 + 26 + 6 = 60. The badge is drawn 26px tall and takes a
+     press over 44px, none of it outside its own row. */
+  .sidebar .task-chat-list .chat.has-pending .chat-btn { min-height: 60px; padding-bottom: 16px; }
+  .sidebar .task-chat-list .chat-pending-slot { top: 28px; left: 54px; right: 48px; }
+  .sidebar .task-chat-list .chat-pending { height: 26px; margin: 0; padding: 0 10px 0 8px; font-size: 12px; line-height: 24px; }
+  .sidebar .task-chat-list .chat-pending::after { content: ""; position: absolute; inset: -12px -4px -6px; }
+  .sidebar .task-chat-list .chat-pending-rest { font-size: 13px; line-height: 26px; }
+
+  /* Drawn 36px tall, pressed over 44. */
+  .sidebar .chat-children-toggle { position: relative; min-height: 36px; margin-left: 48px; font-size: 12px; }
+  .sidebar .chat-children-toggle::after { content: ""; position: absolute; inset: -4px 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sidebar .task-chat-list .chat-workflow-status { animation: none; }
+  .sidebar .chat-group-toggle,
+  .sidebar .chat-group-chevron,
+  .sidebar .task-chat-list .chat,
+  .sidebar .task-chat-list .chat-btn,
+  .sidebar .task-chat-list .chat-time,
+  .sidebar .task-chat-list .chat-actions-trigger,
+  .sidebar .chat-children-toggle,
+  .sidebar .chat-children-toggle svg { transition: none; }
+}
