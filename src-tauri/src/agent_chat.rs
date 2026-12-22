@@ -1097,6 +1097,8 @@ pub struct ChatManager {
     pub(crate) orchestrations: Arc<crate::orchestration::OrchestrationStore>,
     pub(crate) questions: Arc<crate::question_store::QuestionStore>,
     pub(crate) auto_resumes: crate::auto_resume::Store,
+    /// One-shot turns agents scheduled for their own chats.
+    pub(crate) scheduled: crate::scheduled_turns::Store,
     sessions: Mutex<HashMap<String, Arc<Mutex<ChatSession>>>>,
     /// Every worker's capacity lease outlives removal from `sessions`: kill is
     /// asynchronous. Retain the child until the worker reaper observes exit.
@@ -1405,12 +1407,14 @@ impl ChatManager {
         let background_path = path.with_file_name("background-tasks.json");
         let usage_path = path.with_file_name("agent-usage.json");
         let jobs_path = path.with_file_name("jobs.json");
+        let scheduled_path = path.with_file_name("scheduled-turns.json");
         Self {
             background: crate::background_tasks::Store::load(background_path),
             jobs: crate::chat_jobs::Store::load(jobs_path),
             usage: crate::agent_usage::Store::load(usage_path),
             questions: Arc::new(crate::question_store::QuestionStore::load(path)),
             auto_resumes: crate::auto_resume::Store::load(auto_resume_path),
+            scheduled: crate::scheduled_turns::Store::load(scheduled_path),
             ..Self::default()
         }
     }
@@ -2935,6 +2939,9 @@ pub(crate) fn settle_owed(manager: &ChatManager) -> Vec<&'static str> {
     if settle_cancelled_resumes(manager).is_err() {
         owed.push(crate::auto_resume::OWED);
     }
+    if manager.scheduled.settle().is_err() {
+        owed.push(crate::scheduled_turns::OWED);
+    }
     if manager.questions.settle().is_err() {
         owed.push(crate::question_store::OWED);
     }
@@ -2958,6 +2965,9 @@ pub(crate) fn owed(manager: &ChatManager) -> Vec<&'static str> {
     let mut owed = Vec::new();
     if manager.auto_resumes.owes() {
         owed.push(crate::auto_resume::OWED);
+    }
+    if manager.scheduled.owes() {
+        owed.push(crate::scheduled_turns::OWED);
     }
     if manager.questions.owes() {
         owed.push(crate::question_store::OWED);
@@ -6060,6 +6070,9 @@ fn require_scheduled_turn(
             return Err("The auto-resume was cancelled.".into());
         }
     }
+    if let Some(id) = turn_id {
+        scheduled_delivery::require_pending(manager, key, id)?;
+    }
     Ok(())
 }
 
@@ -7804,6 +7817,7 @@ fn close_completed(
         done_at
     };
     cancel_auto_resume(manager, key, "cancelled when the chat completed");
+    cancel_scheduled_turns(manager, key, "the chat was completed");
     // Its `octiq-job` wrappers end with it: a dev server or watcher it left
     // running would otherwise outlive the chat and every restart after it.
     manager.jobs.stop_chat(key, JOBS_STOPPED_ON_COMPLETE);
@@ -7872,6 +7886,11 @@ pub use ending::*;
 
 mod resume_schedule;
 pub use resume_schedule::*;
+
+mod scheduled_delivery;
+pub(crate) use scheduled_delivery::{
+    cancel_scheduled_turn, cancel_scheduled_turns, scheduled_turn_call, sweep_scheduled_turns,
+};
 
 mod access;
 pub use access::*;

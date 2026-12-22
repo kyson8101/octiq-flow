@@ -71,6 +71,10 @@ pub const HOST_BOOKKEEPING: &[&str] = &[
     "orchestration_peer_ask",
     "orchestration_peer_request",
     "set_chat_title",
+    // A chat's own one-shot turns: no card, and only ever for the caller.
+    "schedule_turn",
+    "schedule_list",
+    "schedule_cancel",
     "ask_user",
     "feedback_submit",
     "feedback_update",

@@ -2219,6 +2219,7 @@ fn worker_chat_mutations_are_rejected_before_any_side_effect() {
         "chat_restart",
         "chat_forget",
         "chat_index_remove",
+        "scheduled_turn_cancel",
     ];
     for key in [&worker.worker_chat_key, "chat:orch-not-yet-loaded"] {
         for command in commands {

@@ -367,3 +367,48 @@
 @keyframes runtime-row-in { from { opacity: 0; transform: translateY(2px); } }
 .runtime-row { animation: runtime-row-in 180ms ease-out; }
 @media (prefers-reduced-motion: reduce) { .runtime-row { animation: none; } }
+
+/* ---- Scheduled turns ------------------------------------------------------
+   One row per turn the agent set for later. Neutral: nothing is wrong and
+   nothing runs. Cancel is a word, and never gives way to the message. */
+
+.scheduled-row + .scheduled-row { border-top: 1px solid var(--status-rule); }
+.scheduled-row { animation: status-row-in 180ms ease-out; }
+.scheduled-row .status-row-label { flex: 0 0 auto; font-variant-numeric: tabular-nums; }
+.scheduled-row .status-row-icon { color: var(--fg-3); }
+.scheduled-cancel {
+  flex: 0 0 auto;
+  min-height: 22px;
+  padding: 1px 9px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--fg-1);
+  font: inherit;
+  font-size: 12px;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 130ms ease-out, color 130ms ease-out;
+}
+.scheduled-cancel:hover:not([aria-disabled="true"]) { background: var(--bg-2); color: var(--fg-0); }
+.scheduled-cancel[aria-disabled="true"] { opacity: 0.55; cursor: wait; }
+.scheduled-cancel:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+@media (max-width: 859.98px), (any-pointer: coarse) {
+  .scheduled-cancel { min-height: 44px; min-width: 44px; }
+  .scheduled-row > .status-row { min-height: 44px; }
+}
+.scheduled-row-state { flex: 0 0 auto; color: var(--fg-3); font-size: 12px; }
+.scheduled-row-refusal {
+  margin: 0;
+  padding: 0 0 6px calc(var(--status-icon) + var(--status-gap));
+  color: var(--fg-1);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.scheduled-row-panel p { white-space: pre-wrap; }
+.scheduled-row-panel { max-height: min(32vh, 260px); overflow-y: auto; }
+
+@media (prefers-reduced-motion: reduce) {
+  .scheduled-row { animation: none; }
+  .scheduled-cancel { transition: none; }
+}

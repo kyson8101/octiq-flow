@@ -1128,6 +1128,18 @@ function reduceEvent(state: ChatState, raw: unknown, now: number, source: "live"
     return { ...state, notices: [...state.notices, message].slice(-8) };
   }
 
+  // A turn the agent scheduled that will not be sent: the host's sentence
+  // says which and why, once.
+  if (type === "octiq_scheduled_turn_cancelled" || type === "octiq_scheduled_turn_failed") {
+    const text = asStr(e.text);
+    const id = `scheduled-${asStr(e.id)}`;
+    if (!text || state.messages.some((m) => m.id === id)) return state;
+    return {
+      ...state,
+      messages: [...state.messages, { id, role: "assistant", blocks: [{ kind: "notice", text }], streaming: false }],
+    };
+  }
+
   if (type === "octiq_auto_resume_cancelled") {
     const id = asStr(e.id);
     if (!state.autoResume || (id && state.autoResume.id !== id)) return state;

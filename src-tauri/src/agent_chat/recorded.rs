@@ -72,6 +72,27 @@ pub(crate) fn settings(
     projects: &crate::workspaces::WorkspaceState,
     key: &str,
 ) -> Result<Recorded, String> {
+    read(chats, projects, key, false)
+}
+
+/// As [`settings`], for a start whose caller has no page to hand the history
+/// over: a plain chat whose model changed is not refused, because the start
+/// hands such a chat its own record when nothing can be resumed. A lead thread
+/// gets no such handoff, so it is refused as before.
+pub(crate) fn settings_handing_history(
+    chats: &ChatManager,
+    projects: &crate::workspaces::WorkspaceState,
+    key: &str,
+) -> Result<Recorded, String> {
+    read(chats, projects, key, !crate::lead_threads::is_key(key))
+}
+
+fn read(
+    chats: &ChatManager,
+    projects: &crate::workspaces::WorkspaceState,
+    key: &str,
+    hands_history: bool,
+) -> Result<Recorded, String> {
     let missing = |what: &str| format!("The server has no record of this chat's {what}. {OPEN_IT}");
     crate::profile::available()?;
     let id = key
@@ -121,6 +142,7 @@ pub(crate) fn settings(
     let resume = match &last {
         Some(last) if last.agent == agent => last.session_id.clone(),
         // Another provider's session cannot be resumed.
+        Some(last) if last.agent != agent && !registered && hands_history => None,
         Some(_) if !registered => return Err(model_changed()),
         _ => row.session_id.clone(),
     };
@@ -131,7 +153,12 @@ pub(crate) fn settings(
     // A change of provider also leaves no last start and no session (the
     // retarget drops both). A live process takes the words as they are, and a
     // registered chat's start hands over its history itself.
-    if resume.is_none() && !registered && !chats.has_process(key) && has_history(key)? {
+    if resume.is_none()
+        && !registered
+        && !hands_history
+        && !chats.has_process(key)
+        && has_history(key)?
+    {
         return Err(model_changed());
     }
 

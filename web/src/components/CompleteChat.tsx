@@ -10,6 +10,7 @@
 // a new message reopens the chat, and the wrap-up can be taken back from its
 // own queued bubble. So it is drawn in the decision colour, compact, with the
 // steps the agent is asked behind one disclosure.
+import { ClockIcon } from "./TaskMeter";
 import { ActionIcon } from "./ActionIcon";
 import { useEffect, useRef, useState } from "react";
 import { bridge } from "../lib/bridge";
@@ -258,19 +259,19 @@ export function ChatCompletionLine({
  *  disclosure that says how much is there. */
 export function WrapUpNote({ label, detail, text, mark = "complete" }: {
   label: string; detail: string; text: string;
-  mark?: "complete" | "job";
+  mark?: "complete" | "job" | "scheduled";
 }) {
   const lines = text.split("\n").filter((line) => line.trim()).length;
   return (
     <div className="wrap-up-note" data-mark={mark}>
       <span className="wrap-up-note-head">
-        <span className="wrap-up-note-mark" aria-hidden="true">{mark === "job" ? <JobIcon size={13} /> : <CompleteIcon size={13} />}</span>
+        <span className="wrap-up-note-mark" aria-hidden="true">{mark === "job" ? <JobIcon size={13} /> : mark === "scheduled" ? <ClockIcon /> : <CompleteIcon size={13} />}</span>
         <span className="wrap-up-note-label">{label}</span>
         {detail && <span className="wrap-up-note-detail">{detail}</span>}
       </span>
       {lines > 0 && (
         <details className="wrap-up-note-text">
-          <summary>{mark === "job" ? "What the agent was told" : "What the agent is asked"} · {lines} {lines === 1 ? "line" : "lines"}</summary>
+          <summary>{mark === "complete" ? "What the agent is asked" : "What the agent was told"} · {lines} {lines === 1 ? "line" : "lines"}</summary>
           <p>{text}</p>
         </details>
       )}

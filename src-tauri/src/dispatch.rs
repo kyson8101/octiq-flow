@@ -52,6 +52,11 @@ pub struct Services {
     pub handovers: crate::handover::Wiring,
 }
 
+/// The schedule lives in the profile folder itself, not beside the chats.
+fn scheduled_turns_at_profile() -> crate::scheduled_turns::Store {
+    crate::scheduled_turns::Store::load(crate::profile::profile_dir().join("scheduled-turns.json"))
+}
+
 impl Services {
     /// Load state from disk, as the app does at startup.
     pub fn load() -> Self {
@@ -69,6 +74,7 @@ impl Services {
         crate::push::route_workers_through(orchestrations.clone());
         let mut chats = ChatManager::with_saved_questions(question_path);
         chats.orchestrations = orchestrations.clone();
+        chats.scheduled = scheduled_turns_at_profile();
         let chats = Arc::new(chats);
         // Once, before anything below can start a chat: the chats an
         // earlier build opened as read-only discussions go back to their
@@ -119,6 +125,8 @@ impl Services {
         crate::worktree_lifespan::start(services.clone());
         #[cfg(not(test))]
         crate::weekly_review::start(services.clone());
+        #[cfg(not(test))]
+        start_scheduled_turns(services.clone());
         services
     }
 }
@@ -615,6 +623,7 @@ impl Services {
                 .join("questions.json"),
         );
         chats.orchestrations = orchestrations.clone();
+        chats.scheduled = scheduled_turns_at_profile();
         Self {
             workspaces: Arc::new(WorkspaceState::with_projects(Vec::new())),
             chats: Arc::new(chats),
@@ -720,6 +729,31 @@ fn start_owed_saves(svc: Services) {
     });
 }
 
+/// How often due scheduled turns are looked for: the latest a turn can be.
+#[cfg(not(test))]
+const SCHEDULED_SWEEP: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Deliver scheduled turns for as long as the server runs. The first sweep
+/// also delivers, once, whatever fell due while it was down.
+#[cfg(not(test))]
+fn start_scheduled_turns(svc: Services) {
+    std::thread::spawn(move || loop {
+        std::thread::sleep(SCHEDULED_SWEEP);
+        sweep_scheduled_turns(&svc, chrono::Utc::now().timestamp_millis());
+    });
+}
+
+/// One pass over the scheduled turns as of `now`. A lead's turn carries the
+/// same current roster a message typed to it would.
+pub(crate) fn sweep_scheduled_turns(svc: &Services, now: i64) {
+    crate::agent_chat::sweep_scheduled_turns(
+        &svc.chats,
+        &svc.workspaces,
+        &|key, text| refresh_lead_turn(svc, key, text),
+        now,
+    );
+}
+
 pub fn dispatch(svc: &Services, cmd: &str, args: Value) -> Result<Value, String> {
     let git_write_path = match cmd {
         "git_commit" | "git_push" | "git_pull" | "git_switch_branch" => {
@@ -786,6 +820,7 @@ pub fn dispatch(svc: &Services, cmd: &str, args: Value) -> Result<Value, String>
         | "chat_start_recorded"
         | "chat_send"
         | "chat_cancel_auto_resume"
+        | "scheduled_turn_cancel"
         | "chat_cancel_queued"
         | "chat_dismiss_unsent"
         | "chat_start_queued"
@@ -1148,6 +1183,13 @@ pub fn dispatch(svc: &Services, cmd: &str, args: Value) -> Result<Value, String>
             &svc.chats,
             arg(&args, "key")?,
         )),
+        "scheduled_turns_list" => svc.chats.scheduled.views(),
+        "scheduled_turn_cancel" => unit(crate::agent_chat::cancel_scheduled_turn(
+            &svc.chats,
+            &arg::<String>(&args, "key")?,
+            &arg::<String>(&args, "id")?,
+            "cancelled by you",
+        )),
         // Take back a message the agent has not been given yet. Answers
         // `false` when it was already handed over, which the page needs: the
         // bubble stays, because an answer to it is on its way.
@@ -1437,6 +1479,7 @@ pub fn dispatch(svc: &Services, cmd: &str, args: Value) -> Result<Value, String>
                 .any(|meta| meta.id == id)
             {
                 let key = format!("chat:{id}");
+                crate::agent_chat::cancel_scheduled_turns(&svc.chats, &key, "the chat was deleted");
                 // The jobs first: a stop that fails still leaves no wrapper
                 // of a deleted chat running (`chat_jobs::Store::stop_chat`).
                 svc.chats

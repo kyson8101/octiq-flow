@@ -124,6 +124,8 @@ import { Arrive } from "./components/Arrive";
 import { useEntry, entryClass, useLateKeys } from "./lib/useArrival";
 import { backgroundCalls } from "./lib/background";
 import { isJobTurn } from "./lib/jobs";
+import { isScheduledTurn } from "./lib/scheduled";
+import { ScheduledRows } from "./components/ScheduledRows";
 import { jobFeed, readChatJobs } from "./lib/jobFeed";
 import { MOBILE, useMedia, WIDE, WORKFLOW_SPLIT } from "./lib/media";
 import { useDrawerSwipe } from "./lib/swipe";
@@ -1591,8 +1593,9 @@ export default function App() {
   const reclaim = useCallback((id: string, turnId: string, message: Message | undefined) => {
     // The host's wrap-up turn was never typed; taking it back returns nothing.
     // Nor was an answer to the agent's question: it is never the composer's.
-    // Nor the turn that tells an agent a job it registered ended.
-    if (!message || isWrapUpTurn(turnId) || isAnswerTurn(turnId) || isJobTurn(turnId) || isNoticeTurn(turnId) || reclaimedIds.current.includes(turnId)) return;
+    // Nor the turn that tells an agent a job it registered ended, or the one
+    // that delivers what it scheduled for later.
+    if (!message || isWrapUpTurn(turnId) || isAnswerTurn(turnId) || isJobTurn(turnId) || isScheduledTurn(turnId) || isNoticeTurn(turnId) || reclaimedIds.current.includes(turnId)) return;
     const words = reclaimedMessage(message, pastedTurns.current.get(turnId));
     reclaimedIds.current = [...reclaimedIds.current.slice(-199), turnId];
     setReclaimed((prev) => ({ ...prev, [id]: [...(prev[id] ?? []), words] }));
@@ -5986,6 +5989,7 @@ export default function App() {
                   onDismissRefusal={() => runtimeSwitch.dismissRefusal(runtimeChat)}
                 />
               )}
+              {!workerChat && <ScheduledRows chatKey={keyFor(conversationId)} />}
               {/* Mounted for as long as the chat is, so it can tell a notice
                   that turned up from one that was here when the chat opened. */}
               <Arrive when={visibleNotices.length > 0} scope={conversationId}>

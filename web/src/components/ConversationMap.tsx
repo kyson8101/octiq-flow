@@ -8,6 +8,7 @@ import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import type { Message } from "../lib/chat";
 import { WRAP_UP_LABEL, isWrapUpTurn } from "../lib/chatComplete";
 import { isJobTurn } from "../lib/jobs";
+import { isScheduledTurn } from "../lib/scheduled";
 import { isAnswerTurn } from "../lib/questionBlock";
 import { isNoticeTurn } from "../lib/hostNotice";
 
@@ -44,8 +45,8 @@ function previewText(messages: Message[]): string {
 export function conversationMapTurns(turns: Message[][]): ConversationMapTurn[] {
   return turns.flatMap((turn, index) => {
     if (turn[0]?.role !== "user") return [];
-    // Answers and job wake-ups are not messages the person sent.
-    if (isAnswerTurn(turn[0].turnId) || isJobTurn(turn[0].turnId) || isNoticeTurn(turn[0].turnId)) return [];
+    // Answers, job wake-ups and scheduled turns are not messages the person sent.
+    if (isAnswerTurn(turn[0].turnId) || isJobTurn(turn[0].turnId) || isScheduledTurn(turn[0].turnId) || isNoticeTurn(turn[0].turnId)) return [];
 
     const next = turns[index + 1];
     const answer = next?.[0]?.role === "assistant" ? next : undefined;

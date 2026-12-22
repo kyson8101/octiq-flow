@@ -641,6 +641,7 @@ fn router(ctx: Ctx) -> Router {
         .route("/hook/task", post(task_handler))
         .route("/hook/conversations", post(conversations_handler))
         .route("/hook/job", post(job_handler))
+        .route("/hook/schedule", post(schedule_handler))
         .route("/hook/feedback", post(feedback_handler))
         .route("/hook/agents", post(agents_handler))
         .route("/hook/vault", post(vault_handler))
@@ -2696,6 +2697,47 @@ async fn task_handler(
                 .into_response()
         }
         Err(refusal) => hook_failed(StatusCode::BAD_REQUEST, refusal),
+    }
+}
+
+/// `schedule_turn`, `schedule_list` and `schedule_cancel`
+/// (`docs/agents/scheduled-turns.md`), for the chat the capability proves.
+async fn schedule_handler(
+    AxumState(ctx): AxumState<Ctx>,
+    headers: axum::http::HeaderMap,
+    Json(request): Json<TaskHook>,
+) -> Response {
+    let claim = HookClaim {
+        chat_key: request.chat_key.as_deref(),
+        session_key: request.session_key.as_deref(),
+        launch_id: None,
+    };
+    let caller = match hook_caller(&ctx.services.chats, &headers, claim) {
+        Ok(caller) => caller,
+        Err(refused) => return hook_refusal(refused),
+    };
+    let chats = ctx.services.chats.clone();
+    let answer = tokio::task::spawn_blocking(move || {
+        crate::agent_chat::scheduled_turn_call(
+            &chats,
+            &caller.chat_key,
+            &caller.session_key,
+            &request.action,
+            &request.args,
+            chrono::Utc::now().timestamp_millis(),
+        )
+    })
+    .await;
+    match answer {
+        Ok(Ok(result)) => axum::Json(json!({ "result": result })).into_response(),
+        Ok(Err(refusal)) => hook_failed(StatusCode::BAD_REQUEST, refusal),
+        Err(error) => hook_failed(
+            StatusCode::BAD_REQUEST,
+            crate::outcome::Refusal::new(
+                crate::outcome::ReasonClass::Validation,
+                error.to_string(),
+            ),
+        ),
     }
 }
 

@@ -50,6 +50,7 @@ import { WrapUpNote } from "./CompleteChat";
 import { useHasRunningJob, useJob } from "./Background";
 import { LiveRow, type LiveTurn } from "./LiveRow";
 import { isJobTurn, jobIdOfTurn, jobTurnBubble } from "../lib/jobs";
+import { isScheduledTurn, scheduledTurnBubble } from "../lib/scheduled";
 import { wrapUpBubble } from "../lib/chatComplete";
 import { foldNoticeReplies, isNoticeTurn, noticeReply, noticeText, readNoticeTurn } from "../lib/hostNotice";
 import { ChatPersonaContext } from "../lib/agentRoster";
@@ -196,6 +197,9 @@ function TurnView({
   const jobTurn = role === "user" && isJobTurn(message.turnId) ? message.turnId! : null;
   const wakeJob = useJob(jobTurn ? jobIdOfTurn(jobTurn) : null);
   const jobEnd = jobTurn ? jobTurnBubble(message, wakeJob?.job, answer) : null;
+  // Nor the one that delivers what the agent scheduled for later.
+  const scheduled = role === "user" && isScheduledTurn(message.turnId)
+    ? scheduledTurnBubble(answer, message.at ?? Date.now()) : null;
   /** One of the host's own turns: named, with its words behind a disclosure. */
   const wrapUp = completion;
 
@@ -248,6 +252,26 @@ function TurnView({
             {cancel && <button className="job-wake-cancel" type="button" disabled={!!message.queueAction}
               title="Take this turn back. The agent is not told that the job ended."
               aria-label="Cancel telling the agent the job ended" onClick={cancel} data-icon-action>
+              <ActionIcon name="dismiss" label="Cancel" />
+            </button>}
+          </div>
+          {message.queueError && <p className="message-delivery-error" role="alert">{message.queueError}</p>}
+        </div>
+      </article>
+    );
+  }
+
+  // A scheduled turn is the host's to deliver: named as one, not drawn as the
+  // person's words.
+  if (scheduled) {
+    return (
+      <article className={`msg msg-host ${fresh ? "is-new" : ""}`} aria-label="OctiqFlow scheduled turn">
+        <div className="msg-body">
+          <div className="job-wake-line">
+            <WrapUpNote label={scheduled.label} detail={scheduled.detail} text={scheduled.text} mark="scheduled" />
+            {cancel && <button className="job-wake-cancel" type="button" disabled={!!message.queueAction}
+              title="Take this turn back. The agent does not get it."
+              aria-label="Cancel the scheduled turn" onClick={cancel} data-icon-action>
               <ActionIcon name="dismiss" label="Cancel" />
             </button>}
           </div>

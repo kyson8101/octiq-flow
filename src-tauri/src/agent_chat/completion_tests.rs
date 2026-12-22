@@ -246,6 +246,26 @@ fn a_wrap_up_that_ends_cleanly_ticks_the_chat_and_stops_its_process() {
 }
 
 #[test]
+fn completing_a_chat_removes_the_turns_it_had_scheduled() {
+    let chat = Listed::new(false);
+    let now = chrono::Utc::now().timestamp_millis();
+    chat.manager
+        .scheduled
+        .schedule(&chat.key, now + 3_600_000, "later", now)
+        .unwrap();
+    chat.complete();
+    assert_eq!(
+        chat.manager.scheduled.pending(None).unwrap().len(),
+        1,
+        "a completion not yet reached cancels nothing"
+    );
+
+    assert_eq!(chat.full_stop(true), Some(true));
+
+    assert!(chat.manager.scheduled.pending(None).unwrap().is_empty());
+}
+
+#[test]
 fn stopping_the_wrap_up_leaves_the_chat_unticked_and_running() {
     let chat = Listed::new(false);
     chat.complete();

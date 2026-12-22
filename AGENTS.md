@@ -53,6 +53,7 @@ Detail lives in `docs/agents/`, moved verbatim from this file. **An agent MUST r
 | Appearance modes | `docs/agents/appearance-modes.md` | `web/src/lib/themes/`, `theme.ts`, `themeStore.ts` |
 | Scheduling orientation and batches | `docs/agents/scheduling-and-batches.md` | `scheduling.rs`, agent lanes, `orchestration_batch_claim`, `workspace_cleanup_request` |
 | Host approval, retries, reopen, agent removal, peer requests | `docs/agents/plan-approval-retries-and-removal.md` | `orchestration/approval.rs`, `orchestration/retry.rs`, `reserve_attempt_for`, `agent_work.rs`, `team.rs` delete, a task's approved `workerServers` |
+| Scheduled turns | `docs/agents/scheduled-turns.md` | `scheduled_turns.rs`, `agent_chat/scheduled_delivery.rs`, `schedule_turn`, `ScheduledRows`, `lib/scheduled` |
 | Lead threads | `docs/agents/lead-threads.md` | `lead_threads`, `lead_thread_open`, `chat:lead-` keys |
 | Worktree lifespan and removal paths | `docs/agents/worktree-lifespan-and-removal.md` | `worktree_lifespan.rs`, `worktree_lifespan/quarantine.rs`, `remove_proven`, Cleanup, Close, Abandon, Archive |
 | Conventions and gotchas (the rest) | `docs/agents/conventions.md` | hooks that can write, transcripts and receipts, `profile` saves, source-text tests, browser scripts |
@@ -264,6 +265,7 @@ browser ──HTTP/WS──► web.rs ──► dispatch.rs ──► the backen
 | agent diagnostics | `~/.octiqflow/logs/agent-diagnostics.jsonl` (one rotated predecessor) | `diagnostics.rs` |
 | worktree lifespan settings, pins, archives, sweep intents/history | `<profile dir>/worktree-lifespan.json` | `worktree_lifespan.rs` |
 | weekly lead review settings, per-lead last run and pending intent | `<profile dir>/weekly-review.json` | `weekly_review.rs` — see `docs/agents-mode.md` |
+| turns an agent scheduled for later | `<profile dir>/scheduled-turns.json` | `scheduled_turns.rs` — see `docs/agents/scheduled-turns.md` |
 | chat task status | `<chats dir>/task-status.json` | `chat_task.rs` |
 | registered agents (agents mode) | `<profile dir>/team.json` | `team.rs` — see `docs/agents-mode.md` |
 | XP awards (agents mode) | `xp_awards` in `<profile dir>/orchestrations.json` | `orchestration/levels.rs` |

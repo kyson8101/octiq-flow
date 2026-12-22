@@ -77,6 +77,7 @@ mod question_store;
 mod record_storage;
 mod record_trim;
 mod safety_block;
+mod scheduled_turns;
 mod scheduling;
 mod shutdown;
 mod skill_propose;
