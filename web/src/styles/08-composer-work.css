@@ -36,6 +36,27 @@
   box-shadow: var(--focus-ring);
 }
 
+/* Files held over the composer: a soft wash of the model's accent over the
+   box, never a solid fill, and the words that say what a release does. It is
+   drawn on top and takes no press, so nothing under it moves. */
+.composer-drop {
+  position: absolute;
+  inset: -1px;
+  z-index: 5;
+  display: grid;
+  place-items: center;
+  border: 1px dashed var(--accent);
+  border-radius: inherit;
+  background: color-mix(in srgb, var(--accent) 14%, color-mix(in srgb, var(--bg-1) 82%, transparent));
+  color: var(--fg-0);
+  font-size: 13px;
+  font-weight: 600;
+  pointer-events: none;
+  animation: composer-drop-in 160ms ease-out;
+}
+@keyframes composer-drop-in { from { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .composer-drop { animation: none; } }
+
 /* The agent's execution context, chosen before the first send. It tucks under
    the prompt instead of becoming another toolbar inside it: message controls
    answer "what am I sending?", while this strip answers "where will it run?".

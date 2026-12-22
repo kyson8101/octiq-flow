@@ -1,6 +1,7 @@
 // In-flight paste saves, kept per drafts store (moved verbatim from Composer.tsx).
 import type { Drafts } from "./drafts";
 import type { Attachment } from "../components/Composer";
+import { reason } from "./paste";
 
 export type PasteSaveResult = { attachment: Attachment } | { text: string; error?: string } | { error: string | null };
 export type PasteSave = { pending: number; error?: string; receive?: (pending: number, result?: PasteSaveResult) => void };
@@ -41,4 +42,36 @@ export function deliverPaste(owner: PasteOwner, result: PasteSaveResult): void {
       : { ...back, text: back.text + result.text });
   }
   if ("error" in result) save.error = result.error ?? undefined;
+}
+
+/** Save files into the chat they were given to, one after another in the order
+ *  given. One that is refused says so and the rest still go in, and that chat
+ *  holds its send while any of them is on its way. `refused` is what was turned
+ *  down before it got this far. */
+export async function saveFiles(
+  owner: PasteOwner,
+  files: File[],
+  upload: (file: File) => Promise<Attachment>,
+  refused: string[] = [],
+): Promise<void> {
+  const save = pasteSaveFor(owner.store, owner.session);
+  const failed = [...refused];
+  const say = () => deliverPaste(owner, { error: failed.join(" · ") || null });
+  say();
+  if (!files.length) return;
+  save.pending++;
+  save.receive?.(save.pending);
+  try {
+    for (const file of files) {
+      try {
+        deliverPaste(owner, { attachment: await upload(file) });
+      } catch (err) {
+        failed.push(reason(err));
+        say();
+      }
+    }
+  } finally {
+    save.pending--;
+    save.receive?.(save.pending);
+  }
 }
