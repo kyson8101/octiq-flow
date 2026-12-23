@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { modelFromId } from "./agentProviders";
 import type { Workspace } from "./appHelpers";
 import { emptyChat, type ChatState } from "./chat";
-import { makeDrawerAbout, makeDrawerHandlers, type DrawerPage } from "./drawerPage";
+import { inactiveRows, makeDrawerAbout, makeDrawerHandlers, type DrawerPage } from "./drawerPage";
 import type { PendingAction } from "./pendingActions";
 import type { TargetFacts, TurnHost } from "./sendTurn";
 import type { Conversation } from "./store";
@@ -110,5 +110,22 @@ describe("where a listed action is from", () => {
     expect(about(action({ openChatId: "elsewhere" }))).toMatchObject({
       chatTitle: "Untitled chat", unreachable: expect.stringMatching(/not in this browser's list/),
     });
+  });
+});
+
+describe("the chats the drawer leaves out", () => {
+  const listed = (rowId: string, extra: Partial<PendingAction> = {}): PendingAction =>
+    ({ key: `permission:${rowId}`, kind: "permission", rowId, openChatId: rowId, surface: "chat", ...extra });
+  const rows = (over: Partial<Conversation>) => [{ ...ROW, id: "a", ...over }];
+
+  it("are done until something happens in them again", () => {
+    const actions = [listed("a", { chatId: "worker" })];
+    expect(inactiveRows(actions, rows({ updatedAt: 5 }), () => false)).toEqual([]);
+    expect(inactiveRows(actions, rows({ updatedAt: 5, doneAt: 5 }), () => false)).toEqual(["a"]);
+    expect(inactiveRows(actions, rows({ updatedAt: 6, doneAt: 5 }), () => false)).toEqual([]);
+  });
+
+  it("are deleted ones, but never one this page has not heard of", () => {
+    expect(inactiveRows([listed("trashed"), listed("unknown")], [], (id) => id === "trashed")).toEqual(["trashed"]);
   });
 });

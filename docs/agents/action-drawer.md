@@ -1,7 +1,7 @@
 # Action drawer
 
-One place that lists every action waiting on the person, across all chats and
-projects, and answers it there. An entry at the end of the top bar
+One place that lists every action waiting on the person, across all active chats
+and projects, and answers it there. An entry at the end of the top bar
 (`WaitingEntry`) opens a right-side drawer (`ActionDrawer`), full screen on a
 phone. Finished runs and notices are not actions and are not listed.
 
@@ -10,6 +10,10 @@ phone. Finished runs and notices are not actions and are not listed.
 1. **One reading.** The drawer lists `pendingReading().actions`, in its order,
    and the entry's count is that list's length. Nothing else reads gates,
    decisions or card lists for it. What `pendingReading` leaves out stays out.
+   Only active chats are listed and counted: `inactiveRows` (`lib/drawerPage`)
+   drops actions whose row is ticked done (`isChatDone`) or deleted, a worker's
+   with its main chat's. New activity makes the chat active and brings them
+   back. Row badges, the turn clock and the run panel keep the whole list.
 2. **One set of cards.** `DrawerCardBody` picks the chat's own component
    (`ChatRequests`, `WorkerRequests`, `LooseBatch`, `HandoverCards`,
    `ChatRunDecisionCards` with `only`). `lib/drawerCards` only finds the data
@@ -48,8 +52,9 @@ phone. Finished runs and notices are not actions and are not listed.
    requested; the provenance lines are worked out only while open. The
    handlers are built once, outside App's render scope (`lib/drawerPage`), so
    no closure here retains a transcript.
-10. **A chat that is gone is still listed**, with what is known. Its heading
-    says it cannot be opened, and a turn to it is refused with the reason.
+10. **A chat this page does not know is still listed**, with what is known: its
+    chat list may not be read yet, and an agent waits. Its heading says it
+    cannot be opened, and a turn to it is refused with the reason.
 
 ## Sending a turn
 

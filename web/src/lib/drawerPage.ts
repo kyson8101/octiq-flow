@@ -11,6 +11,7 @@ import type { Ask } from "../components/PermissionAsk";
 import type { SafetyBlockNotice } from "../components/SafetyBlock";
 import { modelFromId } from "./agentProviders";
 import type { OrchestrationTask } from "./orchestration";
+import { isChatDone } from "./chatFilter";
 import type { PendingAction } from "./pendingActions";
 import type { Question } from "./question";
 import { deliverTurn, turnTarget, type TargetFacts, type TurnHost } from "./sendTurn";
@@ -58,6 +59,18 @@ export function makeDrawerHandlers(page: { readonly current: DrawerPage }): Draw
       if (!sent.ok) throw new Error(sent.reason);
     },
   };
+}
+
+/** The listed rows that are not active chats: ticked done, or deleted. A row
+ *  this page does not know is not one of them: its list may not have been read
+ *  yet, and an agent is waiting. */
+export function inactiveRows(
+  actions: readonly PendingAction[],
+  conversations: readonly Conversation[],
+  deleted: (chatId: string) => boolean,
+): string[] {
+  const done = new Set(conversations.filter(isChatDone).map((chat) => chat.id));
+  return [...new Set(actions.map((action) => action.rowId))].filter((id) => done.has(id) || deleted(id)).sort();
 }
 
 /** For a closed drawer, which asks nothing about any card. */

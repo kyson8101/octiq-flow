@@ -263,7 +263,7 @@ import { deliverTurn, type TurnHost } from "./lib/sendTurn";
 import { rowSession } from "./lib/rowSession";
 import { cardRefusal } from "./lib/safetyAnswer";
 import { ActionDrawer, WaitingEntry } from "./components/ActionDrawer";
-import { aboutRows, makeDrawerAbout, makeDrawerHandlers, noCardAbout, type AboutRow, type DrawerPage } from "./lib/drawerPage";
+import { aboutRows, inactiveRows, makeDrawerAbout, makeDrawerHandlers, noCardAbout, type AboutRow, type DrawerPage } from "./lib/drawerPage";
 import { WorkerRequests } from "./components/WorkerRequests";
 import type { CardSources } from "./lib/drawerCards";
 import { MessageQueueActions, reconcileQueueSnapshot, reclaimedMessage } from "./lib/messageQueue";
@@ -5041,6 +5041,18 @@ export default function App() {
     }),
   };
   const drawerHandlers = useMemo(() => makeDrawerHandlers(drawerPage), []);
+  // The drawer and its count are about active chats only. Badges, clocks and
+  // runs keep the whole list. Joined to a string so a saved message that
+  // changes no chat's state redraws no card.
+  const drawerHidden = useMemo(
+    () => inactiveRows(pendingList, conversations,
+      (id) => gone.current.has(id) || deletedChats.some((chat) => chat.id === id)).join(" "),
+    [pendingList, conversations, deletedChats],
+  );
+  const drawerList = useMemo(() => {
+    const hidden = new Set(drawerHidden.split(" "));
+    return pendingList.filter((action) => !hidden.has(action.rowId));
+  }, [pendingList, drawerHidden]);
   const drawerSources = useMemo<CardSources>(
     () => ({ orchestration, asks, safetyBlocks, accessRequests, cleanupRequests, questions, handovers }),
     [orchestration, asks, safetyBlocks, accessRequests, cleanupRequests, questions, handovers],
@@ -5444,7 +5456,7 @@ export default function App() {
           ) : isMobile && !usageInBar ? usageEntry : null}
           {/* The one action in this bar: it is about every chat, not the
               page under it (docs/agents/action-drawer.md). */}
-          <WaitingEntry count={pendingList.length} whole={pendingRead.whole} open={drawerOpen} onOpen={openDrawer} />
+          <WaitingEntry count={drawerList.length} whole={pendingRead.whole} open={drawerOpen} onOpen={openDrawer} />
         </div>
       </header>
 
@@ -6265,7 +6277,7 @@ export default function App() {
       <ActionDrawer
         open={drawerOpen}
         onClose={closeDrawer}
-        actions={pendingList}
+        actions={drawerList}
         whole={pendingRead.whole}
         sources={drawerSources}
         about={drawerAbout}
