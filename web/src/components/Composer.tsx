@@ -38,6 +38,7 @@ import {
   type WorkLocationBranches,
   type WorkLocationProject,
 } from "./WorkLocation";
+import type { OpenPlace } from "../lib/workPlace";
 import { pasteRefusal, readClipboard, reason, spliceTextareaText } from "../lib/paste";
 import { PASTE_FILE_MAX_BYTES, pastedTextLabel, pastedTextLines, pastedTextName, pastedTextSizeError, shouldSaveAsFile, type PastedText } from "../lib/longPaste";
 import { formatQuote, onQuote } from "../lib/quote";
@@ -191,6 +192,9 @@ export function Composer({
   projects,
   projectId,
   onProject,
+  openPlace,
+  placeChosen = true,
+  placeOnly,
   branch,
   branches,
   onBranch,
@@ -327,6 +331,13 @@ export function Composer({
   projects?: readonly WorkLocationProject[];
   projectId?: string | null;
   onProject?: (id: string | null) => void;
+  /** The choice that is no one project (`lib/workPlace`). */
+  openPlace?: OpenPlace | null;
+  /** False holds every send of a new chat until the person has said where it
+   *  works. The words stay in the box, and the list takes the focus. */
+  placeChosen?: boolean;
+  /** No project, so no branch or worktree to offer (agents mode). */
+  placeOnly?: boolean;
   branch?: string;
   branches?: WorkLocationBranches;
   onBranch?: (branch: string) => void;
@@ -544,7 +555,7 @@ export function Composer({
    *  sent from. */
   const suggesting = useRef(new Set<string | undefined>());
   async function sendSuggestion(value: string, id: string) {
-    if (disabled || pasteSaveFor(drafts.current, shownFor.current).pending) return;
+    if (disabled || pasteSaveFor(drafts.current, shownFor.current).pending || needsPlace()) return;
     const owner = shownFor.current, store = drafts.current;
     if (suggesting.current.has(owner)) return;
     suggesting.current.add(owner);
@@ -948,8 +959,19 @@ export function Composer({
     draft.current = "";
   }
 
+  // Held, not refused: nothing leaves the box until the chat has a place.
+  const placeSelect = useRef<HTMLSelectElement>(null);
+  const [placeAsked, setPlaceAsked] = useState(false);
+  useEffect(() => { if (placeChosen) setPlaceAsked(false); }, [placeChosen]);
+  function needsPlace(): boolean {
+    if (placeChosen) return false;
+    setPlaceAsked(true);
+    placeSelect.current?.focus();
+    return true;
+  }
+
   function sendQuickResponse() {
-    if (disabled || pasteSaveFor(drafts.current, shownFor.current).pending) return;
+    if (disabled || pasteSaveFor(drafts.current, shownFor.current).pending || needsPlace()) return;
     const value = "👌 OK";
     onSend(value, []);
     rememberSent(value);
@@ -958,7 +980,7 @@ export function Composer({
   const clearing = useRef(new Set<string | undefined>());
   async function send() {
     const value = text.trim();
-    if ((!value && attached.length === 0) || disabled || pasteSaveFor(drafts.current, shownFor.current).pending) return;
+    if ((!value && attached.length === 0) || disabled || pasteSaveFor(drafts.current, shownFor.current).pending || needsPlace()) return;
     if (value === "/clear") {
       const owner = shownFor.current, store = drafts.current, submitted = text;
       if (clearing.current.has(owner)) return;
@@ -1724,7 +1746,12 @@ export function Composer({
       </div>
       {showWorkLocation && (
         <WorkLocation
-          worktreeOnly={!!advanced && !advanced.open}
+          openPlace={openPlace}
+          chosen={placeChosen}
+          asked={placeAsked}
+          selectRef={placeSelect}
+          placeOnly={placeOnly}
+          branchHidden={!!advanced && !advanced.open}
           projects={projects ?? []}
           projectId={projectId ?? null}
           onProject={onProject ?? (() => undefined)}

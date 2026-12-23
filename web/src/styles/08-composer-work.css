@@ -145,6 +145,25 @@
   color: var(--fg-3);
 }
 
+/* Nothing chosen yet, and a send waits for it. */
+.work-location-field.is-unchosen,
+.work-location-field.is-unchosen > svg,
+.work-location-field.is-unchosen select {
+  color: var(--composer-accent);
+}
+
+.work-location-field select[aria-invalid="true"] {
+  outline: 1px solid var(--focus);
+  outline-offset: 2px;
+  border-radius: var(--r-sm);
+}
+
+.work-location-ask {
+  flex-basis: 100%;
+  color: var(--fg-2);
+  font-size: 11.5px;
+}
+
 .work-location-divider {
   align-self: stretch;
   width: 1px;
@@ -209,6 +228,11 @@
     width: 100%;
   }
 
+  /* No branch beside it: the project takes the whole row. */
+  .work-location.is-place .work-location-field {
+    grid-column: 1 / -1;
+  }
+
   .work-location-field.is-branch {
     grid-column: 3;
   }
@@ -233,6 +257,10 @@
      into a three-row card whenever General was selected. */
   .worktree-choice:has(input:disabled) {
     display: none;
+  }
+
+  .work-location-ask {
+    grid-column: 1 / -1;
   }
 
   .work-location-error {

@@ -753,6 +753,8 @@ fn resolve(
             manager: None,
             cross_project: true,
             run_project: source.project_id.as_deref().unwrap_or_default(),
+            // The person confirms a handover and where it goes.
+            only_project: None,
             parent: None,
         },
     )?;

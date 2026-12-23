@@ -47,6 +47,9 @@ pub struct Route<'a> {
     pub cross_project: bool,
     /// The project the run belongs to.
     pub run_project: &'a str,
+    /// The one project the person started the conversation for
+    /// (`LeadRecord::project_only`): nothing in its run leaves it.
+    pub only_project: Option<&'a str>,
     /// A subtask's parent destination, inherited when nothing else is named.
     pub parent: Option<&'a TaskDestination>,
 }
@@ -248,6 +251,16 @@ fn resolve(
     };
     let allowed = |project: &str| manager.is_none_or(|m| team::may_work_in(m, project));
     let name_of = |id: &str| projects.iter().find(|p| p.id == id).map(|p| p.name.clone());
+    let keeps_to_chosen = |project: &str| {
+        match req.only_project {
+        Some(only) if only != project => Err(format!(
+            "The person started this conversation for {} only, so its work cannot go to {}. Assign someone who may work in {0}, or ask the person to start a conversation for the other project.",
+            name_of(only).unwrap_or_else(|| "one project".into()),
+            name_of(project).unwrap_or_else(|| "another project".into()),
+        )),
+        _ => Ok(()),
+    }
+    };
     let who = nonempty(req.who);
     let project_spec = nonempty(req.project);
     let repository_spec = nonempty(req.repository);
@@ -314,6 +327,7 @@ fn resolve(
     };
 
     let Some((project, repository)) = target else {
+        keeps_to_chosen(req.run_project)?;
         // No destination: the run's own root, as before destinations existed.
         // Still only where the manager may work.
         if !allowed(req.run_project) {
@@ -331,6 +345,7 @@ fn resolve(
         });
     };
 
+    keeps_to_chosen(&project.id)?;
     if !allowed(&project.id) {
         let manager = manager.expect("only a manager restricts projects");
         return Err(format!(
@@ -405,10 +420,16 @@ fn still_there<'a>(
 
 /// What `orchestration_destinations` answers: every project the caller may
 /// route to, its repositories, and which of its direct reports can work there.
-pub fn directory(team: &[TeamAgent], projects: &[Workspace], manager: Option<&str>) -> Value {
+pub fn directory(
+    team: &[TeamAgent],
+    projects: &[Workspace],
+    manager: Option<&str>,
+    only_project: Option<&str>,
+) -> Value {
     let manager = manager.and_then(|id| team.iter().find(|a| a.id == id));
     let rows: Vec<Value> = projects
         .iter()
+        .filter(|p| only_project.is_none_or(|only| only == p.id))
         .filter(|p| manager.is_none_or(|m| team::may_work_in(m, &p.id)))
         .map(|project| {
             let reports: Vec<Value> = manager
@@ -442,6 +463,7 @@ pub fn directory(team: &[TeamAgent], projects: &[Workspace], manager: Option<&st
         .collect();
     json!({
         "scope": match manager {
+            _ if only_project.is_some() => "the project the person chose only",
             Some(m) if m.project_id.is_some() => "your project only",
             _ => "every registered project",
         },
@@ -538,6 +560,7 @@ mod tests {
             manager: Some("ryan"),
             cross_project: true,
             run_project: "general",
+            only_project: None,
             parent: None,
         }
     }
@@ -600,6 +623,51 @@ mod tests {
     }
 
     #[test]
+    fn a_conversation_started_for_one_project_sends_no_work_out_of_it() {
+        let w = world();
+        let in_shop = |who, project, repository| Route {
+            cross_project: false,
+            run_project: "shop",
+            only_project: Some("shop"),
+            ..req(who, project, repository)
+        };
+        // By name, by a bare repository path, and by an agent who works only
+        // elsewhere, which is routed there with nothing else named.
+        for (who, project, repository) in [
+            ("maya", Some("app"), None),
+            ("maya", None, Some(w.app.as_str())),
+            ("sam", None, None),
+        ] {
+            let err = route(&w.team, &w.projects, &in_shop(who, project, repository)).unwrap_err();
+            assert!(err.contains("for Shop only"), "{who}: {err}");
+            assert!(err.contains("cannot go to App"), "{who}: {err}");
+        }
+        // A subtask whose parent, or a run whose root, is somewhere else.
+        let parent = TaskDestination {
+            project_id: "app".into(),
+            project_name: "App".into(),
+            repository: w.app.clone(),
+        };
+        let sub = Route {
+            parent: Some(&parent),
+            ..in_shop("maya", None, None)
+        };
+        assert!(route(&w.team, &w.projects, &sub).is_err());
+        let strayed = Route {
+            run_project: "app",
+            ..in_shop("maya", None, None)
+        };
+        assert!(route(&w.team, &w.projects, &strayed).is_err());
+
+        let api = route(&w.team, &w.projects, &in_shop("maya", None, Some(&w.api))).unwrap();
+        assert_eq!(api.destination.unwrap().repository, w.api);
+        assert!(route(&w.team, &w.projects, &in_shop("maya", None, None)).is_ok());
+        let listed = directory(&w.team, &w.projects, Some("ryan"), Some("shop"));
+        assert_eq!(listed["projects"].as_array().unwrap().len(), 1);
+        assert_eq!(listed["projects"][0]["id"], "shop");
+    }
+
+    #[test]
     fn a_scoped_lead_cannot_route_out_of_its_project_or_past_its_reports() {
         let w = world();
         let lee = |who, project, repository| Route {
@@ -609,6 +677,7 @@ mod tests {
             manager: Some("lee"),
             cross_project: false,
             run_project: "app",
+            only_project: None,
             parent: None,
         };
         let err = route(
@@ -709,6 +778,7 @@ mod tests {
             manager: Some("lee"),
             cross_project: false,
             run_project: "app",
+            only_project: None,
             parent: None,
         };
         let routed = route(&w.team, &w.projects, &legacy).unwrap();
@@ -737,6 +807,7 @@ mod tests {
             manager: Some("ryan"),
             cross_project: false,
             run_project: "general",
+            only_project: None,
             parent: Some(&parent),
         };
         assert_eq!(
@@ -771,7 +842,7 @@ mod tests {
     #[test]
     fn directory_lists_only_reachable_projects_and_eligible_reports() {
         let w = world();
-        let all = directory(&w.team, &w.projects, Some("ryan"));
+        let all = directory(&w.team, &w.projects, Some("ryan"), None);
         let shop = &all["projects"][0];
         assert_eq!(shop["repositories"].as_array().unwrap().len(), 2);
         let names = |p: &Value| {
@@ -784,7 +855,7 @@ mod tests {
         };
         assert_eq!(names(shop), ["Maya"]);
         assert_eq!(names(&all["projects"][1]), ["Maya", "Sam"]);
-        let scoped = directory(&w.team, &w.projects, Some("lee"));
+        let scoped = directory(&w.team, &w.projects, Some("lee"), None);
         assert_eq!(scoped["projects"].as_array().unwrap().len(), 1);
         assert_eq!(names(&scoped["projects"][0]), ["Kim"]);
     }
@@ -798,7 +869,7 @@ mod tests {
             agent.role = format!("{} role", agent.name);
             agent.persistent_prompt = "HIDDEN-STANDING-RULES".into();
         }
-        let all = directory(&w.team, &w.projects, Some("ryan"));
+        let all = directory(&w.team, &w.projects, Some("ryan"), None);
         assert_eq!(all["projects"][0]["reports"][0]["role"], "Maya role");
         let text = all.to_string();
         assert!(!text.contains("HIDDEN-STANDING-RULES"), "{text}");

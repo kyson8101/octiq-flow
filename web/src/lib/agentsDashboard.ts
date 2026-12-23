@@ -37,6 +37,8 @@ export type LeadRecord = {
   projectId: string;
   /** The conversation with the configured head, across projects. */
   crossProject?: boolean;
+  /** The person started it for this one project; none of its work leaves it. */
+  projectOnly?: boolean;
   createdAt: number;
 };
 

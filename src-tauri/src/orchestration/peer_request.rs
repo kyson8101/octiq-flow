@@ -861,6 +861,8 @@ impl OrchestrationStore {
                 manager: Some(&before.requester.id),
                 cross_project: lead.is_some_and(|lead| lead.cross_project),
                 run_project: &run.workspace_id,
+                // The person answers a peer request, destination included.
+                only_project: None,
                 parent: before.parent.as_ref(),
             },
         )?;

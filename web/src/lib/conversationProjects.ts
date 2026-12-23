@@ -8,14 +8,15 @@ import type { Conversation } from "./store";
  * a project agent's chat works in the project it was opened in, so it keeps
  * that label until it hands out tasks. Counting every lead record here put
  * "Discussion" on each project-agent chat that never made a run. A head chat
- * recorded before `crossProject` existed is known by its agent.
+ * recorded before `crossProject` existed is known by its agent, and one the
+ * person started for a single project says so (`projectOnly`).
  */
 export function crossProjectChatKeys(
-  leads: readonly Pick<LeadRecord, "chatKey" | "leadId" | "crossProject">[],
+  leads: readonly Pick<LeadRecord, "chatKey" | "leadId" | "crossProject" | "projectOnly">[],
   headId: string | null | undefined,
 ): Set<string> {
   return new Set(leads
-    .filter((record) => record.crossProject || (!!headId && record.leadId === headId))
+    .filter((record) => record.crossProject || (!record.projectOnly && !!headId && record.leadId === headId))
     .map((record) => record.chatKey));
 }
 

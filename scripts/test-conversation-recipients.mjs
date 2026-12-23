@@ -5,6 +5,9 @@
 // The chart: Potato (global, the configured head) and Vesper (only in Website)
 // report to the person. Mango (project) and Glen (global) report to Potato;
 // Aria reports to Vesper. Only Potato and Vesper may be offered.
+//
+// And where it works: nothing is chosen for the person, a send waits for the
+// choice with the words kept, and a project chosen with the head holds it.
 import assert from "node:assert/strict";
 import { mkdir, mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -13,7 +16,10 @@ import { createRequire } from "node:module";
 
 const require = createRequire(new URL("../web/package.json", import.meta.url));
 const { createServer } = await import(require.resolve("vite"));
-const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || "playwright");
+const playwright = await import(process.env.PLAYWRIGHT_MODULE || "playwright");
+// OCTIQ_BROWSER=webkit runs the same walk in WebKit (the phone's engine).
+const engine = process.env.OCTIQ_BROWSER || "chromium";
+const browserType = (playwright.default ?? playwright)[engine];
 const artifacts = process.env.OCTIQ_EVIDENCE_DIR
   || await mkdtemp(join(tmpdir(), "octiq-conversation-recipients-"));
 await mkdir(artifacts, { recursive: true });
@@ -95,6 +101,19 @@ async function offered(page) {
   })));
   return names;
 }
+const place = (page) => page.getByRole("combobox", { name: "Project", exact: true });
+const placeText = (page) => place(page).evaluate((el) => el.selectedOptions[0]?.textContent);
+/** A send with no place chosen: nothing leaves, and the words stay. */
+async function heldSend(page, text, press) {
+  const mark = calls.length;
+  await page.locator("textarea").fill(text);
+  await press();
+  await page.getByText("Choose where this chat works first.", { exact: true }).waitFor();
+  assert.equal(await place(page).evaluate((el) => el === document.activeElement), true, "the list takes the focus");
+  assert.equal(await page.locator("textarea").inputValue(), text);
+  await page.waitForTimeout(200);
+  for (const cmd of ["team_brief", "chat_start", "chat_send", "add_workspace"]) assert.equal(since(mark, cmd).length, 0, cmd);
+}
 async function send(page, text) {
   const mark = calls.length;
   await page.locator("textarea").fill(text);
@@ -106,8 +125,9 @@ async function send(page, text) {
 let browser;
 try {
   await server.listen();
-  browser = await chromium.launch({
+  browser = await browserType.launch({
     headless: true,
+    ...(process.env.OCTIQ_BROWSER_PATH ? { executablePath: process.env.OCTIQ_BROWSER_PATH } : {}),
     ...(process.env.PLAYWRIGHT_CHANNEL ? { channel: process.env.PLAYWRIGHT_CHANNEL } : {}),
   });
   const context = await browser.newContext({ viewport: { width: 1440, height: 960 }, reducedMotion: "reduce" });
@@ -141,6 +161,15 @@ try {
     { name: "Potato", checked: "true" }, { name: "Vesper", checked: "false" },
   ]);
   await page.screenshot({ path: join(artifacts, "desktop-first-load.png") });
+  assert.equal(await placeText(page), "Choose a project");
+  assert.deepEqual(await place(page).evaluate((el) => [...el.options].map((o) => o.textContent)),
+    ["Choose a project", "All projects", "OctiqFlow", "Website"]);
+  await heldSend(page, "Write the payslip spec", () => page.locator("textarea").press("Enter"));
+  await page.screenshot({ path: join(artifacts, "desktop-held.png") });
+  await heldSend(page, "Write the payslip spec", () => page.getByTitle("Send", { exact: true }).click());
+  // "All projects" is the head's; it is not carried to anyone else.
+  await place(page).selectOption({ label: "All projects" });
+  assert.equal(await page.getByText("Choose where this chat works first.").count(), 0);
 
   // 2. Picking Vesper moves the draft to Website and says so.
   await radios(page).filter({ hasText: "Vesper" }).click();
@@ -158,11 +187,16 @@ try {
   await page.getByRole("heading", { name: "Talk to Vesper", exact: true }).waitFor();
   assert.deepEqual(await radios(page).evaluateAll((els) => els.map((el) => el.tabIndex)), [-1, 0]);
 
+  // An agent of one project offers that project and nothing else.
+  assert.deepEqual(await place(page).evaluate((el) => [...el.options].map((o) => o.textContent)), ["Website"]);
+  await page.getByRole("checkbox", { name: "New worktree" }).check();
+
   // 3. Sending goes to Vesper, in Website, on Vesper's own provider and model,
   //    in a new worktree of Website's primary checkout.
   const toVesper = await send(page, "Refresh the pricing page");
   assert.deepEqual(toVesper.briefs.map(({ leadId, projectId, crossProject }) => ({ leadId, projectId, crossProject })),
     [{ leadId: "vesper", projectId: "site", crossProject: false }]);
+  assert.equal(toVesper.briefs[0].projectOnly, true);
   assert.equal(toVesper.prepares.length, 1);
   assert.equal(toVesper.prepares[0].path, "/mock/website");
   assert.equal(toVesper.prepares[0].newWorktree, true);
@@ -178,12 +212,24 @@ try {
   assert.deepEqual(await offered(page), [
     { name: "Potato", checked: "true" }, { name: "Vesper", checked: "false" },
   ]);
+  assert.equal(await placeText(page), "Choose a project", "the last chat's project is not carried over");
+  await place(page).selectOption({ label: "All projects" });
   const toPotato = await send(page, "Plan the next release");
   assert.deepEqual(toPotato.briefs.map(({ leadId, projectId, crossProject }) => ({ leadId, projectId, crossProject })),
     [{ leadId: "potato", projectId: "general", crossProject: true }]);
   assert.equal(toPotato.prepares.length, 0, "the head coordinates from home with no checkout");
   assert.equal(toPotato.start.agent, "codex");
   assert.equal(toPotato.start.model, "gpt-5.6-sol");
+
+  // The head in one project: held to it, and prepared like any lead there.
+  await page.getByRole("button", { name: "New conversation", exact: true }).click();
+  await place(page).selectOption({ label: "OctiqFlow" });
+  await page.getByRole("heading", { name: "Talk to Potato", exact: true }).waitFor();
+  await page.screenshot({ path: join(artifacts, "desktop-head-one-project.png") });
+  const oneProject = await send(page, "Fix the login bug");
+  assert.deepEqual(oneProject.briefs.map(({ leadId, projectId, crossProject, projectOnly }) => ({ leadId, projectId, crossProject, projectOnly })),
+    [{ leadId: "potato", projectId: "octiq", crossProject: false, projectOnly: true }]);
+  assert.equal(oneProject.prepares[0].path, "/mock/octiq-flow");
 
   // 5. First load inside Vesper's own project still opens on the head.
   await page.goto(`${base}#/p/website`, { waitUntil: "domcontentloaded" });
@@ -197,13 +243,43 @@ try {
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
   const box = await page.getByRole("radiogroup", { name: "Talk to", exact: true }).boundingBox();
   assert(box && box.x >= 0 && box.x + box.width <= 390, `picker inside the viewport: ${JSON.stringify(box)}`);
+  await heldSend(page, "From the phone", () => page.getByTitle("Send", { exact: true }).click());
   await page.screenshot({ path: join(artifacts, "mobile-picker-390.png") });
+  // Every control beside the list is still its own, with the ask on screen.
+  await place(page).selectOption({ label: "OctiqFlow" });
+  const worktree = page.getByRole("checkbox", { name: "New worktree" });
+  await worktree.click();
+  assert.equal(await worktree.isChecked(), true);
+  await page.getByRole("button", { name: "Where this task runs (Advanced)" }).click();
+  assert.equal(await page.getByRole("combobox", { name: "Base branch" }).isVisible(), true);
+  await page.screenshot({ path: join(artifacts, "mobile-advanced-390.png") });
+  await page.getByRole("button", { name: "Hide where this task runs" }).click();
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
   await radios(page).filter({ hasText: "Vesper" }).click();
   await page.getByRole("heading", { name: "Talk to Vesper", exact: true }).waitFor();
   await page.screenshot({ path: join(artifacts, "mobile-vesper-picked-390.png") });
   const mobile = await send(page, "Fix the footer on phones");
   assert.deepEqual(mobile.briefs.map(({ leadId, projectId }) => ({ leadId, projectId })),
     [{ leadId: "vesper", projectId: "site" }]);
+
+  // 7. An ordinary chat, agents mode off: the same rule, and General is a
+  //    choice like any other.
+  const plain = await context.newPage();
+  await plain.addInitScript(() => localStorage.setItem("octiq.agentsMode", "off"));
+  plain.setDefaultTimeout(10_000);
+  plain.on("pageerror", (error) => errors.push(error.stack ?? String(error)));
+  await plain.goto(base, { waitUntil: "domcontentloaded" });
+  // The page comes back on the last chat.
+  await plain.getByRole("button", { name: /^(Start new chat|New chat|New task)$/ }).first().click();
+  await place(plain).waitFor();
+  assert.equal(await placeText(plain), "Choose a project");
+  await heldSend(plain, "Tidy my notes", () => plain.locator("textarea").press("Enter"));
+  await plain.screenshot({ path: join(artifacts, "desktop-plain-held.png") });
+  await place(plain).selectOption({ label: "General (no project)" });
+  const general = await send(plain, "Tidy my notes");
+  assert.equal(general.start.projectId ?? "general", "general");
+  assert.equal(general.briefs.length + general.prepares.length, 0);
+  await plain.close();
 
   // Choosing who a conversation is with never changes the team's settings.
   for (const cmd of ["team_head_set", "team_save", "team_delete", "team_home_set"]) {

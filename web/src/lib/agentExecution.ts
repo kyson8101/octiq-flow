@@ -4,8 +4,10 @@
 // show. Something still has to choose them, and it is this — a pure rule, so
 // the choice is the same on every device and every rule is a test:
 //
-//   * The head (the CTO) coordinates from the person's HOME workspace. It is
-//     never given a code checkout of its own: every task it hands out is
+//   * The person chooses the place first (lib/workPlace); nothing here fills
+//     in one they did not choose.
+//   * The head (the CTO), asked to work across all projects, coordinates from
+//     the person's HOME workspace. It is then not given a code checkout: every task it hands out is
 //     routed by the host to a registered project and repository, and gets its
 //     own workspace when the plan is approved. No git is prepared for the
 //     conversation itself.
@@ -57,15 +59,16 @@ export type ExecutionPlan = {
   crossProject: boolean;
 };
 
-/** Is a new conversation the head's cross-project coordination? Whenever
- *  the head is who it is with, from whichever page it was started: the head
- *  belongs to no one project, and routes each task it hands out. Any other
- *  agent at the top of the chart leads in the project the plan picks. */
+/** Is a new conversation the head's cross-project coordination? When it is
+ *  with the head and for no one project. With a project chosen the head leads
+ *  in that project, as any other agent at the top of the chart does. */
 export function headCoordination(input: {
   recipientId: string | null | undefined;
   headId: string | null | undefined;
+  /** The project the person chose, if any. */
+  projectId: string | null | undefined;
 }): boolean {
-  return !!input.headId && input.recipientId === input.headId;
+  return !!input.headId && input.recipientId === input.headId && !input.projectId;
 }
 
 export function isHomeName(name: string | undefined): boolean {

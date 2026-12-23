@@ -1316,6 +1316,36 @@ fn the_head_brief_spans_projects_and_asks_for_destinations() {
 }
 
 #[test]
+fn a_head_conversation_for_one_project_stays_in_it() {
+    let path = temp();
+    let ryan = save(&path, draft("Ryan", None)).unwrap();
+    let maya = save(&path, under("Maya", None, &ryan)).unwrap();
+    let sam = save(&path, under("Sam", Some("p2"), &ryan)).unwrap();
+    let projects = [
+        ("p1".to_owned(), "Shop".to_owned()),
+        ("p2".to_owned(), "App".to_owned()),
+    ];
+    set_head(&path, Some(&ryan.id)).unwrap();
+    let text = project_brief(&path, "chat:shop", "p1", &ryan.id, "Payslips", &projects).unwrap();
+    assert!(text.contains("chose the project Shop"), "{text}");
+    assert!(text.contains(&format!("id `{}`", maya.id)));
+    assert!(
+        !text.contains(&format!("id `{}`", sam.id)),
+        "Sam works only in App"
+    );
+    let held = || lead_for_chat(&path, "chat:shop").unwrap().unwrap();
+    assert!(held().project_only && !held().cross_project);
+
+    // What briefs it again (a provider change, an older page) never frees it.
+    identity_brief(&path, "chat:shop", "Go on".into(), &projects).unwrap();
+    assert!(held().project_only);
+    brief(&path, "chat:shop", "p1", &ryan.id, "More", false, &projects).unwrap();
+    assert!(held().project_only);
+    assert!(brief(&path, "chat:shop", "p2", &ryan.id, "More", false, &projects).is_err());
+    assert_eq!(held().project_id, "p1");
+}
+
+#[test]
 fn a_new_conversation_goes_only_to_an_agent_reporting_to_the_person() {
     let path = temp();
     let ryan = save(&path, draft("Ryan", None)).unwrap();

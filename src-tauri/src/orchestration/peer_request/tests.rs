@@ -3615,6 +3615,7 @@ fn the_direct_report_rule_still_holds_for_every_other_task() {
         manager: Some("ada"),
         cross_project: false,
         run_project: "workspace",
+        only_project: None,
         parent: None,
     };
     let projects = [project("workspace", "/tmp")];

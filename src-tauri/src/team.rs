@@ -237,6 +237,11 @@ pub struct LeadRecord {
     /// destination. Absent on every task handed out from a project.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub cross_project: bool,
+    /// The person chose this one project for the conversation, so no task it
+    /// hands out runs in another (`orchestration::destination`). Never set
+    /// with `cross_project`, and never cleared once set.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub project_only: bool,
     /// Fingerprint of the roster last written to this chat's provider.
     /// Preparing or queueing a brief does not acknowledge delivery.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1569,6 +1574,20 @@ pub fn record_lead(
     project_id: &str,
     cross_project: bool,
 ) -> Result<(), String> {
+    record_lead_in(path, chat_key, lead, project_id, cross_project, false)
+}
+
+/// [`record_lead`], saying too whether the person chose `project_id` as the
+/// only project of this conversation (`LeadRecord::project_only`). A chat
+/// already held to one project stays held to it, whatever is passed.
+fn record_lead_in(
+    path: &Path,
+    chat_key: &str,
+    lead: &TeamAgent,
+    project_id: &str,
+    cross_project: bool,
+    project_only: bool,
+) -> Result<(), String> {
     if crate::lead_threads::is_key(chat_key) {
         let row = crate::chat_index::find(chat_key.trim_start_matches("chat:"))?;
         if row.as_ref().and_then(|r| r.lead_of.as_deref()) != Some(&lead.id) {
@@ -1577,7 +1596,15 @@ pub fn record_lead(
     }
     let _guard = LOCK.lock().map_err(|e| e.to_string())?;
     let mut stored = read(path)?;
+    let mut project_only = project_only;
     if let Some(existing) = stored.leads.iter().find(|r| r.chat_key == chat_key) {
+        if existing.project_only && existing.project_id != project_id {
+            return Err(
+                "This conversation was started for one project. Start a new one for another."
+                    .into(),
+            );
+        }
+        project_only |= existing.project_only;
         if existing.lead_id != lead.id || existing.cross_project != cross_project {
             return Err(format!(
                 "This conversation belongs to {}. Start a new one to talk to {}.",
@@ -1592,6 +1619,7 @@ pub fn record_lead(
         lead_name: lead.name.clone(),
         project_id: project_id.to_owned(),
         cross_project,
+        project_only,
         roster_fingerprint: None,
         created_at: now_ms(),
     });
@@ -2594,6 +2622,23 @@ pub fn brief(
         cross_project,
         projects,
         true,
+        false,
+    )
+}
+
+/// [`brief`] for a conversation the person started for `project_id` and no
+/// other: the brief says so, its roster is who may work there, and the host
+/// refuses a task anywhere else.
+pub fn project_brief(
+    path: &Path,
+    chat_key: &str,
+    project_id: &str,
+    lead_id: &str,
+    task: &str,
+    projects: &[(String, String)],
+) -> Result<String, String> {
+    lead_brief(
+        path, chat_key, project_id, lead_id, task, false, projects, true, true,
     )
 }
 
@@ -2625,7 +2670,7 @@ pub fn handover_brief(
     projects: &[(String, String)],
 ) -> Result<String, String> {
     lead_brief(
-        path, chat_key, project_id, lead_id, task, false, projects, false,
+        path, chat_key, project_id, lead_id, task, false, projects, false, false,
     )
 }
 
@@ -2639,6 +2684,7 @@ fn lead_brief(
     cross_project: bool,
     projects: &[(String, String)],
     person_starts: bool,
+    project_only: bool,
 ) -> Result<String, String> {
     let task = task.trim();
     if task.is_empty() {
@@ -2668,7 +2714,9 @@ fn lead_brief(
     // them; anyone lower down is reached through their manager. A chat that
     // already has a lead keeps it, whatever the chart says now, and handing
     // it to anyone else is refused by `record_lead`.
-    let new_conversation = lead_for_chat(path, chat_key)?.is_none();
+    let held = lead_for_chat(path, chat_key)?;
+    let new_conversation = held.is_none();
+    let project_only = project_only || held.is_some_and(|record| record.project_only);
     if person_starts && new_conversation && !reports_to_person(&lead, &team) {
         let manager = team
             .iter()
@@ -2684,7 +2732,7 @@ fn lead_brief(
     // than the cross-project shortcut. Keep its roster consistent with the
     // destination directory. A project-scoped manager remains confined to the
     // globals and agents visible in its own project.
-    if lead.project_id.is_some() {
+    if lead.project_id.is_some() || project_only {
         team.retain(|agent| agent.visible_in(Some(project_id)));
     }
     let role = if lead.role.is_empty() {
@@ -2712,7 +2760,15 @@ fn lead_brief(
             name = lead.name
         )
     };
-    let routing = if cross_project {
+    let head = if project_only {
+        let project = name_of(project_id).unwrap_or_else(|| "this project".into());
+        format!("{head} The person chose the project {project} for this conversation, and only that one. If the request is plainly about another project, say so before writing any file, and ask the person to start a conversation there; never save another project's work here.")
+    } else {
+        head
+    };
+    let routing = if project_only {
+        "\n\nEvery task runs in this chat's project, and the host refuses any other. When the project has more than one repository, pass `repository` to orchestration_task_create; orchestration_destinations lists them."
+    } else if cross_project {
         "\n\nThis conversation is not tied to one project. Before planning, call orchestration_destinations: it lists every registered project, its repositories, and which of your direct reports may work there. Give EVERY task a destination with orchestration_task_create's `project` (id or name) and, when the project has more than one repository, `repository` (path or name). One objective may span several projects and repositories; create one task per destination. A report scoped to one project can only work in that project. The host refuses an unregistered project or repository and never falls back to another checkout. Ask the person only when the destination is genuinely ambiguous: the request fits more than one project or repository and nothing in it tells them apart. Otherwise choose and say which you chose."
     } else {
         "\n\nTasks run in this chat's project by default. To send one to another registered repository or project, call orchestration_destinations and pass `project` and `repository` to orchestration_task_create; the host refuses anything unregistered."
@@ -2746,7 +2802,14 @@ Workers start as soon as their task is created and its dependencies allow, so cr
 Your direct reports:\n{roster}"
         )
     };
-    record_lead(path, chat_key, &lead, project_id, cross_project)?;
+    record_lead_in(
+        path,
+        chat_key,
+        &lead,
+        project_id,
+        cross_project,
+        project_only,
+    )?;
     // Its peers are whoever shares its team, wherever they work: the whole
     // roster, not the project's slice of it.
     let peers = lead_peers(path, &lead)
@@ -2805,7 +2868,7 @@ pub fn refresh_turn_brief(
     else {
         return Ok(text);
     };
-    if lead.project_id.is_some() {
+    if lead.project_id.is_some() || record.project_only {
         team.retain(|agent| agent.visible_in(Some(&record.project_id)));
     }
     let reports = brief_reports(&team, &lead, projects);
@@ -2849,6 +2912,7 @@ pub fn identity_brief(
         record.cross_project,
         projects,
         false,
+        record.project_only,
     )
 }
 

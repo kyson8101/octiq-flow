@@ -148,6 +148,8 @@ describe("crossProjectChatKeys", () => {
     ];
     expect([...crossProjectChatKeys(leads, "head")]).toEqual(["chat:cto", "chat:old-cto", "chat:past-head"]);
     expect([...crossProjectChatKeys(leads, null)]).toEqual(["chat:cto", "chat:past-head"]);
+    // The head, held to the one project the person picked.
+    expect([...crossProjectChatKeys([{ ...lead("chat:one", "head"), projectOnly: true }], "head")]).toEqual([]);
   });
 
   it("keeps a project agent's chat with no runs in its own project, not a discussion", () => {

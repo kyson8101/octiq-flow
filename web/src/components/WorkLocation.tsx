@@ -1,9 +1,16 @@
+import type { Ref } from "react";
 import { projectSlug } from "../lib/projectSlug";
+import { CHOOSE_PLACE, OPEN_PLACE_LABEL, type OpenPlace } from "../lib/workPlace";
 
 export type WorkLocationProject = {
   id: string;
   name: string;
+  /** Its main folder, for the tooltip. */
+  primary_path?: string;
 };
+
+/** The open place's value in the list. No project id looks like it. */
+const OPEN = "@open";
 
 export type WorkLocationBranches = {
   isRepo: boolean;
@@ -26,24 +33,39 @@ export function WorkLocation({
   projects,
   projectId,
   onProject,
+  openPlace = "general",
+  chosen = true,
+  asked = false,
+  selectRef,
   branch,
   branches = EMPTY,
   onBranch,
   newWorktree,
   onNewWorktree,
-  worktreeOnly,
+  placeOnly,
+  branchHidden,
 }: {
   projects: readonly WorkLocationProject[];
   projectId: string | null;
+  /** A project, or `null` for the open place. */
   onProject: (id: string | null) => void;
+  /** The choice that is no one project, when there is one (lib/workPlace). */
+  openPlace?: OpenPlace | null;
+  /** False until the person has said where the chat works. */
+  chosen?: boolean;
+  /** A send was held because nothing is chosen. */
+  asked?: boolean;
+  selectRef?: Ref<HTMLSelectElement>;
   branch: string;
   branches?: WorkLocationBranches;
   onBranch: (branch: string) => void;
   newWorktree: boolean;
   onNewWorktree: (enabled: boolean) => void;
-  /** Agents mode with Advanced closed: where the task runs is automatic, the
-   *  worktree stays the person's to choose. */
-  worktreeOnly?: boolean;
+  /** Agents mode with no project: there is no branch or worktree to choose. */
+  placeOnly?: boolean;
+  /** Agents mode with Advanced closed: the branch is automatic, the project
+   *  and the worktree stay the person's to choose. */
+  branchHidden?: boolean;
 }) {
   const offeredProjects = projects.filter((project) => projectSlug(project.name) !== "general");
   const branchOptions = branch && !branches.branches.includes(branch)
@@ -72,32 +94,29 @@ export function WorkLocation({
       <span>New worktree</span>
     </label>
   );
-  if (worktreeOnly) {
-    return (
-      <div className="work-location enter-gated" aria-label="New worktree">
-        <span className="work-location-spacer" />
-        {worktree}
-      </div>
-    );
-  }
+  const folder = projects.find((project) => project.id === projectId)?.primary_path;
 
   return (
-    <div className="work-location enter-gated" aria-label="Work location">
-      <label className="work-location-field" title="Project">
+    <div className={`work-location enter-gated${placeOnly || branchHidden ? " is-place" : ""}`} aria-label="Work location">
+      <label className={`work-location-field${chosen ? "" : " is-unchosen"}`} title={chosen ? folder || "Project" : CHOOSE_PLACE}>
         <FolderIcon />
         <span className="sr-only">Project</span>
         <select
+          ref={selectRef}
           aria-label="Project"
-          value={projectId ?? ""}
-          onChange={(event) => onProject(event.target.value || null)}
+          aria-invalid={!chosen && asked ? true : undefined}
+          value={projectId ?? (chosen ? OPEN : "")}
+          onChange={(event) => onProject(event.target.value === OPEN ? null : event.target.value)}
         >
-          <option value="">General</option>
+          {!chosen && <option value="" disabled>Choose a project</option>}
+          {openPlace && <option value={OPEN}>{OPEN_PLACE_LABEL[openPlace]}</option>}
           {offeredProjects.map((project) => (
             <option key={project.id} value={project.id}>{project.name}</option>
           ))}
         </select>
       </label>
 
+      {!placeOnly && !branchHidden && <>
       <span className="work-location-divider" aria-hidden="true" />
 
       <label
@@ -116,10 +135,13 @@ export function WorkLocation({
           {branchOptions.map((name) => <option key={name} value={name}>{name}</option>)}
         </select>
       </label>
+      </>}
 
       <span className="work-location-spacer" />
 
-      {worktree}
+      {!placeOnly && worktree}
+
+      {!chosen && asked && <span className="work-location-ask" role="status">{CHOOSE_PLACE}</span>}
 
       {branches.error && <span className="work-location-error" role="status">{branches.error}</span>}
     </div>

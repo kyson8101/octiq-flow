@@ -184,6 +184,7 @@ import {
   loadLeads, loadTeam, onTeamChanged, recallAgentsMode, rememberAgentsMode, taskBrief,
   type TeamAgent,
 } from "./lib/agentsMode";
+import { CHOOSE_PLACE, openPlaceFor, placeChosen, type OpenPlace } from "./lib/workPlace";
 import { autoExecution, headCoordination, type ExecutionOverrides } from "./lib/agentExecution";
 import { useNewWorktreeChoice, wantsNewWorktree } from "./lib/newWorktree";
 import { keepAssignees, personaFor, senderName, type Assignees } from "./lib/agentPersona";
@@ -846,6 +847,8 @@ export default function App() {
    *  and only what the person changes there overrides the automatic plan. */
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [overrides, setOverrides] = useState<ExecutionOverrides>({});
+  /** The open place the person picked for the new chat (`lib/workPlace`). */
+  const [pickedPlace, setPickedPlace] = useState<OpenPlace | null>(null);
   const [settingsSection, setSettingsSection] = useState<SettingsSection>("projects");
   const [agentsDashboard, setAgentsDashboard] = useState(false);
   const [diskPage, setDiskPage] = useState(false);
@@ -2253,7 +2256,12 @@ export default function App() {
   // The head coordinates from home, whichever page the conversation was
   // started from; a project lead gets a new worktree. Only what the person
   // changes under Advanced overrides it.
-  const headAtHome = newTask && headCoordination({ recipientId: lead?.id, headId: head?.id });
+  // The place is the person's own choice, and a send waits for it.
+  const workProjectId = project && projectSlug(project.name) !== "general" ? project.id : null;
+  const withHead = newTask && !!head?.id && lead?.id === head.id;
+  const openPlace = openPlaceFor({ withHead, agentProjectId: newTask ? lead?.projectId : null });
+  const hasPlace = !!conversationId || placeChosen({ projectId: workProjectId, picked: pickedPlace, offered: openPlace });
+  const headAtHome = newTask && headCoordination({ recipientId: lead?.id, headId: head?.id, projectId: workProjectId });
   const [worktreeChosen, chooseNewWorktree] = useNewWorktreeChoice(
     project && projectSlug(project.name) !== "general" ? project.id : null,
   );
@@ -2584,8 +2592,14 @@ export default function App() {
     setBranch("");
     setBranches(id ? { ...NO_BRANCHES, loading: true } : NO_BRANCHES);
     setOverrides({});
+    setPickedPlace(null);
     setNewChatError(null);
   }, [conversationId]);
+  /** The composer's own list, where "no project" is a choice too. */
+  const choosePlace = useCallback((id: string | null) => {
+    chooseProject(id);
+    if (!id) setPickedPlace(openPlace);
+  }, [chooseProject, openPlace]);
   // A project agent only works in its own project, so picking one moves the
   // draft there: its repository, branch and worktree come from that project
   // exactly as if the person had opened it.
@@ -2772,8 +2786,8 @@ export default function App() {
     });
   }, []);
 
-  /** A new task starts in General. The location strip can bind it to a project
-   *  before the first send; prompt text is never inspected for routing.
+  /** A new task has no place yet: the location strip asks for one, and the
+   *  first send waits for it. Prompt text is never inspected for routing.
    *  The old chat stays intact as a durable record.
    *
    *  A counter rather than a flag: two new chats in a row are two requests,
@@ -2790,6 +2804,7 @@ export default function App() {
     setBranch("");
     setBranches(NO_BRANCHES);
     setOverrides({});
+    setPickedPlace(null);
     setAdvancedOpen(false);
     setRunOpened((before) => ({ ...before, new: false }));
     setWorkflowViews((before) => ({ ...before, new: "chat" }));
@@ -3792,14 +3807,19 @@ export default function App() {
       // Agents mode: the automatic plan decides where a new task runs. It is
       // captured here, at the send, so what runs is exactly what was planned.
       const plan = !conversationId && agentsMode ? executionPlan : null;
-      // The conversation with the head belongs to no one project: it lives in
-      // the home workspace, whichever project is on screen, and the head
-      // routes each task. Its brief then spans every project, and its tasks
-      // name their destinations.
+      // The composer holds the send itself; this is for any other way here.
+      if (!hasPlace) {
+        setNewChatError(CHOOSE_PLACE);
+        return false;
+      }
+      // With "All projects" chosen, the conversation with the head lives in
+      // the home workspace, and the head routes each task. Its brief then
+      // spans every project, and its tasks name their destinations. With a
+      // project chosen, no task leaves that project (`projectOnly`).
       const crossProject = !!taskLead && !!plan?.crossProject;
       let targetProject = crossProject || plan?.target === "home" ? null : project;
       if (!targetProject) {
-        // General is a visible, deliberate default. The prompt is content for
+        // The person chose General, or all projects. The prompt is content for
         // the agent, never a hidden routing surface: `@octiqflow` stays in the
         // message exactly as typed.
         try {
@@ -3831,8 +3851,9 @@ export default function App() {
       text = attachmentPrompt(text, attachments);
       const typed = text;
       if (taskLead) {
+        const projectOnly = !!workProjectId && !crossProject;
         try {
-          text = await taskBrief(keyFor(id), targetProject.id, taskLead.id, text, crossProject);
+          text = await taskBrief(keyFor(id), targetProject.id, taskLead.id, text, crossProject, projectOnly);
         } catch (error) {
           setNewChatError(
             `Could not hand the task to ${taskLead.name}: ${String((error as Error).message ?? error)}`,
@@ -3843,7 +3864,7 @@ export default function App() {
         // between the send and the next read of the record.
         const record: LeadRecord = {
           chatKey: keyFor(id), leadId: taskLead.id, leadName: taskLead.name,
-          projectId: targetProject.id, crossProject: crossProject || undefined, createdAt: Date.now(),
+          projectId: targetProject.id, crossProject: crossProject || undefined, projectOnly: projectOnly || undefined, createdAt: Date.now(),
         };
         setLeads((current) => [...current.filter((item) => item.chatKey !== record.chatKey), record]);
       }
@@ -3968,6 +3989,8 @@ export default function App() {
       workspaces,
       workerChat,
       executionPlan,
+      hasPlace,
+      workProjectId,
       branches,
       threadAgentId,
       leadToken,
@@ -5708,6 +5731,7 @@ export default function App() {
                   role={lead.role ?? ""}
                   scope={headAtHome
                     ? "Works across every project"
+                    : withHead ? `Works only in ${project?.name ?? "the chosen project"} in this chat`
                     : `Works ${lead.projectId ? `only in ${project?.name ?? "its project"}` : "in any project"}`}
                   how={headAtHome
                     ? "Picks the project, repository and teammate for each part, and starts them as soon as the tasks exist."
@@ -6085,14 +6109,17 @@ export default function App() {
             /* A project agent works only in its own project, so Advanced
                offers no other. */
             projects={newTask && lead?.projectId ? workspaces.filter((w) => w.id === lead.projectId) : workspaces}
-            projectId={project && projectSlug(project.name) !== "general" ? project.id : null}
-            onProject={chooseProject}
+            projectId={workProjectId}
+            onProject={choosePlace}
+            openPlace={openPlace}
+            placeChosen={hasPlace}
+            placeOnly={!!executionPlan && !workProjectId}
             branch={executionPlan ? executionPlan.branch : branch}
             branches={branches}
             onBranch={executionPlan ? (value) => setOverrides((o) => ({ ...o, branch: value })) : setBranch}
             newWorktree={executionPlan ? executionPlan.newWorktree : newWorktree}
             onNewWorktree={chooseNewWorktree}
-            showWorkLocation={composesNewChat(conversationId, arrivingChat) && !executionPlan?.crossProject}
+            showWorkLocation={composesNewChat(conversationId, arrivingChat)}
             advanced={executionPlan && composerIdentity && !executionPlan.crossProject ? {
               open: advancedOpen,
               onToggle: () => setAdvancedOpen((open) => !open),

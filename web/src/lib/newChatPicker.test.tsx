@@ -43,7 +43,7 @@ describe("the new conversation screen", () => {
 
     await taskBrief("chat:new", "flow", lead(pickedId)!.id, "Fix the login bug");
     expect(invoke).toHaveBeenCalledWith("team_brief", {
-      chatKey: "chat:new", projectId: "flow", leadId: "zoe", task: "Fix the login bug", crossProject: false,
+      chatKey: "chat:new", projectId: "flow", leadId: "zoe", task: "Fix the login bug", crossProject: false, projectOnly: false,
     });
   });
 
@@ -52,6 +52,6 @@ describe("the new conversation screen", () => {
     expect(app).toMatch(/const pickRecipient = useCallback\(\(agent: TeamAgent\) => \{\n\s*setRecipientId\(agent\.id\);/);
     expect(app).toContain("conversationRecipient({ recipients, pickedId: recipientId, headId: head?.id, projectId: project?.id })");
     expect(app).toContain("const taskLead = agentsMode && !conversationId && text.trim() !== \"/clear\" ? lead : null;");
-    expect(app).toContain("taskBrief(keyFor(id), targetProject.id, taskLead.id, text, crossProject)");
+    expect(app).toContain("taskBrief(keyFor(id), targetProject.id, taskLead.id, text, crossProject, projectOnly)");
   });
 });

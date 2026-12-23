@@ -44,12 +44,13 @@ describe("autoExecution", () => {
     expect(autoExecution({ toHead: false, project: flow, repo }).crossProject).toBe(false);
   });
 
-  it("makes every new conversation with the head its cross-project coordination", () => {
-    expect(headCoordination({ recipientId: "pj", headId: "pj" })).toBe(true);
-    // Whatever page it was started from: there is no project in the rule.
-    expect(headCoordination({ recipientId: "maya", headId: "pj" })).toBe(false);
-    expect(headCoordination({ recipientId: "pj", headId: null })).toBe(false);
-    expect(headCoordination({ recipientId: null, headId: null })).toBe(false);
+  it("makes a conversation with the head cross-project only when no one project was chosen", () => {
+    const projectId = null;
+    expect(headCoordination({ recipientId: "pj", headId: "pj", projectId })).toBe(true);
+    expect(headCoordination({ recipientId: "pj", headId: "pj", projectId: "p-flow" })).toBe(false);
+    expect(headCoordination({ recipientId: "maya", headId: "pj", projectId })).toBe(false);
+    expect(headCoordination({ recipientId: "pj", headId: null, projectId })).toBe(false);
+    expect(headCoordination({ recipientId: null, headId: null, projectId })).toBe(false);
   });
 
   it("lets Advanced overrides win and says so", () => {

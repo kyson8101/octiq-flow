@@ -190,11 +190,13 @@ export async function deleteTeamAgent(id: string): Promise<void> {
 /** The first message of a task: the task, then the lead's brief. Also records
  *  the chat as this lead's.
  *  `crossProject` is the conversation with the configured head: its brief
- *  spans every project and each task it creates names its destination. */
+ *  spans every project and each task it creates names its destination.
+ *  `projectOnly` is a conversation the person started for this one project:
+ *  the host refuses it work anywhere else. */
 export async function taskBrief(
-  chatKey: string, projectId: string, leadId: string, task: string, crossProject = false,
+  chatKey: string, projectId: string, leadId: string, task: string, crossProject = false, projectOnly = false,
 ): Promise<string> {
-  return await bridge.invoke<string>("team_brief", { chatKey, projectId, leadId, task, crossProject });
+  return await bridge.invoke<string>("team_brief", { chatKey, projectId, leadId, task, crossProject, projectOnly });
 }
 
 export async function loadLeads(): Promise<LeadRecord[]> {

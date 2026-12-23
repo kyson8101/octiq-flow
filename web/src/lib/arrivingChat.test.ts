@@ -26,7 +26,7 @@ describe("the chat a link asked for, before it is on screen", () => {
   });
 
   it("is what the app's composer asks", () => {
-    expect(app).toContain("showWorkLocation={composesNewChat(conversationId, arrivingChat) && !executionPlan?.crossProject}");
+    expect(app).toContain("showWorkLocation={composesNewChat(conversationId, arrivingChat)}");
     expect(app).toContain("useState<string | null>(() => opened.current.chat ?? null)");
   });
 });

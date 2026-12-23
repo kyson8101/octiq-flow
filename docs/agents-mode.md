@@ -375,8 +375,20 @@ project has nowhere to work, so it is left out as well.
   default is the first global agent at the top, then one that works in the
   project on screen (`conversationRecipient`). Picking someone never changes
   **Settings → Agents → Talk to**.
-- **The head** is always the cross-project conversation from the home
-  workspace (below).
+- **The place is chosen by the person, before the first send**
+  (`lib/workPlace`). Nothing is preselected on New conversation, and a send
+  with nothing chosen is held in the composer. "All projects" (the head) and
+  "General" (anyone else) are choices like any other, and changing who the
+  chat is with asks again.
+- **The head** with **All projects** is the cross-project conversation from the
+  home workspace (below). With one project chosen it leads in that project.
+- **A conversation started for one project stays in it.** The page sends
+  `projectOnly` with `team_brief`; the lead record keeps it (`project_only`,
+  never cleared), the brief says so and lists only who may work there, and
+  `destination::route` refuses every task of its run that would go to another
+  project, a second-level worker's split included. A handover and a peer
+  request may still name another project: the person answers both. A chat
+  recorded before this has no such limit.
 - **A project agent** only works in its own project, so picking one moves the
   draft to that project. Its repository, branch and worktree are then
   chosen exactly as for any lead in that project, and **Advanced** offers no
@@ -549,12 +561,12 @@ the person picked. So there is no standing rule, only the lift above.
 
 ## Where a new task runs (automatic, with Advanced overrides)
 
-The project, branch and worktree controls are hidden on a new task.
-They are still decided: `lib/agentExecution.ts` (`autoExecution`) chooses them,
+The person chooses the project, always in view on a new task. The branch is
+hidden until Advanced is opened. It is still decided: `lib/agentExecution.ts` (`autoExecution`) chooses them,
 and the send path applies exactly that plan:
 
-- **The head** coordinates from the home workspace (below), whichever page the
-  conversation was started from. No git is prepared
+- **The head, for all projects,** coordinates from the home workspace (below).
+  No git is prepared
   for the conversation. Every task it hands out gets its own destination and
   workspace from the host.
 - **A lead in a project** starts in a **new worktree** of that project only
@@ -580,8 +592,7 @@ chosen in **Settings → Agents → Home workspace** and stored as an id in
 workspace is accepted). With none chosen, or the chosen one removed, it is the
 project named **General**, created lazily as before. No machine path is
 hard-coded: on this machine General is simply the registered project at
-whatever folder the person gave it. Entering the conversation never asks for a
-project or a Git setup.
+whatever folder the person gave it.
 
 ## Environment details (planned vs verified)
 
@@ -646,8 +657,8 @@ agent at the top of the chart (above). With no agent reporting to you at all,
 is someone's report, so it is not offered until it reports to you again.
 
 It is the default of every new conversation, whatever project is on screen.
-Its conversations live in the home workspace and are recorded as cross-project
-lead records (`crossProject: true`). A conversation keeps the lead it was first
+Its conversations for all projects live in the home workspace and are recorded
+as cross-project lead records (`crossProject: true`). A conversation keeps the lead it was first
 handed to: when you configure a different head, the next new conversation
 starts with it, and the host refuses to hand an existing conversation to anyone
 else (`team::record_lead`), so no history is silently retargeted.

@@ -6,11 +6,12 @@ chat switches the single workspace; browser Back and Forward return to
 previously visited chats. Switching chats preserves drafts and leaves
 server-owned agents running.
 
-`Start new chat` opens an unbound task. A leading project mention such as
-`@octiq-flow` selects the workspace explicitly and is removed from the text sent
-to the agent. Without a mention, OctiqFlow looks for one unambiguous project
-name or folder clue in the task. Ambiguous or unrelated work goes to the
-persisted `General` workspace, whose default path is the person's home folder.
+`Start new chat` opens a task with no place yet. The person chooses a project,
+or `General (no project)`, in the strip under the message box, and the first
+send waits for it: the words stay in the box and the list takes the focus
+(`lib/workPlace`). Nothing is chosen for them, and the prompt is never read for
+a project name. `General` is a persisted workspace whose default path is the
+person's home folder.
 Starting a task creates a new durable chat instead of clearing the previous
 chat, so completed work remains available for reference.
 

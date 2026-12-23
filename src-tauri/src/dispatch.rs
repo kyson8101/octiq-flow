@@ -489,6 +489,11 @@ fn route_task(
             None => (None, false, None),
         }
     };
+    // The project the person started the conversation for holds its whole run,
+    // a second-level worker's split included.
+    let only_project = crate::team::lead_for_chat(&team_path, &coordinator)?
+        .filter(|lead| lead.project_only)
+        .map(|lead| lead.project_id);
     let requested = requested.filter(|who| !who.trim().is_empty());
     if manager.is_some() && requested.is_none() {
         return Err("Assign this task to one of your direct reports with `assignee`.".into());
@@ -503,6 +508,7 @@ fn route_task(
             manager: manager.as_deref(),
             cross_project,
             run_project: &run_project,
+            only_project: only_project.as_deref(),
             parent: parent_destination.as_ref(),
         },
     )?;
@@ -2202,7 +2208,12 @@ pub fn dispatch(svc: &Services, cmd: &str, args: Value) -> Result<Value, String>
         "orchestration_destinations" => {
             let actor: String = arg(&args, "actorChatKey")?;
             let team_path = crate::team::default_path();
-            let manager = match crate::team::lead_for_chat(&team_path, &actor)? {
+            let lead = crate::team::lead_for_chat(&team_path, &actor)?;
+            let only_project = lead
+                .as_ref()
+                .filter(|lead| lead.project_only)
+                .map(|lead| lead.project_id.clone());
+            let manager = match lead {
                 Some(lead) => Some(lead.lead_id),
                 None => svc
                     .orchestrations
@@ -2214,6 +2225,7 @@ pub fn dispatch(svc: &Services, cmd: &str, args: Value) -> Result<Value, String>
                 &crate::team::list(&team_path, None, true)?,
                 &crate::workspaces::list_workspaces_impl(&svc.workspaces)?,
                 manager.as_deref(),
+                only_project.as_deref(),
             ))
         }
         // The hook's `worker_servers_available`: which of the person's MCP
@@ -2333,13 +2345,32 @@ pub fn dispatch(svc: &Services, cmd: &str, args: Value) -> Result<Value, String>
                     .into_iter()
                     .map(|p| (p.id, p.name))
                     .collect();
+            let path = crate::team::default_path();
+            let project_id: String = arg(&args, "projectId")?;
+            let lead_id: String = arg(&args, "leadId")?;
+            let task: String = arg(&args, "task")?;
+            let cross_project = arg::<Option<bool>>(&args, "crossProject")?.unwrap_or(false);
+            // The person chose this one project for the conversation.
+            if arg::<Option<bool>>(&args, "projectOnly")?.unwrap_or(false) {
+                if cross_project {
+                    return Err("A conversation is for one project or for all of them.".into());
+                }
+                return to_value(crate::team::project_brief(
+                    &path,
+                    &chat_key,
+                    &project_id,
+                    &lead_id,
+                    &task,
+                    &projects,
+                ));
+            }
             to_value(crate::team::brief(
-                &crate::team::default_path(),
+                &path,
                 &chat_key,
-                &arg::<String>(&args, "projectId")?,
-                &arg::<String>(&args, "leadId")?,
-                &arg::<String>(&args, "task")?,
-                arg::<Option<bool>>(&args, "crossProject")?.unwrap_or(false),
+                &project_id,
+                &lead_id,
+                &task,
+                cross_project,
                 &projects,
             ))
         }
