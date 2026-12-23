@@ -14,23 +14,8 @@
 // Free space is deliberately not a slice. It is the space left, not something
 // consuming it, and colouring it in makes the bar read as far fuller than it is.
 import { useState } from "react";
-import { byServer, type ContextReport as Report } from "../lib/contextReport";
+import { byServer, CONTEXT_COLOURS as COLOURS, type ContextReport as Report } from "../lib/contextReport";
 import { RollingText } from "./RollingNumber";
-
-/** Enough colours for the categories a report actually has. Ordered so the
- *  large, boring ones (prompt, tools) sit at the cool end and the ones you can
- *  do something about stand out. */
-const COLOURS = [
-  "#0a84ff",
-  "#5e5ce6",
-  "#bf5af2",
-  "#ff375f",
-  "#ff9f0a",
-  "#ffd426",
-  "#30d158",
-  "#64d2ff",
-  "#8e8e93",
-];
 
 function short(n: number): string {
   if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;

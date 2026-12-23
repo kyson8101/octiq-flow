@@ -9,6 +9,23 @@
 // once. Nothing here invents or estimates: every number below is lifted from
 // the reply, and anything that does not parse falls back to the markdown,
 // because a wrong chart is worse than an honest table.
+
+/** Enough colours for the categories a report actually has. Ordered so the
+ *  large, boring ones (prompt, tools) sit at the cool end and the ones you can
+ *  do something about stand out. The blocks of context packed away during a
+ *  compaction are drawn in them too (`lib/packingScene`). */
+export const CONTEXT_COLOURS = [
+  "#0a84ff",
+  "#5e5ce6",
+  "#bf5af2",
+  "#ff375f",
+  "#ff9f0a",
+  "#ffd426",
+  "#30d158",
+  "#64d2ff",
+  "#8e8e93",
+];
+
 export type ContextSlice = {
   label: string;
   tokens: number;

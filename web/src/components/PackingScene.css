@@ -1,0 +1,26 @@
+/* Two screen pixels to each of the scene's own, with hard edges. */
+.packing-scene {
+  display: block;
+  box-sizing: content-box;
+  width: 256px;
+  height: 80px;
+  margin: 0 auto 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  background: var(--bg-sunken);
+  image-rendering: pixelated;
+  animation: packing-scene-in 0.22s ease-out;
+}
+
+@keyframes packing-scene-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .packing-scene {
+    animation: none;
+  }
+}

@@ -303,13 +303,13 @@ html[data-zen-transition="options"]::view-transition-new(*) { animation: zen-arr
 
 .app.focus-mode .tool-expand { box-shadow: none; }
 
-.app.focus-mode :is(.roll.is-fresh, .dots, .prose-shot-wait, .prose-media-wait, .compacted-line.is-running),
+.app.focus-mode :is(.roll.is-fresh, .dots, .prose-shot-wait, .prose-media-wait),
 .app.focus-mode .prose.is-typing > :last-child::after {
   animation: none;
 }
 
 .app.focus-mode .prose.is-typing > :last-child::after { opacity: 0.45; }
-.app.focus-mode .compacting-truck { display: none; }
+.app.focus-mode .packing-scene { display: none; }
 .app.focus-mode .roll-stack { animation: none; transform: translateY(-33.3333%); }
 .app.focus-mode .tool-spinner { animation-duration: 2.4s; }
 
