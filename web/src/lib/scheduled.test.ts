@@ -48,6 +48,24 @@ describe("the delivered turn", () => {
   });
 });
 
+describe("words that came from another chat", () => {
+  it("are named by where they came from, not as the chat's own note", () => {
+    const from = scheduledTurnBubble('[OctiqFlow message from another chat] {"id":"msg-1","fromTitle":"Head"}\nNot the person.\n\nWrap up', 0);
+    expect(from).toEqual({ label: "Message from another chat", detail: "Head", text: "Not the person.\n\nWrap up" });
+    const back = scheduledTurnBubble('[OctiqFlow answers from other chats] {"id":"replies-1","answered":1,"chats":2}\nWhat became of it.', 0);
+    expect([back.label, back.detail]).toEqual(["Answers from other chats", "1 of 2 answered"]);
+  });
+
+  it("wait in a row that says whose they are instead of a time", () => {
+    const held = applyScheduledEvent(NO_SCHEDULED, { chatKey: "chat:a", turns: [
+      { ...turn("m", "chat:a"), between: { kind: "message", fromKey: "chat:h", fromTitle: "Head" } },
+      { ...turn("r", "chat:a"), between: { kind: "replies", chats: [] } },
+      turn("own", "chat:a"),
+    ] });
+    expect(held.byChat["chat:a"].map((row) => row.name)).toEqual(["From Head", "Other chats", undefined]);
+  });
+});
+
 describe("a turn that will not be sent", () => {
   it("is said in the chat once", () => {
     const event = { type: "octiq_scheduled_turn_cancelled", id: "x", text: "Scheduled turn cancelled: cancelled by you." };

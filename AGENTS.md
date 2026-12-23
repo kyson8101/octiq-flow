@@ -54,6 +54,7 @@ Detail lives in `docs/agents/`, moved verbatim from this file. **An agent MUST r
 | Scheduling orientation and batches | `docs/agents/scheduling-and-batches.md` | `scheduling.rs`, agent lanes, `orchestration_batch_claim`, `workspace_cleanup_request` |
 | Host approval, retries, reopen, agent removal, peer requests | `docs/agents/plan-approval-retries-and-removal.md` | `orchestration/approval.rs`, `orchestration/retry.rs`, `reserve_attempt_for`, `agent_work.rs`, `team.rs` delete, a task's approved `workerServers` |
 | Scheduled turns | `docs/agents/scheduled-turns.md` | `scheduled_turns.rs`, `agent_chat/scheduled_delivery.rs`, `schedule_turn`, `ScheduledRows`, `lib/scheduled` |
+| Messages between chats | `docs/agents/chat-messages.md` | `agent_chat/chat_messages.rs`, `chats_list`, `chats_send`, `scheduled_turns::Between`, `permission::decide_chosen`, `lib/chatPicks` |
 | Lead threads | `docs/agents/lead-threads.md` | `lead_threads`, `lead_thread_open`, `chat:lead-` keys |
 | Worktree lifespan and removal paths | `docs/agents/worktree-lifespan-and-removal.md` | `worktree_lifespan.rs`, `worktree_lifespan/quarantine.rs`, `remove_proven`, Cleanup, Close, Abandon, Archive |
 | Conventions and gotchas (the rest) | `docs/agents/conventions.md` | hooks that can write, transcripts and receipts, `profile` saves, source-text tests, browser scripts |

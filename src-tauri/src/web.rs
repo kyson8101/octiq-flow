@@ -642,6 +642,7 @@ fn router(ctx: Ctx) -> Router {
         .route("/hook/conversations", post(conversations_handler))
         .route("/hook/job", post(job_handler))
         .route("/hook/schedule", post(schedule_handler))
+        .route("/hook/chats", post(chats_handler))
         .route("/hook/feedback", post(feedback_handler))
         .route("/hook/agents", post(agents_handler))
         .route("/hook/vault", post(vault_handler))
@@ -2625,6 +2626,47 @@ async fn schedule_handler(
                 error.to_string(),
             ),
         ),
+    }
+}
+
+/// `chats_list` and `chats_send` (`docs/agents/chat-messages.md`), for the
+/// chat the capability proves.
+async fn chats_handler(
+    AxumState(ctx): AxumState<Ctx>,
+    headers: axum::http::HeaderMap,
+    Json(request): Json<TaskHook>,
+) -> Response {
+    let claim = HookClaim {
+        chat_key: request.chat_key.as_deref(),
+        session_key: request.session_key.as_deref(),
+        launch_id: None,
+    };
+    let caller = match hook_caller(&ctx.services.chats, &headers, claim) {
+        Ok(caller) => caller,
+        Err(refused) => return hook_refusal(refused),
+    };
+    let chats = &ctx.services.chats;
+    let (chat, session) = (&caller.chat_key, &caller.session_key);
+    let answer = match request.action.as_str() {
+        "list" => crate::agent_chat::chats_list(chats, chat, session, &request.args),
+        "send" => {
+            crate::agent_chat::chats_send(
+                chats,
+                chat,
+                session,
+                &request.args,
+                crate::permission::ask,
+            )
+            .await
+        }
+        _ => Err(crate::outcome::Refusal::new(
+            crate::outcome::ReasonClass::Validation,
+            "Unknown chats action.",
+        )),
+    };
+    match answer {
+        Ok(result) => axum::Json(json!({ "result": result })).into_response(),
+        Err(refusal) => hook_failed(StatusCode::BAD_REQUEST, refusal),
     }
 }
 

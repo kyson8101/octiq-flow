@@ -25,7 +25,7 @@ use crate::agent_provider::AgentKind;
 #[serde(rename_all = "camelCase")]
 pub struct BlockedAction {
     id: String,
-    chat_key: String,
+    pub(crate) chat_key: String,
     kind: &'static str,
     title: &'static str,
     summary: String,

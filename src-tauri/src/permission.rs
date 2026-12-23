@@ -78,6 +78,9 @@ pub const HOST_BOOKKEEPING: &[&str] = &[
     "schedule_turn",
     "schedule_list",
     "schedule_cancel",
+    // Reads the project's chats; messages them only through its own card.
+    "chats_list",
+    "chats_send",
     "ask_user",
     "feedback_submit",
     "feedback_update",
@@ -210,7 +213,7 @@ fn tool_summary(request: &Request) -> String {
 pub struct Asked {
     id: String,
     #[serde(flatten)]
-    request: Request,
+    pub(crate) request: Request,
 }
 
 impl Asked {
@@ -540,6 +543,52 @@ pub fn decide(id: &str, decision: Decision, remember: bool) -> bool {
     delivered
 }
 
+/// The field of a card's `tool_input` that names a batch the person may allow
+/// in part. Host cards only (`Request::once`).
+pub(crate) const BATCH: &str = "batch";
+
+/// What the person left ticked on each allowed batch, until its card's caller
+/// takes it.
+static CHOSEN: Mutex<Option<HashMap<String, Vec<String>>>> = Mutex::new(None);
+
+/// `decide`, for a card whose parts can be unticked. The choice is kept before
+/// the answer goes, so the caller that wakes on the answer finds it.
+pub fn decide_chosen(id: &str, decision: Decision, chosen: Vec<String>) -> bool {
+    let batch = with_pending(|p| {
+        let request = &p.get(id)?.asked.request;
+        let batch = request.tool_input.as_ref()?[BATCH].as_str()?;
+        request.once.then(|| batch.to_string())
+    });
+    let keep = batch.filter(|_| decision == Decision::Allow);
+    if let Some(batch) = &keep {
+        let mut kept = CHOSEN.lock().unwrap_or_else(|e| e.into_inner());
+        kept.get_or_insert_with(HashMap::new)
+            .insert(batch.clone(), chosen);
+    }
+    let delivered = decide(id, decision, false);
+    if !delivered {
+        // Nobody is left to take it.
+        keep.and_then(|batch| take_chosen(&batch));
+    }
+    delivered
+}
+
+/// What was left ticked on `batch`. `None` when the page sent no choice: the
+/// whole card was allowed.
+pub(crate) fn take_chosen(batch: &str) -> Option<Vec<String>> {
+    let mut kept = CHOSEN.lock().unwrap_or_else(|e| e.into_inner());
+    kept.as_mut()?.remove(batch)
+}
+
+/// What a page leaves ticked on `batch`, for a test that answers the card
+/// itself.
+#[cfg(test)]
+pub(crate) fn test_choose(batch: &str, chosen: Vec<String>) {
+    let mut kept = CHOSEN.lock().unwrap_or_else(|e| e.into_inner());
+    kept.get_or_insert_with(HashMap::new)
+        .insert(batch.into(), chosen);
+}
+
 /// Put a question on the list the way `ask` does once a browser is watching,
 /// for a test of code that reads the list. `decide` takes it off again.
 #[cfg(test)]
@@ -743,6 +792,53 @@ mod tests {
         assert_eq!(Decision::Allow.as_str(), "allow");
         assert_eq!(Decision::Deny.as_str(), "deny");
         assert_eq!(Decision::Abstain.as_str(), "abstain");
+    }
+
+    /// The choice has to be there when the caller wakes on the Allow, and a
+    /// Deny must leave none that a later card could be answered with.
+    #[test]
+    fn what_is_left_ticked_reaches_the_card_it_was_ticked_on() {
+        let raise = |batch: &str, once: bool| {
+            let id = uuid::Uuid::new_v4().to_string();
+            let (tx, rx) = oneshot::channel();
+            let asked = Asked::of(
+                id.clone(),
+                Request {
+                    tool_input: Some(serde_json::json!({ BATCH: batch })),
+                    once,
+                    ..Default::default()
+                },
+            );
+            with_pending(|p| {
+                p.insert(
+                    id.clone(),
+                    Waiting {
+                        tx,
+                        remember: None,
+                        asked,
+                    },
+                )
+            });
+            (id, rx)
+        };
+        let pick = || vec!["a".to_string()];
+        let (id, mut rx) = raise("allowed", true);
+        assert!(decide_chosen(&id, Decision::Allow, pick()));
+        assert_eq!(rx.try_recv(), Ok(Decision::Allow));
+        assert_eq!(take_chosen("allowed"), Some(pick()));
+        assert_eq!(take_chosen("allowed"), None);
+
+        let (id, _rx) = raise("denied", true);
+        assert!(decide_chosen(&id, Decision::Deny, pick()));
+        assert_eq!(take_chosen("denied"), None);
+        // An agent's own tool call may carry a field of that name.
+        let (id, _rx) = raise("not-ours", false);
+        assert!(decide_chosen(&id, Decision::Allow, pick()));
+        assert_eq!(take_chosen("not-ours"), None);
+        let (id, rx) = raise("gone", true);
+        drop(rx);
+        assert!(!decide_chosen(&id, Decision::Allow, pick()));
+        assert_eq!(take_chosen("gone"), None);
     }
 
     #[test]

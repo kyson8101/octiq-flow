@@ -13,15 +13,15 @@ use crate::test_dir::TestDir;
 
 const MINUTE: i64 = 60_000;
 
-struct World {
-    svc: Services,
+pub(crate) struct World {
+    pub(crate) svc: Services,
     _roster: crate::team::TestTeamPath,
     _process: crate::profile::Started,
     home: TestDir,
 }
 
 impl World {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let home = TestDir::new("scheduled-delivery").canonicalized();
         let process = crate::profile::started_in(&home);
         let roster = crate::team::use_test_path(crate::profile::profile_dir().join("team.json"));
@@ -35,7 +35,7 @@ impl World {
     }
 
     /// The server again: every store read from the profile, no process.
-    fn restart(&mut self) {
+    pub(crate) fn restart(&mut self) {
         for key in self.svc.chats.scheduled.chats() {
             let _ = end_process(&self.svc.chats, &key);
         }
@@ -49,13 +49,13 @@ impl World {
     }
 
     /// A listed chat whose row holds `over` on top of a whole record.
-    fn chat(&self, over: Value) -> String {
+    pub(crate) fn chat(&self, over: Value) -> String {
         let id = format!("sched-{}", uuid::Uuid::new_v4().simple());
         self.row(&id, 100, over);
         format!("chat:{id}")
     }
 
-    fn row(&self, id: &str, updated: i64, over: Value) {
+    pub(crate) fn row(&self, id: &str, updated: i64, over: Value) {
         let mut row = json!({
             "id": id, "projectId": "project", "updatedAt": updated, "cwd": self.folder("tree"),
             "modelId": "claude:sonnet", "access": "read", "effort": "low", "sessionId": "s-1",
@@ -80,11 +80,11 @@ impl World {
         answer["id"].as_str().unwrap().to_string()
     }
 
-    fn sweep(&self, now: i64) {
+    pub(crate) fn sweep(&self, now: i64) {
         sweep_scheduled_turns(&self.svc, now);
     }
 
-    fn waiting(&self, key: &str) -> usize {
+    pub(crate) fn waiting(&self, key: &str) -> usize {
         self.svc.chats.scheduled.pending(Some(key)).unwrap().len()
     }
 }
@@ -103,7 +103,7 @@ fn services(home: &std::path::Path) -> Services {
     svc
 }
 
-fn now() -> i64 {
+pub(crate) fn now() -> i64 {
     chrono::Utc::now().timestamp_millis()
 }
 

@@ -15,6 +15,9 @@ export type ScheduledTurn = {
   sending: boolean;
   /** Why the last try to send it did not go, when one did not. */
   lastError?: string;
+  /** Words between two chats (`docs/agents/chat-messages.md`), not a note the
+   *  chat left itself: what the row is called in place of its time. */
+  name?: string;
 };
 
 export type ScheduledState = {
@@ -37,7 +40,14 @@ function readTurn(raw: unknown): ScheduledTurn | null {
     message: typeof r.message === "string" ? r.message : "",
     sending: r.sending === true,
     lastError: typeof r.lastError === "string" && r.lastError ? r.lastError : undefined,
+    name: betweenName(r.between),
   };
+}
+
+function betweenName(raw: unknown): string | undefined {
+  const between = raw as { kind?: unknown; fromTitle?: unknown } | null | undefined;
+  if (between?.kind === "message") return `From ${typeof between.fromTitle === "string" ? between.fromTitle : "another chat"}`;
+  return between?.kind === "replies" ? "Other chats" : undefined;
 }
 
 function readTurns(raw: unknown): ScheduledTurn[] {
@@ -90,6 +100,19 @@ export const SCHEDULED_TURN_PREFIX = "octiq-scheduled-";
 /** The tag its text opens with (`scheduled_delivery.rs`). */
 export const SCHEDULED_TAG = "[OctiqFlow scheduled turn]";
 
+/** What a turn the schedule delivers is called, by the tag its text opens
+ *  with. The last two carry words between chats (`chat_messages.rs`). */
+const TURN_NAMES: [tag: string, name: string][] = [
+  [SCHEDULED_TAG, "Scheduled turn"],
+  ["[OctiqFlow message from another chat]", "Message from another chat"],
+  ["[OctiqFlow answers from other chats]", "Answers from other chats"],
+];
+
+export function scheduledTurnName(text: string): string {
+  const said = readTaskBrief(text)?.task ?? text;
+  return TURN_NAMES.find(([tag]) => said.startsWith(tag))?.[1] ?? "Scheduled turn";
+}
+
 export function isScheduledTurn(turnId?: string | null): boolean {
   return typeof turnId === "string" && turnId.startsWith(SCHEDULED_TURN_PREFIX);
 }
@@ -112,11 +135,12 @@ export function scheduledTurnBubble(text: string, nowMs: number, locale?: string
   const said = readTaskBrief(text)?.task ?? text;
   const end = said.indexOf("\n");
   const first = end < 0 ? said : said.slice(0, end);
-  type Head = { dueAt?: unknown; lateSeconds?: unknown };
+  type Head = { dueAt?: unknown; lateSeconds?: unknown; fromTitle?: unknown; answered?: unknown; chats?: unknown };
   let head = null as Head | null;
-  if (first.startsWith(`${SCHEDULED_TAG} {`)) {
+  const tag = TURN_NAMES.find(([opens]) => first.startsWith(`${opens} {`))?.[0];
+  if (tag) {
     try {
-      head = JSON.parse(first.slice(SCHEDULED_TAG.length + 1)) as Head;
+      head = JSON.parse(first.slice(tag.length + 1)) as Head;
     } catch {
       head = null;
     }
@@ -124,10 +148,12 @@ export function scheduledTurnBubble(text: string, nowMs: number, locale?: string
   const due = typeof head?.dueAt === "string" ? Date.parse(head.dueAt) : Number.NaN;
   const late = typeof head?.lateSeconds === "number" ? head.lateSeconds : 0;
   return {
-    label: "Scheduled turn",
+    label: scheduledTurnName(said),
     detail: [
       Number.isFinite(due) ? `due ${scheduledWhen(due, nowMs, locale)}` : "",
       late >= 60 ? `${lateWords(late)} late` : "",
+      typeof head?.fromTitle === "string" ? head.fromTitle : "",
+      typeof head?.answered === "number" && typeof head.chats === "number" ? `${head.answered} of ${head.chats} answered` : "",
     ].filter(Boolean).join(" · "),
     text: head && end >= 0 ? said.slice(end + 1) : said,
   };

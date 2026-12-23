@@ -32,6 +32,7 @@ import { useEffect, useId, useMemo, useState } from "react";
 import { ASK_WAIT_SECS, askDeadline, askRemaining, askWaitSecs, clockText } from "../lib/askClock";
 import { askDetail, changeFacts, isCommand, type ChangeRow } from "../lib/askDetail";
 import { bridge } from "../lib/bridge";
+import { chatPicks, type ChatPick } from "../lib/chatPicks";
 import {
   allowHeld, chars, commandDrawn, commandFold, commandOpens, commandShown, commandTitle, count, diffLabel, drawnWhole, sameCommand,
   hiddenIn, hiddenNote, lineFeedAfter, longRowsLabel, marksInText, notShown,
@@ -177,6 +178,40 @@ function CommandText({ text, lineFeedFollows, written }: {
   return <>{parts.map((part, i) => (typeof part === "string" ? part : <Mark key={i} code={part.code} />))}</>;
 }
 
+/** The chats an agent wants to message, each with its exact words and a tick
+ *  the person can take off. A long message is folded to its first line and its
+ *  size; the card's one disclosure opens them all. */
+export function ChatPickRows({ picks, unticked, open, disabled, onToggle }: {
+  picks: ChatPick[];
+  unticked: string[];
+  open: boolean;
+  disabled: boolean;
+  onToggle: (chat: string) => void;
+}) {
+  return (
+    <ul className="ask-chats">
+      {picks.map((pick) => {
+        const on = !unticked.includes(pick.chat);
+        const text = textFold(pick.message);
+        return (
+          <li key={pick.chat} data-off={!on || undefined}>
+            <label>
+              <input type="checkbox" checked={on} disabled={disabled} onChange={() => onToggle(pick.chat)} />
+              <span className="ask-chats-name">
+                <span className="ask-chats-title">{pick.title}</span>{" "}
+                <span className="ask-chats-facts">{pick.facts}</span>
+              </span>
+            </label>
+            {text.whole || open
+              ? <p className="ask-chats-text">{pick.message}</p>
+              : <p className="ask-chats-text"><span className="ask-card-first">{text.first}</span><span className="ask-chats-facts">{text.rest}</span></p>}
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
 /** The path a tool is about to touch, when it names one. */
 function target(ask: Ask): string | null {
   const input = ask.toolInput ?? {};
@@ -225,6 +260,8 @@ export function PermissionAsk({ ask, agent, onAnswered, startOpen = false }: {
   // A change to the registered agents, as the rows the host sent beside its
   // text. Rows that are not exactly the shape drawn below leave the text.
   const facts = extra?.label === "change" ? changeFacts(ask.toolInput?.changeFacts) : null;
+  // Messages to other chats, which can be unticked one by one.
+  const picks = useMemo(() => (extra?.label === "change" ? chatPicks(ask.toolInput) : null), [extra?.label, ask.toolInput]);
   // The same icon and the same name the chat's own tool cards use. The question
   // is about a call that is one second away from appearing there, so it should
   // already look like it.
@@ -259,7 +296,7 @@ export function PermissionAsk({ ask, agent, onAnswered, startOpen = false }: {
   // Too many to set each apart: their codes are written into the text, in
   // both of the texts drawn, and the line under them says so.
   const written = !!hidden && marksInText(hidden.count);
-  const prose = extra && !facts && !command ? extra.body : null;
+  const prose = extra && !facts && !picks && !command ? extra.body : null;
   // A text the page cannot draw whole is not opened in part. Whichever part
   // of the ask it is, the ask cannot be allowed from this card.
   const over = useMemo(() => {
@@ -273,10 +310,12 @@ export function PermissionAsk({ ask, agent, onAnswered, startOpen = false }: {
     return 0;
   }, [command, prose, facts]);
   const text = useMemo(() => (prose !== null && over === 0 ? textFold(prose) : null), [prose, over]);
+  const longPicks = (picks ?? []).filter((pick) => !textFold(pick.message).whole).length;
   const folded = [
     diff && diffLabel(diff),
     over === 0 && longRows.length > 0 && longRowsLabel(longRows.length),
     text && !text.whole && text.rest,
+    longPicks > 0 && count(longPicks, "full message"),
   ];
   const folds = folded.some(Boolean);
   const what = extra?.label === "replacing with" ? "text" : extra?.label ?? "command";
@@ -308,10 +347,14 @@ export function PermissionAsk({ ask, agent, onAnswered, startOpen = false }: {
   const held = !!asked && (allowHeld(unshown, whole, asked) || (rememberedOpen && !sameCommand(whole, asked)));
   // Held until it is opened, or unavailable for good: either way the reason
   // is a sentence on the card, and the answers point at it.
-  const off = held || over > 0;
+  const [unticked, setUnticked] = useState<string[]>([]);
+  const chosen = picks?.map((pick) => pick.chat).filter((chat) => !unticked.includes(chat));
+  const noneLeft = chosen?.length === 0;
+  const off = held || over > 0 || noneLeft;
   // A command within the bound by its own length and past it as drawn says
   // both sizes: the drawn one is why.
-  const why = over > 0 ? tooLongNote(what, over, undefined, undefined, command?.tooLong ? command.drawn : undefined)
+  const why = noneLeft ? "Tick at least one chat, or deny."
+    : over > 0 ? tooLongNote(what, over, undefined, undefined, command?.tooLong ? command.drawn : undefined)
     : held ? unshown === 0 ? "Wait for the full command to be drawn." : `Open the full ${what} to allow it.` : "";
   const commandId = useId();
   const whyId = useId();
@@ -329,6 +372,7 @@ export function PermissionAsk({ ask, agent, onAnswered, startOpen = false }: {
         // the exact line: someone who allows `pnpm test` means pnpm, not that
         // string. The backend drops the lot when the chat stops.
         remember: choice === "always",
+        ...(chosen && choice === "allow" ? { chosen } : {}),
       });
     } catch (problem) {
       // A stored card does not expire: it is still there, unanswered.
@@ -395,6 +439,14 @@ export function PermissionAsk({ ask, agent, onAnswered, startOpen = false }: {
               </div>
             ))}
           </dl>
+        </div>
+      )}
+
+      {picks && (
+        <div className="ask-card-detail">
+          <ChatPickRows picks={picks} unticked={unticked} open={fold.shown} disabled={!!sending}
+            onToggle={(chat) => setUnticked((was) => (was.includes(chat) ? was.filter((one) => one !== chat) : [...was, chat]))} />
+          {noneLeft && <p className="ask-command-unseen"><span className="ask-card-why" id={whyId}>{why}</span></p>}
         </div>
       )}
 

@@ -6,8 +6,9 @@
 
 use chrono::TimeZone;
 
+use super::chat_messages::{between_text, collect_replies, MESSAGE_TAG, REPLIES_TAG};
 use super::*;
-use crate::scheduled_turns::{Notice, Turn, TURN_PREFIX};
+use crate::scheduled_turns::{Between, Notice, Turn, TURN_PREFIX};
 use crate::transcript::Held;
 use crate::workspaces::WorkspaceState;
 
@@ -46,6 +47,7 @@ pub(crate) fn sweep_scheduled_turns(
             cancel_scheduled_turns(manager, &key, "the chat's folder was removed");
         }
     }
+    collect_replies(manager, now);
     let due = match manager.scheduled.claim_due(now) {
         Ok(due) => due,
         Err(why) => {
@@ -60,10 +62,7 @@ pub(crate) fn sweep_scheduled_turns(
             Outcome::Lost(why) => {
                 let notice = Notice {
                     kind: "octiq_scheduled_turn_failed".into(),
-                    text: format!(
-                        "Scheduled turn for {} was not delivered: {why}",
-                        when(turn.run_at)
-                    ),
+                    text: format!("{} was not delivered: {why}", named(&turn)),
                 };
                 if let Some(why) = manager.scheduled.lose(&turn, notice) {
                     crate::unsaved::say("the failed scheduled turn", why);
@@ -141,6 +140,7 @@ pub(crate) fn scheduled_turn_call(
                 .pending(Some(chat_key))
                 .map_err(&invalid)?
                 .iter()
+                .filter(|turn| turn.between.is_none())
                 .map(shown)
                 .collect::<Vec<_>>(),
         })),
@@ -202,10 +202,21 @@ pub(crate) fn cancel_scheduled_turns(manager: &ChatManager, key: &str, why: &str
     said_cancelled(manager, key, cancelled);
 }
 
+/// The turn, as a line in its chat calls it.
+fn named(turn: &Turn) -> String {
+    match &turn.between {
+        None => format!("Scheduled turn for {}", when(turn.run_at)),
+        Some(Between::Message { from_title, .. }) => {
+            format!("Message from the chat \"{from_title}\"")
+        }
+        Some(Between::Replies { .. }) => "The wait for other chats' answers".into(),
+    }
+}
+
 fn cancelled_notice(why: &str) -> impl Fn(&Turn) -> Notice + '_ {
     move |turn| Notice {
         kind: "octiq_scheduled_turn_cancelled".into(),
-        text: format!("Scheduled turn for {} cancelled: {why}.", when(turn.run_at)),
+        text: format!("{} cancelled: {why}.", named(turn)),
     }
 }
 
@@ -488,6 +499,9 @@ fn late_words(ms: i64) -> String {
 }
 
 fn turn_text(turn: &Turn, now: i64) -> String {
+    if let Some(between) = &turn.between {
+        return between_text(turn, between);
+    }
     let late = (now - turn.run_at).max(0);
     let head = json!({
         "id": turn.id,
@@ -513,7 +527,11 @@ pub(crate) fn held_note(turn_id: &str, text: &str) -> Option<String> {
     let said = text
         .rfind(crate::team::BRIEF_MARK)
         .map_or(text, |at| &text[..at]);
-    let turn = said.find(TAG).map_or(said, |at| &said[at..]);
+    let turn = [TAG, MESSAGE_TAG, REPLIES_TAG]
+        .iter()
+        .filter_map(|tag| said.find(tag))
+        .min()
+        .map_or(said, |at| &said[at..]);
     let note = turn.split_once("\n\n").map_or(turn, |(_, note)| note);
     Some(note.to_string())
 }
@@ -539,4 +557,4 @@ pub(super) fn require_pending(
 
 #[cfg(test)]
 #[path = "scheduled_delivery_tests.rs"]
-mod tests;
+pub(super) mod tests;

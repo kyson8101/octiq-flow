@@ -100,7 +100,11 @@ fn without_brief(body: &str) -> String {
 fn user(event: &Value, body: String) -> Entry {
     // A turn the agent scheduled: the person neither wrote nor approved it.
     if crate::scheduled_turns::is_scheduled_line(event) {
-        return entry("system", "Scheduled turn".into(), without_brief(&body));
+        return entry(
+            "system",
+            crate::scheduled_turns::speaker(event).into(),
+            without_brief(&body),
+        );
     }
     if event["octiq_user_turn"] != true {
         if event["parent_tool_use_id"]

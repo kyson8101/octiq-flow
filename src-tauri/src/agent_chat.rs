@@ -8076,6 +8076,9 @@ pub(crate) use scheduled_delivery::{
     cancel_scheduled_turn, cancel_scheduled_turns, scheduled_turn_call, sweep_scheduled_turns,
 };
 
+mod chat_messages;
+pub(crate) use chat_messages::{chats_list, chats_send};
+
 mod access;
 pub use access::*;
 

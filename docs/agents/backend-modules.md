@@ -94,6 +94,8 @@ Moved verbatim from AGENTS.md on 2026-11-24.
 - `fsbrowse.rs` — file browser listing and reads.
 - `scheduled_turns.rs` — the one-shot turns agents schedule for their own chat,
   delivered by `agent_chat/scheduled_delivery.rs`. See `scheduled-turns.md`.
+  It also carries the messages one chat sends others
+  (`agent_chat/chat_messages.rs`). See `chat-messages.md`.
 - `weekly_review.rs` — the weekly lead review: a once-a-minute tick opens one
   new chat per lead at the weekly slot, run as that lead and seeded with a
   digest the host builds from the ledger and the vault. The intent (chat id and

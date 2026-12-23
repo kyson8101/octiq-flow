@@ -1633,6 +1633,12 @@ pub fn dispatch(svc: &Services, cmd: &str, args: Value) -> Result<Value, String>
             if id.starts_with(crate::review_proposals::ID_PREFIX) {
                 return Ok(json!(crate::review_proposals::decide(svc, &id, decision)?));
             }
+            // A batch card: only what the person left ticked.
+            if let Some(chosen) = arg::<Option<Vec<String>>>(&args, "chosen")? {
+                return Ok(json!(crate::permission::decide_chosen(
+                    &id, decision, chosen
+                )));
+            }
             Ok(json!(crate::permission::decide(&id, decision, remember)))
         }
 

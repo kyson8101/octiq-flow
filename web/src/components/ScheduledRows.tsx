@@ -37,7 +37,7 @@ export function ScheduledRow({ turn, now }: { turn: ScheduledTurn; now: number }
   const panel = useId();
   const flight = `scheduled:${turn.id}`;
   const flying = useInFlight(flight);
-  const when = turn.runAt <= now ? `Due ${scheduledWhen(turn.runAt, now)}` : scheduledWhen(turn.runAt, now);
+  const when = turn.name ?? (turn.runAt <= now ? `Due ${scheduledWhen(turn.runAt, now)}` : scheduledWhen(turn.runAt, now));
 
   const cancel = () => {
     setRefused("");
@@ -57,7 +57,7 @@ export function ScheduledRow({ turn, now }: { turn: ScheduledTurn; now: number }
         </button>
         {turn.sending
           ? <span className="scheduled-row-state" role="status">Sending…</span>
-          : <button type="button" className="scheduled-cancel" aria-label={`Cancel the scheduled turn for ${when}`}
+          : <button type="button" className="scheduled-cancel" aria-label={turn.name ? `Cancel: ${turn.name}` : `Cancel the scheduled turn for ${when}`}
               aria-disabled={flying || undefined} onKeyDown={dropHeld}
               onClick={(event) => {
                 // A row above that leaves moves this button under the same

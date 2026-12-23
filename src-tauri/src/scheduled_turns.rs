@@ -7,7 +7,7 @@
 //! (`agent_chat::scheduled_delivery`), so a level the person lowered in
 //! between is the level it gets. See `docs/agents/scheduled-turns.md`.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Mutex;
 
@@ -39,6 +39,22 @@ pub(crate) fn is_scheduled_line(event: &Value) -> bool {
             .any(|id| id.as_str().is_some_and(|id| id.starts_with(TURN_PREFIX)))
 }
 
+/// Who a delivered scheduled turn's line speaks for, as history readers say it.
+pub(crate) fn speaker(event: &Value) -> &'static str {
+    let id = [
+        &event["octiq_scheduled_turn"],
+        &event["octiq_user_turn_id"],
+        &event["uuid"],
+    ]
+    .iter()
+    .find_map(|id| id.as_str()?.strip_prefix(TURN_PREFIX));
+    match id {
+        Some(id) if id.starts_with(MESSAGE_ID) => "Message from another chat",
+        Some(id) if id.starts_with(REPLIES_ID) => "Answers from other chats",
+        _ => "Scheduled turn",
+    }
+}
+
 /// What `octiq_origin` says on a delivered scheduled turn.
 pub(crate) const ORIGIN: &str = "scheduled";
 /// This store, in the list of what still owes a save (`profile_status`).
@@ -68,6 +84,51 @@ pub(crate) struct Notice {
     pub text: String,
 }
 
+/// A turn that carries words between two chats of the person's
+/// (`agent_chat::chat_messages`), and not a note a chat left itself.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", tag = "kind")]
+pub(crate) enum Between {
+    /// To a chat, from the agent of another, once the person allowed it.
+    #[serde(rename_all = "camelCase")]
+    Message {
+        from_key: String,
+        from_title: String,
+    },
+    /// Back to the chat that sent: due when every chat has answered, or at
+    /// its `run_at` with what there is by then.
+    Replies { chats: Vec<Asked> },
+}
+
+/// One chat that was messaged, and how that went.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Asked {
+    pub key: String,
+    pub title: String,
+    /// The id of the turn that carries the message.
+    pub turn_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply: Option<Reply>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", tag = "how", content = "text")]
+pub(crate) enum Reply {
+    /// The turn's closing words; none when it ended with nothing said.
+    Answered(String),
+    /// It never reached the agent.
+    NotDelivered,
+    /// The turn was stopped or failed; what it had said by then.
+    CutShort(String),
+}
+
+/// The start of the id of a turn that carries a message from another chat.
+/// Said by the id, so it is known when the entry is gone.
+const MESSAGE_ID: &str = "msg-";
+/// The same for the turn that brings the answers back.
+const REPLIES_ID: &str = "replies-";
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Turn {
@@ -86,9 +147,58 @@ pub(crate) struct Turn {
     pub last_error: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notice: Option<Notice>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub between: Option<Between>,
 }
 
 impl Turn {
+    /// Words from one chat to another, to go at the next sweep.
+    pub(crate) fn message(to: &str, from: (&str, &str), words: &str, now: i64) -> Self {
+        Self::between(
+            format!("{MESSAGE_ID}{}", uuid::Uuid::new_v4().simple()),
+            to,
+            now,
+            now,
+            words,
+            Between::Message {
+                from_key: from.0.into(),
+                from_title: from.1.into(),
+            },
+        )
+    }
+
+    /// The answers of `chats`, back to `to`, at the latest at `by`.
+    pub(crate) fn replies(to: &str, chats: Vec<Asked>, by: i64, now: i64) -> Self {
+        let count = chats.len();
+        Self::between(
+            format!("{REPLIES_ID}{}", uuid::Uuid::new_v4().simple()),
+            to,
+            by,
+            now,
+            &format!(
+                "Waiting for {count} chat{} to answer",
+                if count == 1 { "" } else { "s" }
+            ),
+            Between::Replies { chats },
+        )
+    }
+
+    fn between(id: String, to: &str, run_at: i64, now: i64, words: &str, between: Between) -> Self {
+        Self {
+            id,
+            chat_key: to.into(),
+            run_at,
+            created_at: now,
+            message: words.into(),
+            created_by: "agent".into(),
+            delivery: Delivery::Scheduled,
+            retry_at: None,
+            last_error: None,
+            notice: None,
+            between: Some(between),
+        }
+    }
+
     pub(crate) fn turn_id(&self) -> String {
         format!("{TURN_PREFIX}{}", self.id)
     }
@@ -117,6 +227,7 @@ impl Turn {
             "message": self.message,
             "sending": self.delivery == Delivery::Dispatching,
             "lastError": self.last_error,
+            "between": self.between,
         })
     }
 }
@@ -143,6 +254,8 @@ struct State {
     /// that turn's id (`reissued`). Never saved: only the process given the
     /// new id can echo it.
     reissued: HashMap<String, String>,
+    /// When to look again for the answer to a message, by its entry id.
+    look_after: HashMap<String, i64>,
     /// When to try an owed notice again, by entry id.
     notice_after: HashMap<String, i64>,
 }
@@ -248,6 +361,7 @@ impl Store {
             retry_at: None,
             last_error: None,
             notice: None,
+            between: None,
         };
         let mut state = self.lock();
         if let Some(why) = &state.load_error {
@@ -256,7 +370,7 @@ impl Store {
         let pending = state
             .turns
             .values()
-            .filter(|turn| turn.pending() && turn.chat_key == chat_key)
+            .filter(|turn| turn.pending() && turn.between.is_none() && turn.chat_key == chat_key)
             .count();
         if pending >= MAX_PENDING {
             return Err(format!(
@@ -268,6 +382,75 @@ impl Store {
         self.save(&mut state, next)?;
         Self::announce(&state, chat_key);
         Ok(turn)
+    }
+
+    /// Keep a batch of messages and the turn that brings their answers back.
+    /// One save: all of it is kept, or none.
+    pub(crate) fn post(&self, turns: Vec<Turn>) -> Result<(), String> {
+        let mut state = self.lock();
+        if let Some(why) = &state.load_error {
+            return Err(why.clone());
+        }
+        let keys: BTreeSet<String> = turns.iter().map(|turn| turn.chat_key.clone()).collect();
+        let mut next = state.turns.clone();
+        next.extend(turns.into_iter().map(|turn| (turn.id.clone(), turn)));
+        self.save(&mut state, next)?;
+        for key in &keys {
+            Self::announce(&state, key);
+        }
+        Ok(())
+    }
+
+    /// Record what became of messages (`turn_id` and its reply) that the turn
+    /// `id` waits for. With the last of them it is due at once. A save that
+    /// fails is owed: a restart reads the same answers from the chats again.
+    pub(crate) fn answered(&self, id: &str, replies: Vec<(String, Reply)>, now: i64) {
+        let mut state = self.lock();
+        for (turn_id, _) in &replies {
+            state.look_after.remove(turn_id);
+        }
+        let Some(turn) = state.turns.get_mut(id).filter(|turn| turn.pending()) else {
+            return;
+        };
+        let Some(Between::Replies { chats }) = &mut turn.between else {
+            return;
+        };
+        for (turn_id, reply) in replies {
+            if let Some(asked) = chats.iter_mut().find(|asked| asked.turn_id == turn_id) {
+                asked.reply.get_or_insert(reply);
+            }
+        }
+        let left = chats.iter().filter(|asked| asked.reply.is_none()).count();
+        let of = chats.len();
+        if left == 0 {
+            turn.run_at = turn.run_at.min(now);
+        }
+        turn.message = format!("{} of {of} chats have answered", of - left);
+        let key = turn.chat_key.clone();
+        state.owed = self.write(&state.turns).is_err();
+        Self::announce(&state, &key);
+    }
+
+    /// Whether the answer to the message `id` may be looked for at `now`.
+    pub(crate) fn may_look(&self, id: &str, now: i64) -> bool {
+        self.lock().look_after.get(id).is_none_or(|at| *at <= now)
+    }
+
+    pub(crate) fn look_after(&self, id: &str, at: i64) {
+        self.lock().look_after.insert(id.to_string(), at);
+    }
+
+    /// Whether the turn under `turn_id` carries a message from another chat,
+    /// under whatever id the host sent it.
+    pub(crate) fn from_another_chat(&self, turn_id: &str) -> bool {
+        self.sent_as(turn_id)
+            .and_then(|id| Some(id.strip_prefix(TURN_PREFIX)?.starts_with(MESSAGE_ID)))
+            .unwrap_or(false)
+    }
+
+    /// The scheduled turn sent under `turn_id`, by its own id.
+    pub(crate) fn sent_as(&self, turn_id: &str) -> Option<String> {
+        Self::turn_of(&self.lock(), turn_id)
     }
 
     /// The host is about to send `turn_id`'s words under `as_id` (a provider

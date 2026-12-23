@@ -1,7 +1,7 @@
 import { emptyChat, type Message } from "./chat";
 import type { ChatPage } from "./chatHistory";
 import { replayChat } from "./replayChat";
-import { isScheduledMessage } from "./scheduled";
+import { isScheduledMessage, scheduledTurnName } from "./scheduled";
 
 export type PreviewMessage = { id: string; speaker: string; text: string };
 
@@ -14,7 +14,7 @@ function readable(message: Message): PreviewMessage | undefined {
     id: message.id,
     // A turn the agent scheduled has the user role and is not the person's.
     speaker: message.role !== "user" ? message.speaker?.name ?? "Assistant"
-      : isScheduledMessage(message) ? "Scheduled turn" : "You",
+      : isScheduledMessage(message) ? scheduledTurnName(text) : "You",
     // Detach the snippet: a sliced V8 string can otherwise retain the full
     // multi-MB answer after its chat's transcript has been released.
     text: text.length > 420 ? JSON.parse(JSON.stringify(`${text.slice(0, 420).trimEnd()}…`)) as string : text,

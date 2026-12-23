@@ -195,6 +195,76 @@
   overflow-wrap: anywhere;
 }
 
+/* The chats a `chats_send` card messages. A row is a tick, the chat's name and
+   where it is; the exact words are under it, in line with the name. The whole
+   label is the press, tall enough for a thumb. */
+.ask-chats {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ask-chats li {
+  min-width: 0;
+  transition: opacity 160ms ease-out;
+}
+
+.ask-chats li[data-off] {
+  opacity: 0.55;
+}
+
+.ask-chats label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 32px;
+  cursor: pointer;
+}
+
+.ask-chats input {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+.ask-chats-name {
+  min-width: 0;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.ask-chats-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--fg-0);
+}
+
+.ask-chats-facts {
+  margin-left: 4px;
+  font-size: 12px;
+  color: var(--fg-2);
+}
+
+.ask-chats-text {
+  margin: 0;
+  padding-left: 24px;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--fg-1);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+@media (pointer: coarse) {
+  .ask-chats label {
+    min-height: 44px;
+  }
+}
+
 /* One grid for every row, so the names share a column as wide as the longest
    of them, and never more than two fifths of the card: a name is whatever the
    host sent, and on a phone a long one would leave its value no room. Every
