@@ -192,6 +192,7 @@ export function Composer({
   projects,
   projectId,
   onProject,
+  teamProjects,
   openPlace,
   placeChosen = true,
   placeOnly,
@@ -333,6 +334,8 @@ export function Composer({
   onProject?: (id: string | null) => void;
   /** The choice that is no one project (`lib/workPlace`). */
   openPlace?: OpenPlace | null;
+  /** Listed first: where the chosen agent's team works. */
+  teamProjects?: ReadonlySet<string>;
   /** False holds every send of a new chat until the person has said where it
    *  works. The words stay in the box, and the list takes the focus. */
   placeChosen?: boolean;
@@ -1747,6 +1750,7 @@ export function Composer({
       {showWorkLocation && (
         <WorkLocation
           openPlace={openPlace}
+          teamProjects={teamProjects}
           chosen={placeChosen}
           asked={placeAsked}
           selectRef={placeSelect}

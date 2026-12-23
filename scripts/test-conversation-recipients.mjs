@@ -164,6 +164,9 @@ try {
   assert.equal(await placeText(page), "Choose a project");
   assert.deepEqual(await place(page).evaluate((el) => [...el.options].map((o) => o.textContent)),
     ["Choose a project", "All projects", "OctiqFlow", "Website"]);
+  // Potato's team works in OctiqFlow; Website is Vesper's, and still offered.
+  assert.deepEqual(await place(page).evaluate((el) => [...el.querySelectorAll("optgroup")].map((g) => [g.label, ...[...g.children].map((o) => o.textContent)])),
+    [["Its team's projects", "OctiqFlow"], ["Other projects", "Website"]]);
   await heldSend(page, "Write the payslip spec", () => page.locator("textarea").press("Enter"));
   await page.screenshot({ path: join(artifacts, "desktop-held.png") });
   await heldSend(page, "Write the payslip spec", () => page.getByTitle("Send", { exact: true }).click());
@@ -280,6 +283,23 @@ try {
   assert.equal(general.start.projectId ?? "general", "general");
   assert.equal(general.briefs.length + general.prepares.length, 0);
   await plain.close();
+
+  // 8. An agent registered to General: it has one place, so picking it is the
+  //    whole choice. Its list was once empty and every send held.
+  roster.push(agent("nas", "Nas Ops", { projectId: "general" }));
+  const ops = await context.newPage();
+  ops.setDefaultTimeout(10_000);
+  ops.on("pageerror", (error) => errors.push(error.stack ?? String(error)));
+  await ops.goto(`${base}#/p/website`, { waitUntil: "domcontentloaded" });
+  // The page comes back on the last chat.
+  await ops.getByRole("button", { name: "New conversation", exact: true }).click();
+  await radios(ops).filter({ hasText: "Nas Ops" }).click();
+  await ops.getByRole("heading", { name: "Talk to Nas Ops", exact: true }).waitFor();
+  assert.deepEqual(await place(ops).evaluate((el) => [...el.options].map((o) => o.textContent)), ["General (no project)"]);
+  const toOps = await send(ops, "Check the backups");
+  assert.deepEqual(toOps.briefs.map(({ leadId, projectId, crossProject }) => ({ leadId, projectId, crossProject })),
+    [{ leadId: "nas", projectId: "general", crossProject: false }]);
+  await ops.close();
 
   // Choosing who a conversation is with never changes the team's settings.
   for (const cmd of ["team_head_set", "team_save", "team_delete", "team_home_set"]) {

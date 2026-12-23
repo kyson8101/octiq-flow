@@ -33,6 +33,7 @@ export function WorkLocation({
   projects,
   projectId,
   onProject,
+  teamProjects,
   openPlace = "general",
   chosen = true,
   asked = false,
@@ -49,6 +50,9 @@ export function WorkLocation({
   projectId: string | null;
   /** A project, or `null` for the open place. */
   onProject: (id: string | null) => void;
+  /** Listed first, under their own heading: where the chosen agent's team
+   *  works (`teamProjectIds`). */
+  teamProjects?: ReadonlySet<string>;
   /** The choice that is no one project, when there is one (lib/workPlace). */
   openPlace?: OpenPlace | null;
   /** False until the person has said where the chat works. */
@@ -68,6 +72,11 @@ export function WorkLocation({
   branchHidden?: boolean;
 }) {
   const offeredProjects = projects.filter((project) => projectSlug(project.name) !== "general");
+  const first = offeredProjects.filter((project) => teamProjects?.has(project.id));
+  const rest = offeredProjects.filter((project) => !teamProjects?.has(project.id));
+  const projectOption = (project: WorkLocationProject) => (
+    <option key={project.id} value={project.id}>{project.name}</option>
+  );
   const branchOptions = branch && !branches.branches.includes(branch)
     ? [branch, ...branches.branches]
     : branches.branches;
@@ -110,9 +119,12 @@ export function WorkLocation({
         >
           {!chosen && <option value="" disabled>Choose a project</option>}
           {openPlace && <option value={OPEN}>{OPEN_PLACE_LABEL[openPlace]}</option>}
-          {offeredProjects.map((project) => (
-            <option key={project.id} value={project.id}>{project.name}</option>
-          ))}
+          {first.length > 0 && rest.length > 0
+            ? <>
+              <optgroup label="Its team's projects">{first.map(projectOption)}</optgroup>
+              <optgroup label="Other projects">{rest.map(projectOption)}</optgroup>
+            </>
+            : offeredProjects.map(projectOption)}
         </select>
       </label>
 

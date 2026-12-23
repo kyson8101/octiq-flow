@@ -184,7 +184,7 @@ import {
   loadLeads, loadTeam, onTeamChanged, recallAgentsMode, rememberAgentsMode, taskBrief,
   type TeamAgent,
 } from "./lib/agentsMode";
-import { CHOOSE_PLACE, openPlaceFor, placeChosen, type OpenPlace } from "./lib/workPlace";
+import { CHOOSE_PLACE, openPlaceFor, placeChosen, teamProjectIds, type OpenPlace } from "./lib/workPlace";
 import { autoExecution, headCoordination, type ExecutionOverrides } from "./lib/agentExecution";
 import { useNewWorktreeChoice, wantsNewWorktree } from "./lib/newWorktree";
 import { keepAssignees, personaFor, senderName, type Assignees } from "./lib/agentPersona";
@@ -2259,8 +2259,11 @@ export default function App() {
   // The place is the person's own choice, and a send waits for it.
   const workProjectId = project && projectSlug(project.name) !== "general" ? project.id : null;
   const withHead = newTask && !!head?.id && lead?.id === head.id;
-  const openPlace = openPlaceFor({ withHead, agentProjectId: newTask ? lead?.projectId : null });
-  const hasPlace = !!conversationId || placeChosen({ projectId: workProjectId, picked: pickedPlace, offered: openPlace });
+  // An agent registered to General itself: the page is on its project already.
+  const inGeneral = newTask && !!lead?.projectId && lead.projectId === project?.id && !workProjectId;
+  const teamProjects = useMemo(() => teamProjectIds(roster, newTask ? lead?.id : null), [roster, newTask, lead?.id]);
+  const openPlace = openPlaceFor({ withHead, agentProjectId: newTask ? lead?.projectId : null, inGeneral });
+  const hasPlace = !!conversationId || placeChosen({ projectId: workProjectId, picked: pickedPlace, offered: openPlace, inGeneral });
   const headAtHome = newTask && headCoordination({ recipientId: lead?.id, headId: head?.id, projectId: workProjectId });
   const [worktreeChosen, chooseNewWorktree] = useNewWorktreeChoice(
     project && projectSlug(project.name) !== "general" ? project.id : null,
@@ -6112,6 +6115,7 @@ export default function App() {
             projectId={workProjectId}
             onProject={choosePlace}
             openPlace={openPlace}
+            teamProjects={teamProjects}
             placeChosen={hasPlace}
             placeOnly={!!executionPlan && !workProjectId}
             branch={executionPlan ? executionPlan.branch : branch}
