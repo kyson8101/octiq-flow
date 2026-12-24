@@ -37,9 +37,10 @@ sidebar and the chat are one surface; everything else is told apart by whether
 it stands out of it or is pressed into it. It is not a mode or a setting.
 
 - The tokens live in `design-system.css`: `--raised`, `--raised-sm`,
-  `--raised-solid`, `--sunken`, `--sunken-sm`, `--track`, `--pressed`,
-  `--floating`, `--control-edge`, `--rim`, `--press-in`, `--press-out`, built
-  from `--shade-hi` / `--shade-lo` / `--shade-cast`. Light changes only the
+  `--raised-knob`, `--raised-solid`, `--sunken`, `--sunken-sm`, `--track`,
+  `--pressed`, `--floating`, `--overlay`, `--control-edge`, `--rim`,
+  `--press-in`, `--press-out`, built from `--shade-hi` / `--shade-lo` /
+  `--shade-cast`. Light changes only the
   shade and rim colours. A component takes a token and writes no light recipe
   of its own; a palette sets no shadows.
 - `styles/25-depth.css` says which surface takes which. It sets depth, the few
@@ -48,13 +49,25 @@ it stands out of it or is pressed into it. It is not a mode or a setting.
 
 | Role | What takes it |
 | --- | --- |
-| Raised | decision and question cards, panels, secondary buttons, the selected segment, switch and slider knobs |
+| Raised | decision and question cards, grouped panels, secondary buttons, the selected segment, switch and slider knobs |
 | Raised solid | primary buttons (they keep their fill) |
 | Sunken | composer, inputs and textareas, search, the selected sidebar row, segmented and switch tracks, unchecked checkboxes and radios |
 | Track | progress and usage bars |
 | Pressed | a raised button on `:active` |
-| Floating | menus, popovers, dialogs, sheets, toasts |
-| Flat | message text, prose, code, diffs, terminal, tool rows, list rows |
+| Floating | a menu, popover, tooltip or toast that sits on the page |
+| Overlay | what sits over a scrim, an image, a video or darkened content: dialogs, sheets, drawers, side panels |
+| Flat | message text, prose, code, diffs, terminal, tool rows, list rows, a settled card |
+
+- Floating or overlay is chosen by what is behind the thing, not by what it is
+  called. The page's light side turns into a white glow over a scrim.
+- When a component gets a depth role, check each of its lifecycle states
+  (waiting, working, settled, dismissed, folded, departed): clearing
+  background and border does not clear an inherited `box-shadow`. A state that
+  drops the surface goes in the Flat rule of `25-depth.css`.
+- Pressed and disabled are not lists. A `button`, `a` or `summary` that is
+  held or disabled gets new values for its own `--raised*` tokens, so a
+  component that takes a token needs nothing more. A knob takes
+  `--raised-knob`, which does not change with the control around it.
 
 - Repeated rows get no blurred shadow and no `box-shadow` transition: a long
   chat scrolls through thousands of them.
