@@ -24,9 +24,9 @@
   max-width: var(--chat-column);
   margin: 0 auto;
   padding: var(--space-3);
-  border: 1px solid var(--border-strong);
+  border: 1px solid var(--border);
   border-radius: var(--r-lg);
-  background: var(--bg-1);
+  background: var(--bg-sunken);
   box-shadow: var(--sunken);
   transition: border-color 160ms ease, box-shadow 160ms ease;
 }

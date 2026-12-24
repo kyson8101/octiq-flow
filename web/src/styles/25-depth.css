@@ -1,5 +1,6 @@
 /* The role map: which token in design-system.css each surface and control
-   takes. It only says depth (plus the few edges depth cannot carry); colour,
+   takes. It only says depth (plus the few edges depth cannot carry, and the
+   darker fill of a field, which is part of reading as sunken); other colour,
    size and spacing stay with the component's own rule, and nothing here
    changes a box.
 
@@ -168,7 +169,7 @@
   .cmd-form input,
   .term-tab-name,
   .work-location-field select
-) { box-shadow: var(--sunken-sm); }
+) { box-shadow: var(--sunken-sm); background-color: var(--bg-sunken); }
 
 /* ---- Sunken: tracks of switches, segments and progress ------------------ */
 .set-switch-track,
@@ -229,6 +230,11 @@
   border-radius: 3px;
   background: var(--bg-sunken);
   box-shadow: var(--sunken-sm);
+}
+/* The size follows the browser's own box, which a checked one keeps: WebKit's
+   is a pixel smaller, and a row must not shift when it is ticked. */
+@supports (-webkit-hyphens: none) {
+  :where(input:is([type="checkbox"], [type="radio"]):not(:checked, :indeterminate)) { width: 12px; height: 12px; }
 }
 :where(input[type="radio"]:not(:checked)) { border-radius: 50%; }
 :where(input:is([type="checkbox"], [type="radio"]):disabled:not(:checked, :indeterminate)) { opacity: 0.5; }
@@ -303,6 +309,8 @@
   .pr-workflow-card button,
   .composer .send
 ):is(:disabled, [aria-disabled="true"]) { box-shadow: none; }
+/* A faded secondary button on the surface loses the ordinary hairline. */
+:is(.ask-btn, .orch-quiet, .orch-tool, .panel-btn, .gitp-btn, .vault-button, .set-row-btn):is(:disabled, [aria-disabled="true"]) { border-color: var(--border-strong); }
 
 /* A focused field keeps its depth under the ring. */
 :is(.set-input, .fp-picker-input, .gate-input, .resume-input, .orch-gate-write input):focus { box-shadow: var(--sunken-sm), var(--focus-ring); }
@@ -358,5 +366,6 @@
 
 /* ---- More contrast ------------------------------------------------------ */
 @media (prefers-contrast: more) {
-  :root { --border: var(--fg-3); --border-strong: var(--fg-2); --control-edge: var(--fg-1); }
+  /* `!important`: Light's palette is set on the element itself. */
+  :root { --border: var(--fg-3) !important; --border-strong: var(--fg-2) !important; --control-edge: var(--fg-1); }
 }

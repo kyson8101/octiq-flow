@@ -63,7 +63,10 @@
   --shade-lo: rgb(0 0 0 / 52%);
   --shade-cast: rgb(0 0 0 / 60%);
   --raised: -4px -4px 10px var(--shade-hi), 5px 5px 12px var(--shade-lo);
-  --raised-sm: -2px -2px 5px var(--shade-hi), 3px 3px 6px var(--shade-lo);
+  /* A small control is also rimmed: in Dark its light and shade alone are
+     too faint to show where it ends. */
+  --rim: rgb(255 255 255 / 9%);
+  --raised-sm: inset 0 0 0 1px var(--rim), -2px -2px 5px var(--shade-hi), 3px 3px 6px var(--shade-lo);
   /* A solid fill keeps its colour; only its edge takes the light. */
   --raised-solid: 2px 2px 6px var(--shade-lo), inset 0 1px 0 rgb(255 255 255 / 28%), inset 0 -2px 3px rgb(0 0 0 / 16%);
   --sunken: inset 3px 3px 7px var(--shade-lo), inset -3px -3px 6px var(--shade-hi);
@@ -103,6 +106,7 @@
   --shade-hi: rgb(255 255 255 / 92%);
   --shade-lo: rgb(0 0 0 / 13%);
   --shade-cast: rgb(0 0 0 / 18%);
+  --rim: rgb(0 0 0 / 5%);
   --syntax-keyword: #7b3ba3;
   --syntax-string: #356a2a;
   --syntax-number: #8a5114;
