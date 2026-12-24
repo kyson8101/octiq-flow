@@ -1,34 +1,47 @@
-/* Host bookkeeping shares the reply column, with no state/accent colour. */
+/* Host bookkeeping shares the reply column, with no state/accent colour. Its
+   faces sit in the same 24px column as the face over a reply, so every name in
+   the transcript starts on one line, and its ink is a step quieter than the
+   reply's: updates are read past, replies are read. */
 .host-notices, .host-notice-row { min-width: 0; }
 .host-notice-toggle {
-  display: flex; align-items: center; gap: 12px;
-  width: 100%; min-width: 0; min-height: 32px; padding: 5px 0;
-  border: 0; background: transparent; text-align: left; cursor: pointer;
+  display: flex; align-items: center; gap: 10px;
+  /* The hover fill reaches past the words; the words stay in the column. */
+  width: calc(100% + 16px); min-width: 0; min-height: 32px; margin: 0 -8px; padding: 5px 8px;
+  border: 0; border-radius: var(--r-sm); background: transparent; text-align: left; cursor: pointer;
   color: var(--fg-2); font: inherit; font-size: 12px; line-height: 1.5;
+  transition: background-color 140ms var(--enter-ease);
 }
-.host-notice-label { display: flex; align-items: center; gap: 6px; flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; }
-.host-notice-sender { color: var(--fg-1); font-weight: 500; }
+.host-notice-label { display: flex; align-items: center; gap: 8px; flex: 0 1 auto; min-width: 0; overflow: hidden; white-space: nowrap; }
+.host-notice-sender { color: var(--fg-2); font-weight: 500; }
+.host-notice-label > :is(.agent-avatar, .host-notice-face), .host-notice-reply > :is(.agent-avatar, .host-notice-face) { margin-inline: 3px; }
 /* Names keep their intrinsic width before the subject gets any space.
  * Only long names hit the cap; at tighter widths names can still shrink. */
-.host-notice-sender, .host-notice-coordinator { flex: 0 1 auto; max-width: 20ch; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.host-notice-coordinator { color: var(--fg-2); }
-.host-notice-subject { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--fg-1); }
-.host-notice-arrow, .host-notice-face { flex: 0 0 auto; color: var(--fg-3); }
+.host-notice-sender { flex: 0 1 auto; max-width: 20ch; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.host-notice-subject { flex: 0 100000 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--fg-2); transition: color 140ms var(--enter-ease); }
+.host-notice-face { flex: 0 0 auto; color: var(--fg-3); }
 .host-notice-kind { flex: 0 0 auto; color: var(--fg-3); }
 .host-notice-kind-failure { color: var(--danger); }
 .host-notice-kind-escalation, .host-notice-kind-capacity { color: var(--warn); }
-.host-notice-toggle .card-fold-chevron { flex: 0 0 auto; margin-right: 4px; }
+/* Right after the words it opens, and faint until the row is pointed at. */
+.host-notice-toggle .card-fold-chevron { flex: 0 0 auto; margin-right: 4px; opacity: 0.45; transition: transform var(--enter-duration) var(--enter-ease), opacity 140ms var(--enter-ease); }
+.host-notice-toggle:is(:focus-visible, [aria-expanded="true"]) .card-fold-chevron { opacity: 1; }
+.host-notice-toggle[aria-expanded="true"] .host-notice-subject { color: var(--fg-0); }
 .host-notice-toggle:focus-visible { outline: 2px solid var(--fg-2); outline-offset: 2px; border-radius: var(--r-sm); }
 .host-notice-toggle[aria-expanded="true"] .card-fold-chevron { transform: translateY(2px) rotate(-135deg); }
-.host-notice-text { margin: 4px 0 12px; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--fg-2); font: inherit; font-size: 12px; line-height: 1.6; }
-@media (hover: hover) { .host-notice-toggle:hover { color: var(--fg-0); } }
+.host-notice-text { margin: 4px 0 12px 32px; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--fg-2); font: inherit; font-size: 12px; line-height: 1.6; }
+@media (hover: hover) {
+  .host-notice-toggle:hover { background: color-mix(in srgb, var(--fg-0) 4%, transparent); }
+  .host-notice-toggle:hover .host-notice-subject { color: var(--fg-0); }
+  .host-notice-toggle:hover .card-fold-chevron { opacity: 1; }
+}
+.host-notice-toggle:active { background: color-mix(in srgb, var(--fg-0) 7%, transparent); }
 @media (pointer: coarse) { .host-notice-toggle { min-height: 44px; } }
 
 /* The entire reply is already visible; it is neither a button nor clipped. */
-.host-notice-reply { display: flex; align-items: baseline; gap: 6px; padding: 5px 0; color: var(--fg-2); font-size: 12px; line-height: 1.5; white-space: normal; overflow-wrap: anywhere; }
+.host-notice-reply { display: flex; align-items: baseline; gap: 8px; padding: 5px 0; color: var(--fg-2); font-size: 12px; line-height: 1.5; white-space: normal; overflow-wrap: anywhere; }
 .host-notice-reply > .agent-avatar, .host-notice-reply > .host-notice-face { align-self: flex-start; margin-top: 1px; }
 .host-notice-reply-text { flex: 1 1 0; min-width: 0; }
-.host-notice-raw-toggle { display: flex; align-items: center; gap: 8px; padding: 4px 0; border: 0; background: transparent; color: var(--fg-3); font: inherit; font-size: 11px; cursor: pointer; }
+.host-notice-raw-toggle { display: flex; align-items: center; gap: 8px; margin-left: 32px; padding: 4px 0; border: 0; background: transparent; color: var(--fg-3); font: inherit; font-size: 11px; cursor: pointer; }
 .host-notice-raw-toggle .card-fold-chevron { width: 5px; height: 5px; }
 .host-notice-raw-toggle[aria-expanded="true"] .card-fold-chevron { transform: translateY(2px) rotate(-135deg); }
 .host-notice-raw-toggle:focus-visible { outline: 2px solid var(--fg-2); outline-offset: 2px; }

@@ -13,14 +13,14 @@
    margin. `.msgs-inner` doubled so it also beats a child's own `margin`
    shorthand (a safety line is `margin: 0 auto 4px`), which used to stack on the
    column's gap and now would replace it. */
-.msgs-inner.msgs-inner > * + * { margin-top: 18px; }
+.msgs-inner.msgs-inner > * + * { margin-top: 20px; }
 
 /* The host's one-line rows (host notifications) are one
-   line each and read as part of the turn around them: a short step in, one
-   straight under the other, and a short step out. Their own height (28/32px,
-   44px on a touch screen) already carries the space inside the line. */
-.msgs-inner.msgs-inner > * + .msg-host { margin-top: var(--space-1); }
-.msgs-inner.msgs-inner > .msg-host + * { margin-top: var(--space-2); }
+   line each and read as one group: a step in, one straight under the other,
+   and a full step out, so the reply below starts something new. Their own
+   height (28/32px, 44px on a touch screen) carries the space inside. */
+.msgs-inner.msgs-inner > * + .msg-host { margin-top: var(--space-3); }
+.msgs-inner.msgs-inner > .msg-host + * { margin-top: var(--space-5); }
 .msgs-inner.msgs-inner > .msg-host + .msg-host { margin-top: 0; }
 
 /* Two lines that used to sit inside the old 18px gap with a margin of their
@@ -295,8 +295,18 @@
   animation: bubble-in 200ms cubic-bezier(0.22, 1, 0.36, 1) 110ms backwards;
 }
 
+/* What arrives from the other side comes in under the same glide, more
+   quietly: a host row whole, a reply by the face over it (its words have an
+   entry of their own as they stream). Same wait as your own bubble. */
+.msg-host.is-new,
+.msg-assistant.is-new > .msg-role {
+  animation: enter-rise 200ms var(--enter-ease) 110ms backwards;
+}
+
 @media (prefers-reduced-motion: reduce) {
-  .msg-user.is-new {
+  .msg-user.is-new,
+  .msg-host.is-new,
+  .msg-assistant.is-new > .msg-role {
     animation: none;
   }
 }
@@ -333,13 +343,12 @@
   color: var(--fg-0);
 }
 
-.msg-role .agent-avatar { margin-inline-end: 6px; }
+.msg-role .agent-avatar { margin-inline-end: 8px; }
 .msg-role {
-  margin-bottom: 4px;
-  font-size: 11px;
+  margin-bottom: 6px;
+  font-size: 12px;
   font-weight: 600;
-  letter-spacing: 0.03em;
-  color: var(--fg-3);
+  color: var(--fg-1);
 }
 
 /* Codex can have several native turns waiting while an earlier answer is

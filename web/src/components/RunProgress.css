@@ -7,7 +7,7 @@
    amber for emphasis, and nothing draws text on a fill: the strip's bar has
    no words in it at all.
 
-   One thing moves: the texture over the part of the strip still to do, while
+   One thing moves: a light crossing the part of the strip still to do, while
    a turn is in flight. Rows do not animate. */
 
 /* ---- The strip above the composer --------------------------------------- */
@@ -65,10 +65,11 @@
    beside it, once. */
 .run-strip-meter {
   position: relative;
-  flex: 1 1 160px;
+  /* Gives way before the words beside it are cut. */
+  flex: 1 1000 140px;
   min-width: 56px;
-  max-width: 220px;
-  height: 6px;
+  max-width: 140px;
+  height: 4px;
   margin: 0 2px;
   overflow: hidden;
   border-radius: var(--r-pill);
@@ -77,6 +78,7 @@
 
 .run-strip-fill {
   position: absolute;
+  z-index: 1;
   inset: 0 auto 0 0;
   border-radius: var(--r-pill);
   background: color-mix(in srgb, var(--fg-3) 60%, var(--bg-2));
@@ -89,21 +91,20 @@
 .run-strip[data-state="done"] .run-strip-fill { background: color-mix(in srgb, var(--ok) 60%, var(--bg-2)); }
 .run-strip[data-state="failed"] .run-strip-fill { background: color-mix(in srgb, var(--danger) 55%, var(--bg-2)); }
 
-/* The one moving thing: the part still to do, while a turn is in flight. */
+/* The one moving thing: a soft light crossing the part still to do, while a
+   turn is in flight. It passes under the fill, and moves by transform alone. */
 .run-strip[data-live] .run-strip-meter::after {
   content: "";
   position: absolute;
-  inset: 0;
-  background-image: radial-gradient(circle, color-mix(in srgb, var(--fg-3) 70%, transparent) 1px, transparent 1.4px);
-  background-size: 6px 6px;
-  opacity: 0.6;
-  -webkit-mask-image: linear-gradient(90deg, transparent var(--at), #000 calc(var(--at) + 6%));
-  mask-image: linear-gradient(90deg, transparent var(--at), #000 calc(var(--at) + 6%));
-  animation: run-strip-drift 2.4s linear infinite;
+  inset: 0 auto 0 0;
+  width: 45%;
+  background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--fg-1) 38%, transparent), transparent);
+  animation: run-strip-drift 2.4s ease-in-out infinite;
 }
 
 @keyframes run-strip-drift {
-  to { background-position: 12px 0; }
+  from { transform: translateX(-100%); }
+  to { transform: translateX(225%); }
 }
 
 .run-strip-count {
@@ -395,7 +396,7 @@ button.run-group-head:focus-visible { outline: 2px solid var(--focus); outline-o
    text of the worker's a folded row carries, in the line's own ink and cut
    with the line. A report older than ten minutes is muted: it may no longer
    be what the worker is doing. Its colour eases; nothing here moves (the
-   strip's texture is the one thing that does). */
+   strip's moving light is the one thing that does). */
 .run-row-step { transition: color 160ms ease-out; }
 .run-row-note[data-stale] .run-row-step { color: var(--fg-3); }
 /* A worker's running job (`lib/jobs`), muted once it has said nothing for

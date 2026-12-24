@@ -1,7 +1,8 @@
 /* ---- Copy a whole reply -------------------------------------------------
-   Sits under the answer it belongs to. Quiet until the turn is hovered, but
-   never hidden — a touch screen has no hover, and this is the only way to take
-   a reply with you. */
+   Sits under the answer it belongs to, after the time. Out of sight until the
+   turn is pointed at or the keyboard reaches it; its space is always held, so
+   nothing moves. A touch screen has no hover, so there it always shows: it is
+   the only way to take a reply with you. */
 /* One row under a reply, holding Copy. The files the turn touched used to share
    it; they are a whole-session question now and live in their own column. */
 .msg-foot {
@@ -37,9 +38,24 @@
   font-size: 12px;
   cursor: pointer;
   opacity: 0.6;
-  transition: opacity 0.15s ease, color 0.15s ease;
+  transition: opacity 0.15s ease, color 0.15s ease, background-color 0.15s ease, transform 0.12s ease-out;
 }
 
+/* The time leads the line, on the reply's own left edge. */
+.msg-assistant .msg-foot .message-time { order: -1; padding-inline-start: 0; justify-content: flex-start; }
+.msg-assistant .msg-foot { gap: 2px; }
+@media (hover: hover) and (not (any-pointer: coarse)) {
+  .msg-assistant .msg-foot { margin-top: -6px; }
+  .msg-assistant .msg-foot .msg-copy:not(.is-done) { opacity: 0; }
+}
+
+.msg.msg .msg-foot .msg-copy:active { transform: scale(0.94); }
+.msg-copy.is-done svg { animation: msg-copy-done 180ms var(--enter-ease); }
+@keyframes msg-copy-done {
+  from { opacity: 0; transform: scale(0.7); }
+}
+
+.msg.msg:is(:hover, :focus-within) .msg-foot .msg-copy.msg-copy,
 .msg:hover .msg-copy,
 .msg-copy:focus-visible {
   opacity: 1;

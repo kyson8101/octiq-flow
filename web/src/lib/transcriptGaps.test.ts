@@ -15,12 +15,12 @@ const rule = (selector: string) => {
 describe("transcript gaps", () => {
   it("spaces turns by margin, not by the column's gap", () => {
     expect(rule(".msgs-inner")).toMatch(/gap: 0;/);
-    expect(rule(".msgs-inner.msgs-inner > * + *")).toMatch(/margin-top: 18px/);
+    expect(rule(".msgs-inner.msgs-inner > * + *")).toMatch(/margin-top: 20px/);
   });
 
-  it("keeps host lines close to what is around them", () => {
-    expect(rule(".msgs-inner.msgs-inner > * + .msg-host")).toMatch(/margin-top: var\(--space-1\)/);
-    expect(rule(".msgs-inner.msgs-inner > .msg-host + *")).toMatch(/margin-top: var\(--space-2\)/);
+  it("sets a group of host lines apart, and keeps its own lines together", () => {
+    expect(rule(".msgs-inner.msgs-inner > * + .msg-host")).toMatch(/margin-top: var\(--space-3\)/);
+    expect(rule(".msgs-inner.msgs-inner > .msg-host + *")).toMatch(/margin-top: var\(--space-5\)/);
     expect(rule(".msgs-inner.msgs-inner > .msg-host + .msg-host")).toMatch(/margin-top: 0/);
   });
 

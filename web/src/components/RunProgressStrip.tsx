@@ -12,7 +12,7 @@
 // dot.
 //
 // One thing moves, and only while a turn is in flight (`strip.live`): the
-// texture over the part still to do. The accent is on only then too. Nothing
+// light crossing the part still to do. The accent is on only then too. Nothing
 // here counts seconds.
 import type { CSSProperties } from "react";
 import { stripLine, type RunStrip, type StripSide } from "../lib/runProgress";

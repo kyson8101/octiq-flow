@@ -116,7 +116,8 @@
 .turn-work-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .turn-work-failed { flex: 0 0 auto; white-space: nowrap; }
 .turn-work-failed.is-danger { color: var(--danger); }
-.turn-work-head:hover { color: var(--fg-2); }
+.turn-work-head { transition: color 140ms var(--enter-ease); }
+.turn-work-head:hover { color: var(--fg-1); }
 
 /* Keep the final reply in place when a live collapse leaves a short page. */
 .msgs-inner { padding-top: calc(18px + var(--fold-space, 0px)); }

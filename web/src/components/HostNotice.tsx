@@ -5,16 +5,16 @@ import { noticeSender, type HostNotice as Notice } from "../lib/hostNotice";
 import { AgentAvatar } from "./AgentAvatar";
 import { AgentRosterContext } from "../lib/agentRoster";
 import type { Persona } from "../lib/agentPersona";
+import { useLate } from "../lib/useArrival";
 import "./HostNotice.css";
 
 function NoticeFace({ persona }: { persona?: Persona | null }) {
   return persona
-    ? <AgentAvatar name={persona.name} avatar={persona.avatar} id={persona.id ?? persona.name} removed={persona.removed} size={16} decorative />
-    : <svg className="host-notice-face" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.25" aria-hidden="true"><rect x="2.5" y="4.5" width="11" height="9" rx="3" /><path d="M8 2v2.5M5.5 8h.01M10.5 8h.01M6 11h4" strokeLinecap="round" /></svg>;
+    ? <AgentAvatar name={persona.name} avatar={persona.avatar} id={persona.id ?? persona.name} removed={persona.removed} size={18} decorative />
+    : <svg className="host-notice-face" width="18" height="18" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.25" aria-hidden="true"><rect x="2.5" y="4.5" width="11" height="9" rx="3" /><path d="M8 2v2.5M5.5 8h.01M10.5 8h.01M6 11h4" strokeLinecap="round" /></svg>;
 }
 
 const kindPaths: Record<string, ReactNode> = {
-  status: <circle cx="8" cy="8" r="3" />,
   reply: <path d="m6 4-4 4 4 4M2 8h7a4 4 0 0 1 4 4" />,
   question: <><path d="M5.5 5a2.5 2.5 0 1 1 4 2c-1 .6-1.5 1-1.5 2.5" /><path d="M8 12h.01" /></>,
   instruction: <path d="M2 4h7M2 8h4M2 12h4m4-7 3 3-3 3M8 8h5" />,
@@ -24,6 +24,9 @@ const kindPaths: Record<string, ReactNode> = {
   capacity: <><circle cx="8" cy="8" r="5.5" /><path d="M8 4.5V8l2.5 1.5" /></>,
   unknown: <><circle cx="8" cy="8" r="5.5" /><path d="M8 7v4m0-6h.01" /></>,
 };
+
+/** Kinds whose mark would say nothing the subject does not. */
+const PLAIN_KINDS = new Set(["status", "progress"]);
 
 function NoticeKind({ kind }: { kind: string }) {
   const known = Object.hasOwn(kindPaths, kind) ? kind : "unknown";
@@ -59,6 +62,8 @@ export function HostNotice({ notices, coordinator, nameOf, reply }: {
   reply?: string;
 }) {
   const roster = useContext(AgentRosterContext);
+  // The answer joins these rows once it is whole; it fades in only then.
+  const lateReply = useLate(!!reply);
   const coordinatorPersona = roster.find((agent) => agent.name === coordinator);
   return <div className="host-notices" aria-label="Host updates">
     {notices.map((notice) => {
@@ -68,12 +73,12 @@ export function HostNotice({ notices, coordinator, nameOf, reply }: {
         header={<>
           <NoticeFace persona={persona} />
           <span className="host-notice-sender" title={sender}>{sender}</span>
-          <svg className="host-notice-arrow" width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M3 8h10m-4-4 4 4-4 4" /></svg>
-          <span className="host-notice-coordinator" title={coordinator}>{coordinator}</span>
-          <NoticeKind kind={notice.kind} />
+          {/* An ordinary update needs no mark. Who it went to is this chat's
+              own agent, so it is in the button's name and not on the row. */}
+          {!PLAIN_KINDS.has(notice.kind) && <NoticeKind kind={notice.kind} />}
           <span className="host-notice-subject">{notice.subject}</span>
         </>} />;
     })}
-    {reply && <div className="host-notice-reply"><NoticeFace persona={coordinatorPersona} /><span className="host-notice-sender" title={coordinator}>{coordinator}</span><span className="host-notice-reply-text">{reply}</span></div>}
+    {reply && <div className={`host-notice-reply${lateReply ? " enter-fade" : ""}`}><NoticeFace persona={coordinatorPersona} /><span className="host-notice-sender" title={coordinator}>{coordinator}</span><span className="host-notice-reply-text">{reply}</span></div>}
   </div>;
 }

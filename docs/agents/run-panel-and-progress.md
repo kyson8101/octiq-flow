@@ -442,7 +442,7 @@ are read by `lib/runProgress` off the ledger this tab already holds.
   the person, here and on the panel's decisions box, its count on a
   collapsed goal and the Tasks button; `--warn` is a problem.
   `RunProgressStrip.test.tsx` and `lib/decideColour.test.ts` read the sheets.
-- **One thing moves:** the texture over the part of the strip still to do,
+- **One thing moves:** a light crossing the part of the strip still to do,
   while a turn is in flight. Time is in minutes (`minutesLabel`), never
   seconds.
 - **The scoped read and the whole one see the same facts.**

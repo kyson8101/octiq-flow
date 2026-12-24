@@ -65,13 +65,13 @@ server=await createServer({root:webRoot,configFile:join(webRoot,'vite.config.ts'
    await page.evaluate(()=>document.fonts.ready);
    const rows=await page.locator('.host-notice-toggle').evaluateAll(nodes=>nodes.map(node=>{
     const box=node.getBoundingClientRect();const label=node.querySelector('.host-notice-label');
-    const names=[...label.querySelectorAll('.host-notice-sender, .host-notice-coordinator')].map(n=>({name:n.textContent,clientWidth:n.clientWidth,scrollWidth:n.scrollWidth}));
+    const names=[...label.querySelectorAll('.host-notice-sender')].map(n=>({name:n.textContent,clientWidth:n.clientWidth,scrollWidth:n.scrollWidth}));
     const chevron=node.querySelector('.card-fold-chevron').getBoundingClientRect();
     const parts=[...label.children].map(child=>{const r=child.getBoundingClientRect();return {cls:child.className.baseVal??child.className,x:r.x,y:r.y,w:r.width,h:r.height,mid:r.y+r.height/2};});
     return {names,chevronReachable:chevron.right<=box.right && chevron.left>=box.left,height:box.height,width:box.width,labelHeight:label.getBoundingClientRect().height,parts,spoken:node.getAttribute('aria-label'),overflow:node.scrollWidth>node.clientWidth};
    }));
-   for(const row of rows){assert.ok(row.height>=32);assert.ok(row.chevronReachable);for(const name of row.names)assert.ok(name.scrollWidth<=name.clientWidth,JSON.stringify({theme,width,...name}));assert.ok(!row.overflow);assert.ok(row.labelHeight<25);const mids=row.parts.map(x=>x.mid);assert.ok(Math.max(...mids)-Math.min(...mids)<1);assert.equal(row.parts[0].w,16);assert.equal(row.parts[0].h,16);}
-   const names=await page.locator('.host-notice-sender, .host-notice-coordinator').evaluateAll(nodes=>nodes.map(n=>({name:n.textContent,title:n.title,clientWidth:n.clientWidth,scrollWidth:n.scrollWidth})));
+   for(const row of rows){assert.ok(row.height>=32);assert.ok(row.chevronReachable);for(const name of row.names)assert.ok(name.scrollWidth<=name.clientWidth,JSON.stringify({theme,width,...name}));assert.ok(!row.overflow);assert.ok(row.labelHeight<25);const mids=row.parts.map(x=>x.mid);assert.ok(Math.max(...mids)-Math.min(...mids)<1);assert.equal(row.parts[0].w,18);assert.equal(row.parts[0].h,18);}
+   const names=await page.locator('.host-notice-sender').evaluateAll(nodes=>nodes.map(n=>({name:n.textContent,title:n.title,clientWidth:n.clientWidth,scrollWidth:n.scrollWidth})));
    for(const name of names){assert.ok(name.scrollWidth<=name.clientWidth,JSON.stringify({theme,width,...name}));assert.equal(name.title,name.name);}
    assert.equal(await page.locator('.host-notice-toggle .agent-avatar img').evaluateAll(nodes=>new Set(nodes.map(n=>n.src)).size),3);
    assert.ok(await page.locator('.host-notice-subject').first().evaluate(n=>n.scrollWidth>=n.clientWidth));
@@ -88,7 +88,7 @@ server=await createServer({root:webRoot,configFile:join(webRoot,'vite.config.ts'
  }
  // Long identities may ellipsize, but can never hide the chevron or wrap.
  await page.setViewportSize({width:390,height:840});
- await page.evaluate(()=>document.querySelectorAll('.host-notice-sender, .host-notice-coordinator').forEach(n=>{n.textContent='A genuinely long agent name with many extra characters';}));
+ await page.evaluate(()=>document.querySelectorAll('.host-notice-sender').forEach(n=>{n.textContent='A genuinely long agent name with many extra characters';}));
  assert.ok(await page.locator('.host-notice-toggle').evaluateAll(nodes=>nodes.every(n=>{const r=n.getBoundingClientRect(),c=n.querySelector('.card-fold-chevron').getBoundingClientRect();return n.scrollWidth<=n.clientWidth && c.right<=r.right && c.left>=r.left && n.querySelector('.host-notice-label').getBoundingClientRect().height<25;})));
  assert.ok(await page.locator('.host-notice-sender').first().evaluate(n=>n.scrollWidth>n.clientWidth));
  const touch=await browser.newContext({viewport:{width:390,height:840},isMobile:true,hasTouch:true,reducedMotion:'reduce'});
