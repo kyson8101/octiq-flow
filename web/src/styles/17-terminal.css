@@ -26,7 +26,7 @@
   flex: 0 0 auto;
   padding: 6px 6px 6px 11px;
   border-bottom: 1px solid var(--border);
-  background: var(--bg-sunken);
+  background: var(--bg-0);
 }
 
 .drawer-title {

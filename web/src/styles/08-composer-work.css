@@ -27,13 +27,13 @@
   border: 1px solid var(--border-strong);
   border-radius: var(--r-lg);
   background: var(--bg-1);
-  box-shadow: var(--shadow-sm);
+  box-shadow: var(--sunken);
   transition: border-color 160ms ease, box-shadow 160ms ease;
 }
 
 .composer-box:focus-within {
   border-color: var(--focus);
-  box-shadow: var(--focus-ring);
+  box-shadow: var(--sunken), var(--focus-ring);
 }
 
 /* Files held over the composer: a soft wash of the model's accent over the
@@ -77,7 +77,7 @@
   border-radius: 0 0 var(--r-lg) var(--r-lg);
   background: var(--bg-sunken);
   color: var(--fg-2);
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.09);
+  box-shadow: var(--raised-sm);
 }
 
 .work-location-field {
@@ -802,7 +802,7 @@
   border-top: 1px solid var(--border);
   border-radius: var(--r-lg) var(--r-lg) 0 0;
   background: var(--bg-1);
-  box-shadow: var(--shadow);
+  box-shadow: var(--floating);
 }
 
 /* `min-height: 0` is what makes the scroll happen: without it a flex child
@@ -1056,7 +1056,7 @@
 .composer .send:not(.stop) {
   background: var(--composer-accent);
   color: var(--composer-on-accent);
-  box-shadow: 0 3px 12px color-mix(in srgb, var(--composer-accent) 24%, transparent);
+  box-shadow: var(--raised-solid);
   transition:
     filter 120ms ease,
     transform 120ms ease,
@@ -1066,7 +1066,6 @@
 .composer .send:not(.stop):hover:not(:disabled) {
   filter: brightness(1.08);
   transform: translateY(-1px);
-  box-shadow: 0 5px 16px color-mix(in srgb, var(--composer-accent) 32%, transparent);
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -138,7 +138,7 @@
        tapping that scrim has to close it. */
     z-index: 5;
     border-left: 1px solid var(--border);
-    box-shadow: var(--shadow);
+    box-shadow: var(--floating);
     transform: translateX(102%);
     transition: transform 0.2s ease;
   }
@@ -217,7 +217,7 @@
   flex: 0 0 auto;
   padding: 9px 8px 9px 13px;
   border-bottom: 1px solid var(--border);
-  background: var(--bg-sunken);
+  background: var(--bg-0);
 }
 
 .gitp-title {

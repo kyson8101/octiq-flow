@@ -70,7 +70,7 @@
   border: 1px solid var(--border-strong);
   border-radius: var(--r-md);
   background: var(--bg-1);
-  box-shadow: var(--shadow);
+  box-shadow: var(--floating);
 }
 
 /* Label above its hint, both flush left. They used to sit on one row with the
@@ -298,7 +298,7 @@
   border: 0;
   border-radius: 50%;
   background: var(--fg-0);
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.45);
+  box-shadow: var(--raised-sm);
 }
 
 .eff-range::-moz-range-track {
@@ -313,7 +313,7 @@
   border: 0;
   border-radius: 50%;
   background: var(--fg-0);
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.45);
+  box-shadow: var(--raised-sm);
 }
 
 .eff-range:focus-visible::-webkit-slider-thumb {

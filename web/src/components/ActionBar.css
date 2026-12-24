@@ -4,7 +4,7 @@
    the page under the bar. */
 .actionbar {
   --actionbar-h: 36px;
-  --actionbar-bg: var(--bg-sunken);
+  --actionbar-bg: var(--bg-0);
   position: relative;
   /* Under the top bar (30) and over the page and the sidebar (20), so what
      opens from a button here is over the chat and under every sheet (40+). */

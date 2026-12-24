@@ -21,7 +21,7 @@
   border-radius: var(--r-md);
   background: var(--bg-1);
   color: var(--fg-1);
-  box-shadow: var(--shadow);
+  box-shadow: var(--floating);
   transition:
     opacity 180ms ease-out,
     transform 180ms ease-out;

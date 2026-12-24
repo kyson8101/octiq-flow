@@ -66,7 +66,7 @@
   top: -4px;
   z-index: 3;
   margin: 0;
-  background: var(--bg-sunken);
+  background: var(--bg-0);
   font: inherit;
 }
 .sidebar .chat-group-toggle {
@@ -191,11 +191,11 @@
 .sidebar .chat-glide,
 .sidebar .task-chat-list .chat.is-on,
 .sidebar .task-chat-list .chat.is-on:hover {
-  background: color-mix(in srgb, var(--chat-project-color) 13%, var(--bg-1));
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--chat-project-color) 28%, var(--border));
+  background: color-mix(in srgb, var(--chat-project-color) 13%, var(--bg-0));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--chat-project-color) 28%, var(--border)), var(--sunken-sm);
 }
 .sidebar .task-chat-list .chat.is-worker-on {
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--chat-project-color) 28%, var(--border));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--chat-project-color) 28%, var(--border)), var(--sunken-sm);
 }
 
 /* 9 + 18 + 4 + 16 + 9 = 56. At 44 the list could not breathe. */

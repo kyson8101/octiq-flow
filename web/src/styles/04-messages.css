@@ -104,7 +104,7 @@
   backdrop-filter: blur(12px);
   -webkit-backdrop-filter: blur(12px);
   color: var(--fg-1);
-  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
+  box-shadow: var(--floating);
   cursor: pointer;
   /* Hidden by default, and hidden PROPERLY: opacity alone would leave it
      catching clicks over the last message it is drawn on top of. */

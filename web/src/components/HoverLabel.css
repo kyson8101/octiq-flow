@@ -8,7 +8,7 @@
   border: 1px solid var(--border-strong);
   border-radius: var(--r-sm);
   background: var(--bg-1);
-  box-shadow: var(--shadow);
+  box-shadow: var(--floating);
   color: var(--fg-0);
   font-size: 12px;
   font-weight: 500;

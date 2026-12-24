@@ -71,7 +71,7 @@ body {
   height: calc(48px + env(safe-area-inset-top));
   padding: env(safe-area-inset-top) max(8px, env(safe-area-inset-right)) 0
     max(8px, env(safe-area-inset-left));
-  background: var(--bg-sunken);
+  background: var(--bg-0);
   border-bottom: 1px solid var(--border);
   /* Sticky only so iOS sees it: an installed web app on iOS 26+ lays a
      Liquid Glass blur over the top of the page, and WebKit swaps that blur
@@ -548,7 +548,7 @@ body {
   border: 1px solid var(--border);
   border-radius: var(--r-md);
   background: var(--bg-1);
-  box-shadow: var(--shadow);
+  box-shadow: var(--floating);
 }
 
 .actionbar .mobile-actions-panel > .icon-btn,
@@ -666,7 +666,7 @@ body {
   min-height: 0;
   flex-direction: column;
   padding-bottom: env(safe-area-inset-bottom);
-  background: var(--bg-sunken);
+  background: var(--bg-0);
   border-right: 1px solid var(--border);
 }
 

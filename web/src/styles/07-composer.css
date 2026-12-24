@@ -356,8 +356,8 @@
 .side > * {
   border: 1px solid var(--border);
   border-radius: var(--r-lg);
-  background: var(--bg-sunken);
-  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.28);
+  background: var(--bg-0);
+  box-shadow: var(--raised-sm);
   overflow: hidden;
 }
 

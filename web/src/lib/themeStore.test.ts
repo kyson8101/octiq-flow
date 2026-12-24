@@ -36,7 +36,7 @@ describe("appearance switching", () => {
     store.applyTheme(LIGHT_MODE);
     expect(attributes.get("data-color-scheme")).toBe("light");
     expect(store.savedThemeId()).toBe(LIGHT_MODE);
-    expect(properties.get("--bg-0")).toBe("#f7f7f7");
+    expect(properties.get("--bg-0")).toBe("#eaeaea");
     store.applyTheme(BUILT_IN);
     expect(attributes.get("data-color-scheme")).toBe("dark");
     expect(attributes.has("data-theme")).toBe(false);

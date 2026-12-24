@@ -1,33 +1,34 @@
 /* OctiqFlow Light palette. */
 :root {
-  --background: #f7f7f7;
+  /* Not near-white: a highlight needs somewhere to show above the surface. */
+  --background: #eaeaea;
   --foreground: #171717;
-  --card: #ffffff;
+  --card: #efefef;
   --card-foreground: #171717;
-  --popover: #ffffff;
+  --popover: #efefef;
   --popover-foreground: #171717;
   --primary: #202020;
   --primary-foreground: #ffffff;
-  --secondary: #efefef;
-  --surface-raised: #eeeeee;
+  --secondary: #e4e4e4;
+  --surface-raised: #e0e0e0;
   --selection-tint: rgb(0 0 0 / 6%);
   --secondary-foreground: #303030;
-  --muted: #efefef;
-  --muted-foreground: #626262;
-  --accent: #ebebeb;
+  --muted: #e4e4e4;
+  --muted-foreground: #4e4e4e;
+  --accent: #e2e2e2;
   --accent-foreground: #171717;
-  --destructive: #bb3543;
+  --destructive: #ae2b39;
   --destructive-foreground: #ffffff;
   /* A decision waiting on the person. Its own blue-teal, never the primary. */
-  --decide: #1d7486;
+  --decide: #17697a;
   --decide-foreground: #ffffff;
-  --decide-tint: rgb(29 116 134 / 8%);
-  --border: #e0e0e0;
-  --input: #d4d4d4;
+  --decide-tint: rgb(23 105 122 / 8%);
+  --border: #d2d2d2;
+  --input: #c6c6c6;
   --ring: #3866da;
-  --chart-1: oklch(0.48 0.12 145);
-  --chart-2: oklch(0.48 0.12 85);
+  --chart-1: oklch(0.45 0.12 145);
+  --chart-2: oklch(0.46 0.11 85);
   --chart-3: oklch(0.5 0.15 260);
-  --sidebar: #f2f2f2;
+  --sidebar: #e3e3e3;
   --radius: 0.625rem;
 }

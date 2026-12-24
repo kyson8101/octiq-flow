@@ -77,7 +77,7 @@
   border: 1px solid color-mix(in srgb, var(--border-strong) 72%, transparent);
   border-radius: 12px;
   background: color-mix(in srgb, var(--bg-1) 92%, transparent);
-  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.22);
+  box-shadow: var(--floating);
   backdrop-filter: blur(18px);
   -webkit-backdrop-filter: blur(18px);
   color: var(--fg-1);

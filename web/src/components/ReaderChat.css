@@ -14,7 +14,7 @@
     background: var(--bg-0);
     border-top: 1px solid var(--border-strong);
     border-radius: 16px 16px 0 0;
-    box-shadow: 0 -8px 24px rgba(0, 0, 0, .18);
+    box-shadow: var(--floating);
     overflow: hidden;
   }
   #dock[data-reader-chat="closed"] > .main {

@@ -149,7 +149,7 @@
   border: 1px solid var(--border);
   border-radius: var(--r-lg);
   background: var(--bg-1);
-  box-shadow: var(--shadow);
+  box-shadow: var(--floating);
   animation: ask-rise 0.16s cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 

@@ -81,8 +81,10 @@
   width: 20px;
   height: 20px;
   margin-top: 1px;
-  border: 1.5px solid var(--border-strong);
+  border: 1.5px solid var(--control-edge);
   border-radius: 50%;
+  background: var(--bg-sunken);
+  box-shadow: var(--sunken-sm);
   transition: border-color 140ms ease-out, background-color 140ms ease-out;
 }
 
@@ -175,6 +177,7 @@
   border: 1px solid var(--border);
   border-radius: var(--r-sm);
   background: var(--bg-1);
+  box-shadow: var(--sunken-sm);
   color: var(--fg-0);
   font: inherit;
   font-size: 14px;
@@ -462,8 +465,11 @@
   font-size: 14px;
   font-weight: 600;
   cursor: pointer;
-  transition: background-color 140ms ease-out, border-color 140ms ease-out, color 140ms ease-out;
+  box-shadow: var(--raised-sm);
+  transition: background-color 140ms ease-out, border-color 140ms ease-out, color 140ms ease-out, box-shadow var(--press-out);
 }
+
+.qa-submit:active:not([aria-disabled="true"]) { box-shadow: var(--pressed); transition: box-shadow var(--press-in); }
 
 /* Keep this answer full width above the reason/Dismiss row. Outrank the
    shared ActionIcon geometry without changing other icon actions. */
@@ -497,6 +503,7 @@
 .qa-submit[aria-disabled="true"] {
   border-color: var(--border-strong);
   background: transparent;
+  box-shadow: none;
   color: var(--fg-2);
   cursor: default;
 }

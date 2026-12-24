@@ -2,16 +2,19 @@
    These are locally authored tokens, not an export of the paid Figma kit.
    Palette, controls and spacing are shared by Flow and both OS portals. */
 :root {
-  --bg-0: #101010;
-  --bg-1: #1b1b1b;
-  --bg-2: #282828;
-  --bg-sunken: #141414;
+  /* The page, the sidebar and the chat are one surface, `--bg-0`. It is not
+     near-black: depth needs room below it for a shadow and above it for a
+     highlight. */
+  --bg-0: #202020;
+  --bg-1: #252525;
+  --bg-2: #2e2e2e;
+  --bg-sunken: #1a1a1a;
   --fg-0: #fafafa;
   --fg-1: #e0e0e0;
-  --fg-2: #ababab;
-  --fg-3: #919191;
-  --border: #303030;
-  --border-strong: #505050;
+  --fg-2: #b4b4b4;
+  --fg-3: #9c9c9c;
+  --border: #363636;
+  --border-strong: #5e5e5e;
   --accent: #f5f5f5;
   --accent-fg: #171717;
   --accent-tint: rgb(255 255 255 / 8%);
@@ -50,8 +53,29 @@
   --r-md: 12px;
   --r-lg: 16px;
   --r-pill: 999px;
-  --shadow-sm: 0 1px 2px rgb(0 0 0 / 12%);
-  --shadow: 0 16px 48px rgb(0 0 0 / 24%);
+  /* Depth. One light, above and to the left (315 degrees). A raised thing
+     catches it on its top-left edge and casts down and right; a sunken thing
+     is the reverse. A floating thing casts further. Every component takes one
+     of these by role (`styles/25-depth.css`, `docs/agents/appearance-modes.md`)
+     and writes no light recipe of its own. A shadow is never the only sign of
+     a state, and `forced-colors` drops it, so edges and marks stay. */
+  --shade-hi: rgb(255 255 255 / 5.5%);
+  --shade-lo: rgb(0 0 0 / 52%);
+  --shade-cast: rgb(0 0 0 / 60%);
+  --raised: -4px -4px 10px var(--shade-hi), 5px 5px 12px var(--shade-lo);
+  --raised-sm: -2px -2px 5px var(--shade-hi), 3px 3px 6px var(--shade-lo);
+  /* A solid fill keeps its colour; only its edge takes the light. */
+  --raised-solid: 2px 2px 6px var(--shade-lo), inset 0 1px 0 rgb(255 255 255 / 28%), inset 0 -2px 3px rgb(0 0 0 / 16%);
+  --sunken: inset 3px 3px 7px var(--shade-lo), inset -3px -3px 6px var(--shade-hi);
+  --sunken-sm: inset 2px 2px 4px var(--shade-lo), inset -2px -2px 3px var(--shade-hi);
+  /* A groove a bar fills: thin, so it carries its own hairline. */
+  --track: inset 1px 1px 2px var(--shade-lo), inset 0 0 0 1px var(--border);
+  --pressed: inset 2px 2px 5px var(--shade-lo), inset -2px -2px 4px var(--shade-hi);
+  --floating: -3px -3px 10px var(--shade-hi), 0 14px 40px var(--shade-cast);
+  /* The edge of a control that is empty or off: at least 3:1 on a surface. */
+  --control-edge: color-mix(in srgb, var(--fg-3) 80%, var(--bg-0));
+  --press-in: 100ms ease-in;
+  --press-out: 250ms ease-out;
   --scrim: rgb(0 0 0 / 44%);
   --focus-ring: 0 0 0 3px color-mix(in srgb, var(--focus) 24%, transparent);
   /* How a thing that arrives after first paint comes in. One motion for all
@@ -74,16 +98,17 @@
 }
 
 :root[data-color-scheme="light"] {
-  --link: #285dcc;
+  --link: #2455bd;
   --focus: #3866da;
-  --shadow-sm: 0 1px 2px rgb(0 0 0 / 5%);
-  --shadow: 0 16px 48px rgb(0 0 0 / 12%);
+  --shade-hi: rgb(255 255 255 / 92%);
+  --shade-lo: rgb(0 0 0 / 13%);
+  --shade-cast: rgb(0 0 0 / 18%);
   --syntax-keyword: #7b3ba3;
-  --syntax-string: #38702d;
-  --syntax-number: #995918;
-  --syntax-function: #285dcc;
-  --syntax-type: #7d611d;
-  --syntax-property: #b0344b;
+  --syntax-string: #356a2a;
+  --syntax-number: #8a5114;
+  --syntax-function: #2455bd;
+  --syntax-type: #705617;
+  --syntax-property: #a82f45;
   color-scheme: light;
 }
 

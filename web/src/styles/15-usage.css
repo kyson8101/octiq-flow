@@ -105,7 +105,7 @@
   flex: 0 0 auto;
   height: 26px;
   border-bottom: 1px solid var(--border);
-  background: var(--bg-sunken);
+  background: var(--bg-0);
 }
 
 .usage-strip-scroll {
@@ -132,8 +132,8 @@
   pointer-events: none;
   transition: opacity 140ms ease-out;
 }
-.usage-strip::before { left: 0; background: linear-gradient(to right, var(--bg-sunken), transparent); }
-.usage-strip::after { right: 0; background: linear-gradient(to left, var(--bg-sunken), transparent); }
+.usage-strip::before { left: 0; background: linear-gradient(to right, var(--bg-0), transparent); }
+.usage-strip::after { right: 0; background: linear-gradient(to left, var(--bg-0), transparent); }
 .usage-strip[data-cut~="start"]::before,
 .usage-strip[data-cut~="end"]::after { opacity: 1; }
 
@@ -219,7 +219,7 @@
   border: 1px solid var(--border);
   border-radius: var(--r-md);
   background: var(--bg-1);
-  box-shadow: var(--shadow);
+  box-shadow: var(--floating);
 }
 
 .usage-block {

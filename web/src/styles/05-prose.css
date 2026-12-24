@@ -546,7 +546,7 @@
   border: 1px solid var(--border-strong);
   border-radius: var(--r-md);
   background: var(--bg-1);
-  box-shadow: var(--shadow);
+  box-shadow: var(--floating);
   opacity: 0;
   visibility: hidden;
   pointer-events: none;
