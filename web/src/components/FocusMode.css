@@ -136,14 +136,15 @@
   background: var(--bg-0);
   border: 1px solid var(--border);
   border-radius: var(--r-md);
-  box-shadow: none;
+  box-shadow: var(--sunken);
   padding: 14px 16px 10px;
   transition: border-color 300ms ease, background-color 300ms ease;
 }
 
 .app.focus-mode .composer-box:focus-within {
   border-color: var(--border-strong);
-  box-shadow: none;
+  /* The field's depth without the composer's ring: the border is the cue here. */
+  box-shadow: var(--sunken);
 }
 
 .composer-focus .composer-hint,
@@ -179,7 +180,6 @@
 .app.focus-mode .composer .send:not(.stop) {
   background: var(--fg-0);
   color: var(--bg-0);
-  box-shadow: none;
 }
 
 .app.focus-mode .composer .send:not(.stop):hover:not(:disabled) {
@@ -320,7 +320,6 @@ html[data-zen-transition="options"]::view-transition-new(*) { animation: zen-arr
 .app.focus-mode .composer .send:not(.stop):hover:not(:disabled) {
   transform: none;
   filter: none;
-  box-shadow: none;
 }
 
 @media (max-width: 700px) {
