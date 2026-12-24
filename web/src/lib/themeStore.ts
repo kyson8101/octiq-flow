@@ -31,9 +31,9 @@ export type Preview = { bg: string; sunken: string; card: string; accent: string
  *  so there is nothing to read the swatches back off. Keep in step with the
  *  stylesheet if those four values ever change. */
 const BUILT_IN_PREVIEW: Preview = {
-  bg: "#101010",
-  sunken: "#141414",
-  card: "#1b1b1b",
+  bg: "#202020",
+  sunken: "#1a1a1a",
+  card: "#252525",
   accent: "#f5f5f5",
   fg: "#fafafa",
 };
