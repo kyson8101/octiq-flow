@@ -544,7 +544,7 @@
   padding-bottom: env(safe-area-inset-bottom);
   background: var(--bg-0);
   border-left: 1px solid var(--border);
-  box-shadow: var(--floating);
+  box-shadow: var(--overlay);
   animation: panel-in 0.22s cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 

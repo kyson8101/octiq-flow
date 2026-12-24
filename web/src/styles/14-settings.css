@@ -870,7 +870,7 @@
   border: 1px solid var(--border);
   border-radius: var(--r-lg);
   background: var(--bg-0);
-  box-shadow: var(--floating);
+  box-shadow: var(--overlay);
   overflow: hidden;
 }
 

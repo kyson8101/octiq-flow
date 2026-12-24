@@ -138,7 +138,7 @@
        tapping that scrim has to close it. */
     z-index: 5;
     border-left: 1px solid var(--border);
-    box-shadow: var(--floating);
+    box-shadow: var(--overlay);
     transform: translateX(102%);
     transition: transform 0.2s ease;
   }

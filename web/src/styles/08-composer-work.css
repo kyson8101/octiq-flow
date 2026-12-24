@@ -802,7 +802,7 @@
   border-top: 1px solid var(--border);
   border-radius: var(--r-lg) var(--r-lg) 0 0;
   background: var(--bg-1);
-  box-shadow: var(--floating);
+  box-shadow: var(--overlay);
 }
 
 /* `min-height: 0` is what makes the scroll happen: without it a flex child

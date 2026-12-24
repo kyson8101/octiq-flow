@@ -23,7 +23,7 @@
   border-radius: var(--r-md);
   background: var(--bg-1);
   color: var(--fg-1);
-  box-shadow: var(--floating);
+  box-shadow: var(--overlay);
   overflow: visible;
   animation: media-pop-in 160ms ease-out;
 }

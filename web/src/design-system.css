@@ -78,6 +78,11 @@
   --track: inset 1px 1px 2px var(--shade-lo), inset 0 0 0 1px var(--border);
   --pressed: inset 2px 2px 5px var(--shade-lo), inset -2px -2px 4px var(--shade-hi);
   --floating: -3px -3px 10px var(--shade-hi), 0 14px 40px var(--shade-cast);
+  /* A floating thing over a scrim, an image or darkened content. The light
+     side that reads as depth on the page reads as a glow there, so it is
+     only a thin edge and the cast shadow does the work. */
+  --shade-hi-overlay: rgb(255 255 255 / 3%);
+  --overlay: -1px -1px 2px var(--shade-hi-overlay), 0 14px 40px var(--shade-cast);
   /* The edge of a control that is empty or off: at least 3:1 on a surface. */
   --control-edge: color-mix(in srgb, var(--fg-3) 80%, var(--bg-0));
   --press-in: 100ms ease-in;
@@ -108,6 +113,7 @@
   --focus: #3866da;
   --shade-hi: rgb(255 255 255 / 92%);
   --shade-hi-tinted: rgb(255 255 255 / 30%);
+  --shade-hi-overlay: rgb(255 255 255 / 24%);
   --shade-lo: rgb(0 0 0 / 13%);
   --shade-cast: rgb(0 0 0 / 18%);
   --rim: rgb(0 0 0 / 5%);

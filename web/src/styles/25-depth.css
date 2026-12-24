@@ -250,10 +250,12 @@
 .mp-lite:not(.is-on) .picker-switch { outline: 1px solid var(--control-edge); outline-offset: -1px; }
 
 /* ---- Floating: above the page ------------------------------------------- */
-.agent-details-dialog,
-.lead-history-panel,
 .handover-tip,
 .safety-toast { box-shadow: var(--floating); }
+
+/* These two are native dialogs on a dimmed backdrop. */
+.agent-details-dialog,
+.lead-history-panel { box-shadow: var(--overlay); }
 
 /* ---- Pressed: a raised button sinks ------------------------------------- */
 :is(

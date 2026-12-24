@@ -1,5 +1,5 @@
 /* Existing OctiqFlow palette/type; a report list beside its evidence and triage. */
-.feedback-inbox { width: min(1060px, calc(100vw - 48px)); height: min(800px, calc(100dvh - 64px)); max-width: none; max-height: none; margin: auto; padding: 0; border: 1px solid var(--border); border-radius: 14px; background: var(--bg-0); color: var(--fg-0); box-shadow: var(--floating); }
+.feedback-inbox { width: min(1060px, calc(100vw - 48px)); height: min(800px, calc(100dvh - 64px)); max-width: none; max-height: none; margin: auto; padding: 0; border: 1px solid var(--border); border-radius: 14px; background: var(--bg-0); color: var(--fg-0); box-shadow: var(--overlay); }
 .feedback-inbox::backdrop { background: rgb(0 0 0 / 55%); }
 .feedback-shell { display: flex; flex-direction: column; height: 100%; min-height: 0; }
 .feedback-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; padding: 24px 26px 18px; }
