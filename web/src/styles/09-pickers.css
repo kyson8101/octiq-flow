@@ -34,15 +34,16 @@
 }
 
 /* The model is the one toolbar setting that carries the profile colour at
-   rest. Access keeps its safety ladder and effort keeps its neutral meter;
+   rest. As text it takes `--accent`, which in this subtree is the accent's
+   inked form in Light: the pastel itself does not hold 4.5:1 on the composer. Access keeps its safety ladder and effort keeps its neutral meter;
    their focused and selected states still inherit the scoped accent above. */
 .composer .model-trigger {
-  color: color-mix(in srgb, var(--composer-accent) 84%, var(--fg-1));
+  color: color-mix(in srgb, var(--accent) 84%, var(--fg-1));
   font-weight: 600;
 }
 
 .composer .model-trigger:hover {
-  color: var(--composer-accent);
+  color: var(--accent);
 }
 
 .picker-caret {

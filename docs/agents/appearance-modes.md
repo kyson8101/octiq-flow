@@ -58,6 +58,11 @@ it stands out of it or is pressed into it. It is not a mode or a setting.
 
 - Repeated rows get no blurred shadow and no `box-shadow` transition: a long
   chat scrolls through thousands of them.
+- A control on a tinted card takes `--raised-sm-tinted`, whose light side is
+  dimmer: the full one reads as a glow on a tint.
+- The composer's model accents are pastels. As text they are read through
+  `--accent`, which in Light is the inked form; `--composer-accent` is for
+  fills and edges only.
 - A shadow is never the only sign of a state. Selected, checked, disabled,
   focused and invalid each keep a second cue, and `:focus-visible` keeps its
   outline.

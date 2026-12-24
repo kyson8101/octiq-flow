@@ -44,6 +44,9 @@
 .chat-run-decision,
 .orch-decisions { box-shadow: var(--raised); }
 
+/* A control on a tinted card takes the dimmer light side. */
+:is(.ask-card, .handover-card.is-waiting, .chat-run-decision, .orch-decisions, .wt-needs-row) { --raised-sm: var(--raised-sm-tinted); }
+
 /* ---- Raised: secondary buttons ------------------------------------------ */
 :is(
   .ask-btn,

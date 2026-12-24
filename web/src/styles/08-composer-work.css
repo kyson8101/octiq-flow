@@ -149,7 +149,7 @@
 .work-location-field.is-unchosen,
 .work-location-field.is-unchosen > svg,
 .work-location-field.is-unchosen select {
-  color: var(--composer-accent);
+  color: color-mix(in srgb, var(--accent) 84%, var(--fg-1));
 }
 
 .work-location-field select[aria-invalid="true"] {
@@ -200,7 +200,7 @@
 
 .worktree-choice.is-active,
 .worktree-choice.is-active > svg {
-  color: color-mix(in srgb, var(--composer-accent) 80%, var(--fg-1));
+  color: color-mix(in srgb, var(--accent) 80%, var(--fg-1));
 }
 
 .work-location-error {
