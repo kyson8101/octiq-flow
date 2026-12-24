@@ -26,5 +26,44 @@ in Dark.
   first, so the terminal's text was its background colour). Magenta and cyan
   are fixed values with a deeper pair for a light mode.
 - Text on a fill uses `--accent-fg` / `--danger-fg`, not hardcoded white.
+- Both modes are neumorphic: see **Depth** below.
 - `vite.config.ts` keeps `test: { css: true }`; otherwise Vitest stubs raw CSS
   imports to an empty string and Light silently uses fallback colours.
+
+### Depth
+
+One light, above and to the left (315 degrees), in both modes. The page, the
+sidebar and the chat are one surface; everything else is told apart by whether
+it stands out of it or is pressed into it. It is not a mode or a setting.
+
+- The tokens live in `design-system.css`: `--raised`, `--raised-sm`,
+  `--raised-solid`, `--sunken`, `--sunken-sm`, `--track`, `--pressed`,
+  `--floating`, `--control-edge`, `--rim`, `--press-in`, `--press-out`, built
+  from `--shade-hi` / `--shade-lo` / `--shade-cast`. Light changes only the
+  shade and rim colours. A component takes a token and writes no light recipe
+  of its own; a palette sets no shadows.
+- `styles/25-depth.css` says which surface takes which. It sets depth, the few
+  edges depth cannot carry and the fill of a field, and nothing that changes a
+  box. The question block's marks are in `components/InlineQuestions.css`.
+
+| Role | What takes it |
+| --- | --- |
+| Raised | decision and question cards, panels, secondary buttons, the selected segment, switch and slider knobs |
+| Raised solid | primary buttons (they keep their fill) |
+| Sunken | composer, inputs and textareas, search, the selected sidebar row, segmented and switch tracks, unchecked checkboxes and radios |
+| Track | progress and usage bars |
+| Pressed | a raised button on `:active` |
+| Floating | menus, popovers, dialogs, sheets, toasts |
+| Flat | message text, prose, code, diffs, terminal, tool rows, list rows |
+
+- Repeated rows get no blurred shadow and no `box-shadow` transition: a long
+  chat scrolls through thousands of them.
+- A shadow is never the only sign of a state. Selected, checked, disabled,
+  focused and invalid each keep a second cue, and `:focus-visible` keeps its
+  outline.
+- Depth alone does not show every edge, least of all in Dark: keep the
+  hairline, `--rim` or `--control-edge` where a control would disappear.
+- `forced-colors` drops shadows, so anything that had only depth gets an
+  outline there; `prefers-contrast: more` strengthens the edges.
+- An unchecked checkbox or radio is drawn by us and a checked one by the
+  browser, so their sizes must match per engine (13px, 12px in WebKit).
