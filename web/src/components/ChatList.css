@@ -180,7 +180,7 @@
   align-items: center;
   border-radius: var(--r-sm);
   background: transparent;
-  transition: background-color 140ms ease-out, box-shadow 140ms ease-out;
+  transition: background-color 140ms ease-out;
 }
 .sidebar .task-chat-list .chat:hover { background: transparent; }
 @media (hover: hover) {

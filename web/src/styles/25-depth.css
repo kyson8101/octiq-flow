@@ -147,7 +147,6 @@
   .chat-search-form,
   .chat-task-target-form input,
   .chat-task-release-form :is(select, input),
-  .chat-workflow-bar select,
   .workflow-setup-context select,
   .feedback-inbox :is(input, select, textarea),
   .media-comments textarea,
@@ -209,8 +208,7 @@
   .beside-switch button[aria-pressed="true"],
   .term-tab.is-active,
   .scheduling-segments label:has(:checked),
-  .orch-workspace-modes label.is-selected,
-  .orch-task-filters button.is-on
+  .orch-workspace-modes label.is-selected
 ) { box-shadow: var(--raised-sm); }
 
 /* ---- Sunken: what is chosen, and a toggle that is on --------------------
