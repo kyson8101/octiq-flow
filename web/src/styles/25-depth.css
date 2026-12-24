@@ -118,8 +118,10 @@
 
 /* A button that had no transition of its own eases back up. Zero specificity,
    so a component's own list of transitions is never replaced. */
-:where(.ask-btn, .orch-quiet, .orch-tool, .panel-btn, .gitp-btn, .wt-button, .disk-button, .set-row-btn, .vault-button) {
-  transition: box-shadow var(--press-out), background-color var(--press-out), border-color var(--press-out);
+:where(.ask-btn, .orch-quiet, .orch-tool, .panel-btn, .gitp-btn, .wt-button, .disk-button, .set-row-btn, .vault-button,
+  .orch-primary, .settings-primary, .gate-btn, .handover-go, .chat-completion-action, .sheet-nav-btn, .cmd-chip,
+  .projects-page-primary, .projects-page-secondary) {
+  transition: box-shadow var(--press-time, var(--press-out)), background-color var(--press-out), border-color var(--press-out);
 }
 
 /* ---- Solid fills: the primary action ------------------------------------ */
@@ -199,7 +201,7 @@
 /* ---- Raised: knobs and the chosen segment ------------------------------- */
 .set-switch-track::after,
 .eff-switch::after,
-.picker-switch::after { box-shadow: var(--raised-sm); }
+.picker-switch::after { box-shadow: var(--raised-knob); }
 
 :is(
   .mp-tab.is-on,
@@ -264,63 +266,24 @@
 .agent-details-dialog,
 .lead-history-panel { box-shadow: var(--overlay); }
 
-/* ---- Pressed: a raised button sinks ------------------------------------- */
-:is(
-  .ask-btn,
-  .chat-run-decision button:not(.card-fold-toggle),
-  .chat-task-move-button,
-  .orch-quiet,
-  .orch-gate-options button,
-  .orch-gate-write button,
-  .orch-task-start button,
-  .orch-delivery-actions button,
-  .orch-followup button,
-  .orch-cleanup-confirm button,
-  .orch-tool,
-  .orch-primary,
-  .disk-button,
-  .wt-button,
-  .panel-btn,
-  .gitp-btn,
-  .vault-button,
-  .set-row-btn,
-  .set-switch,
-  .settings-primary,
-  .cmd-chip,
-  .cmd-form button,
-  .handover-go,
-  .chat-completion-action,
-  .sheet-nav-btn,
-  .gate-btn,
-  .projects-page-primary,
-  .projects-page-secondary,
-  .pr-agent-actions button,
-  .pr-workflow-card button,
-  .feedback-actions button,
-  .composer .send
-):active:not(:disabled, [aria-disabled="true"]) { box-shadow: var(--pressed); transition: box-shadow var(--press-in); }
-
-/* Disabled lies flat and keeps its edge. */
-:is(
-  .ask-btn,
-  .orch-quiet,
-  .orch-tool,
-  .orch-primary,
-  .orch-gate-options button,
-  .orch-gate-write button,
-  .disk-button,
-  .wt-button,
-  .panel-btn,
-  .gitp-btn,
-  .vault-button,
-  .set-row-btn,
-  .settings-primary,
-  .handover-go,
-  .chat-completion-action,
-  .pr-agent-actions button,
-  .pr-workflow-card button,
-  .composer .send
-):is(:disabled, [aria-disabled="true"]) { box-shadow: none; }
+/* ---- Pressed and disabled ----------------------------------------------
+   One rule each for every control: the element's own raised tokens change,
+   so whatever takes one follows, and a ring a component draws itself is not
+   beaten. A knob has its own token (`--raised-knob`) and does not move with
+   the control around it. */
+:where(button, a, summary):active:not(:disabled, [aria-disabled="true"]) {
+  --raised: var(--pressed);
+  --raised-sm: var(--pressed);
+  --raised-solid: var(--pressed);
+  --press-time: var(--press-in);
+}
+/* Disabled lies flat and keeps its edge. `0 0 #0000` rather than `none`, which
+   would void a list of shadows. */
+:where(button, a):is(:disabled, [aria-disabled="true"]) {
+  --raised: inset 0 0 0 1px var(--rim);
+  --raised-sm: inset 0 0 0 1px var(--rim);
+  --raised-solid: 0 0 #0000;
+}
 /* A faded secondary button on the surface loses the ordinary hairline. */
 :is(.ask-btn, .orch-quiet, .orch-tool, .panel-btn, .gitp-btn, .vault-button, .set-row-btn):is(:disabled, [aria-disabled="true"]) { border-color: var(--border-strong); }
 
@@ -328,7 +291,9 @@
 :is(.set-input, .fp-picker-input, .gate-input, .resume-input, .orch-gate-write input):focus { box-shadow: var(--sunken-sm), var(--focus-ring); }
 
 @media (prefers-reduced-motion: reduce) {
-  :where(.ask-btn, .orch-quiet, .orch-tool, .panel-btn, .gitp-btn, .wt-button, .disk-button, .set-row-btn, .vault-button) { transition: none; }
+  :where(.ask-btn, .orch-quiet, .orch-tool, .panel-btn, .gitp-btn, .wt-button, .disk-button, .set-row-btn, .vault-button,
+    .orch-primary, .settings-primary, .gate-btn, .handover-go, .chat-completion-action, .sheet-nav-btn, .cmd-chip,
+    .projects-page-primary, .projects-page-secondary) { transition: none; }
 }
 
 /* ---- Without shadows ----------------------------------------------------

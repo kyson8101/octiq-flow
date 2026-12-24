@@ -58,7 +58,7 @@
   border: 1px solid var(--toggle-edge);
   border-radius: 8px;
   background: linear-gradient(var(--toggle-face-top), var(--toggle-face-bottom));
-  box-shadow: var(--raised-sm);
+  box-shadow: var(--raised-knob);
   transform: translateX(32px);
   transition: transform 240ms ease-out, border-color 220ms ease-out;
 }

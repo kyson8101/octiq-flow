@@ -70,6 +70,8 @@
   /* On a tinted card the same light side reads as a glow, so it is dimmer. */
   --shade-hi-tinted: rgb(255 255 255 / 3%);
   --raised-sm-tinted: inset 0 0 0 1px var(--rim), -2px -2px 4px var(--shade-hi-tinted), 3px 3px 6px var(--shade-lo);
+  /* A knob rides on a control and keeps its light while that is pressed. */
+  --raised-knob: var(--raised-sm);
   /* A solid fill keeps its colour; only its edge takes the light. */
   --raised-solid: 2px 2px 6px var(--shade-lo), inset 0 1px 0 rgb(255 255 255 / 28%), inset 0 -2px 3px rgb(0 0 0 / 16%);
   --sunken: inset 3px 3px 7px var(--shade-lo), inset -3px -3px 6px var(--shade-hi);
