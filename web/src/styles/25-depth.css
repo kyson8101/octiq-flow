@@ -1,0 +1,362 @@
+/* The role map: which token in design-system.css each surface and control
+   takes. It only says depth (plus the few edges depth cannot carry); colour,
+   size and spacing stay with the component's own rule, and nothing here
+   changes a box.
+
+   Flat on purpose, so not listed: message text, prose, code, diffs, terminal
+   content, tool rows and ordinary list rows. A repeated row never takes a
+   blurred shadow, and box-shadow is never transitioned on one: a long chat
+   holds thousands.
+
+   Where a rule in a component already sets box-shadow (a ring, a selected
+   bar, a popover), the token is written there instead. */
+
+/* ---- Raised: cards ------------------------------------------------------ */
+.ask-card,
+.gate-card,
+.handover-card,
+.chat-run-decision,
+.reopened-note,
+.provider-choice,
+.orch-run-settings,
+.orch-decisions,
+.orch-attention,
+.orch-run-accordion,
+.shelf-card,
+.mp-card,
+.sheet-card,
+.mp-list,
+.pr-workflow-card,
+.pr-change-tally,
+.team-form,
+.team-group-form,
+.settings-project,
+.set-row,
+.wt-row,
+.disk-map-panel,
+.disk-section,
+.disk-controls { box-shadow: var(--raised-sm); }
+
+.ask-card,
+.gate-card,
+.handover-card,
+.chat-run-decision,
+.orch-decisions { box-shadow: var(--raised); }
+
+/* ---- Raised: secondary buttons ------------------------------------------ */
+:is(
+  .ask-btn,
+  .action-drawer-missing button,
+  .action-drawer-departed button,
+  .action-drawer-reading button,
+  .chat-run-decision button:not(.card-fold-toggle),
+  .chat-task-copy,
+  .chat-task-target-form button,
+  .chat-task-move-button,
+  .chat-task-release-form button,
+  .workflow-back-main,
+  .feedback-toolbar button,
+  .feedback-actions button,
+  .feedback-pagination button,
+  .media-comments button,
+  .media-comments-toggle,
+  .pr-agent-actions button,
+  .pr-agent-actions a,
+  .pr-workflow-card button,
+  .pr-launch-notice button,
+  .pr-ticket-action > button,
+  .projects-page-primary,
+  .projects-page-secondary,
+  .reopened-note-stop,
+  .orch-quiet,
+  .orch-stop-confirm button,
+  .orch-gate-options button,
+  .orch-gate-write button,
+  .orch-task-ask-go,
+  .orch-task-start button,
+  .orch-delivery-actions button,
+  .orch-followup button,
+  .orch-cleanup-confirm button,
+  .orch-tool,
+  .orch-attempt-retry button,
+  .orch-run-restore,
+  .disk-button,
+  .wt-button,
+  .scheduled-cancel,
+  .runtime-back,
+  .resume-open,
+  .resume-chip,
+  .panel-btn,
+  .panel-inline-btn,
+  .gitp-btn,
+  .vault-button,
+  .set-row-btn,
+  .set-switch,
+  .mp-exact button,
+  .mp-catalog button,
+  .cmd-form button,
+  .cmd-chip,
+  .history-more button,
+  .skill-reload button,
+  .handover-go,
+  .chat-completion-action,
+  .sheet-nav-btn,
+  .prose-media-error button,
+  .prose-page-card button
+) { box-shadow: var(--raised-sm); }
+
+/* A button that had no transition of its own eases back up. Zero specificity,
+   so a component's own list of transitions is never replaced. */
+:where(.ask-btn, .orch-quiet, .orch-tool, .panel-btn, .gitp-btn, .wt-button, .disk-button, .set-row-btn, .vault-button) {
+  transition: box-shadow var(--press-out), background-color var(--press-out), border-color var(--press-out);
+}
+
+/* ---- Solid fills: the primary action ------------------------------------ */
+:is(
+  .ask-btn.is-primary,
+  .ask-btn.is-primary.is-danger,
+  .settings-primary,
+  .orch-primary,
+  .gitp-btn.is-primary,
+  .panel-btn.is-primary,
+  .gate-btn,
+  .pr-workflow-card .is-primary,
+  .feedback-inbox .feedback-save
+) { box-shadow: var(--raised-solid); }
+
+/* ---- Sunken: fields ----------------------------------------------------- */
+:is(
+  .agents-edit-row :is(input, select),
+  .team-group-form :is(input, select),
+  .team-form :is(input:not([type="checkbox"]), select, textarea),
+  .agent-policy-text,
+  .team-head-select,
+  .chat-search-form,
+  .chat-task-target-form input,
+  .chat-task-release-form :is(select, input),
+  .chat-workflow-bar select,
+  .workflow-setup-context select,
+  .feedback-inbox :is(input, select, textarea),
+  .media-comments textarea,
+  .mission-reassign :is(select, input),
+  .pr-toolbar :is(select, input),
+  .pr-workflow-card :is(select, input:not([type="checkbox"], [type="radio"])),
+  .pr-ticket-confirm textarea,
+  .scheduling-limit select,
+  .orch-field :is(textarea, select),
+  .orch-concurrency select,
+  .orch-gate-write input,
+  .orch-bridge-open select,
+  .orch-followup textarea,
+  .fallback-fields select,
+  .provider-fallback-settings select,
+  .weekly-review-when :is(select, input),
+  .wt-settings input[type="number"],
+  .resume-input,
+  .gate-input,
+  .chat-rename-input,
+  .sfp-filter input,
+  .sfp-type,
+  .memory-vault input:not([type="checkbox"]),
+  .settings-page select,
+  .set-input,
+  .fp-picker-input,
+  .mp-exact input,
+  .gitp-msg,
+  .gitp-branch,
+  .gitp-mode,
+  .cmd-form input,
+  .term-tab-name,
+  .work-location-field select
+) { box-shadow: var(--sunken-sm); }
+
+/* ---- Sunken: tracks of switches, segments and progress ------------------ */
+.set-switch-track,
+.eff-switch,
+.picker-switch,
+.mp-tabs,
+.pr-source-switch { box-shadow: var(--sunken-sm); }
+
+.usage-track,
+.job-meter,
+.run-strip-meter,
+.orch-task-track,
+.ctxr-bar,
+.eff-track,
+.cleanup-bar { box-shadow: var(--track); }
+
+/* ---- Raised: knobs and the chosen segment ------------------------------- */
+.set-switch-track::after,
+.eff-switch::after,
+.picker-switch::after { box-shadow: var(--raised-sm); }
+
+:is(
+  .mp-tab.is-on,
+  .pr-source-switch button[aria-pressed="true"],
+  .beside-switch button[aria-pressed="true"],
+  .term-tab.is-active,
+  .scheduling-segments label:has(:checked),
+  .orch-workspace-modes label.is-selected,
+  .orch-task-filters button.is-on
+) { box-shadow: var(--raised-sm); }
+
+/* ---- Sunken: what is chosen, and a toggle that is on --------------------
+   Each keeps its own fill or bar, so the state does not hang on a shadow. */
+:is(
+  .settings-nav-item.is-on,
+  .sidebar-place[aria-current="page"],
+  .lead-row[aria-current="page"],
+  .rail-toggle.is-on,
+  .gitp-toggle.is-on,
+  .sfp-toggle.is-on,
+  .chat-width-toggle.is-on,
+  .icon-btn.tasks-toggle.is-on,
+  .orch-toggle.is-on,
+  .orch-tool[aria-pressed="true"],
+  .orch-settings-toggle[aria-expanded="true"],
+  .actionbar .actionbar-item > :is(.icon-btn, .gitp-toggle, .orch-toggle).is-on
+) { box-shadow: var(--sunken-sm); }
+
+/* ---- Empty checkboxes and radios ----------------------------------------
+   Only the unchecked state is drawn here: a checked one stays the browser's,
+   with its mark and each surface's own accent. */
+:where(input:is([type="checkbox"], [type="radio"]):not(:checked, :indeterminate)) {
+  appearance: none;
+  width: 13px;
+  height: 13px;
+  flex-shrink: 0;
+  border: 1px solid var(--control-edge);
+  border-radius: 3px;
+  background: var(--bg-sunken);
+  box-shadow: var(--sunken-sm);
+}
+:where(input[type="radio"]:not(:checked)) { border-radius: 50%; }
+:where(input:is([type="checkbox"], [type="radio"]):disabled:not(:checked, :indeterminate)) { opacity: 0.5; }
+
+/* An off switch keeps an edge. (The question block draws its own marks, in
+   InlineQuestions.css.) */
+.set-switch:not(.is-on) .set-switch-track,
+.eff-auto:not(.is-on) .eff-switch,
+.picker-item:not(.is-on) .picker-switch,
+.mp-lite:not(.is-on) .picker-switch { outline: 1px solid var(--control-edge); outline-offset: -1px; }
+
+/* ---- Floating: above the page ------------------------------------------- */
+.agent-details-dialog,
+.lead-history-panel,
+.handover-tip,
+.safety-toast { box-shadow: var(--floating); }
+
+/* ---- Pressed: a raised button sinks ------------------------------------- */
+:is(
+  .ask-btn,
+  .chat-run-decision button:not(.card-fold-toggle),
+  .chat-task-move-button,
+  .orch-quiet,
+  .orch-gate-options button,
+  .orch-gate-write button,
+  .orch-task-start button,
+  .orch-delivery-actions button,
+  .orch-followup button,
+  .orch-cleanup-confirm button,
+  .orch-tool,
+  .orch-primary,
+  .disk-button,
+  .wt-button,
+  .panel-btn,
+  .gitp-btn,
+  .vault-button,
+  .set-row-btn,
+  .set-switch,
+  .settings-primary,
+  .cmd-chip,
+  .cmd-form button,
+  .handover-go,
+  .chat-completion-action,
+  .sheet-nav-btn,
+  .gate-btn,
+  .projects-page-primary,
+  .projects-page-secondary,
+  .pr-agent-actions button,
+  .pr-workflow-card button,
+  .feedback-actions button,
+  .composer .send
+):active:not(:disabled, [aria-disabled="true"]) { box-shadow: var(--pressed); transition: box-shadow var(--press-in); }
+
+/* Disabled lies flat and keeps its edge. */
+:is(
+  .ask-btn,
+  .orch-quiet,
+  .orch-tool,
+  .orch-primary,
+  .orch-gate-options button,
+  .orch-gate-write button,
+  .disk-button,
+  .wt-button,
+  .panel-btn,
+  .gitp-btn,
+  .vault-button,
+  .set-row-btn,
+  .settings-primary,
+  .handover-go,
+  .chat-completion-action,
+  .pr-agent-actions button,
+  .pr-workflow-card button,
+  .composer .send
+):is(:disabled, [aria-disabled="true"]) { box-shadow: none; }
+
+/* A focused field keeps its depth under the ring. */
+:is(.set-input, .fp-picker-input, .gate-input, .resume-input, .orch-gate-write input):focus { box-shadow: var(--sunken-sm), var(--focus-ring); }
+
+@media (prefers-reduced-motion: reduce) {
+  :where(.ask-btn, .orch-quiet, .orch-tool, .panel-btn, .gitp-btn, .wt-button, .disk-button, .set-row-btn, .vault-button) { transition: none; }
+}
+
+/* ---- Without shadows ----------------------------------------------------
+   `forced-colors` drops every box-shadow. Borders already there take the
+   system colour by themselves; what had only depth gets a real edge. An
+   outline draws it without moving anything. */
+@media (forced-colors: active) {
+  .set-switch-track,
+  .eff-switch,
+  .picker-switch,
+  .set-switch-track::after,
+  .eff-switch::after,
+  .picker-switch::after,
+  .usage-track,
+  .job-meter,
+  .run-strip-meter,
+  .orch-task-track,
+  .ctxr-bar,
+  .eff-track,
+  .cleanup-bar,
+  .mp-tabs,
+  .pr-source-switch,
+  .composer-box,
+  .agent-details-dialog,
+  .lead-history-panel,
+  .handover-tip,
+  .safety-toast,
+  .picker-menu { outline: 1px solid CanvasText; outline-offset: -1px; }
+
+  :is(
+    .settings-nav-item.is-on,
+    .sidebar .task-chat-list .chat.is-on,
+    .sidebar-place[aria-current="page"],
+    .lead-row[aria-current="page"],
+    .mp-tab.is-on,
+    .term-tab.is-active,
+    .pr-source-switch button[aria-pressed="true"],
+    .beside-switch button[aria-pressed="true"],
+    .rail-toggle.is-on,
+    .gitp-toggle.is-on,
+    .sfp-toggle.is-on,
+    .chat-width-toggle.is-on
+  ) { outline: 2px solid Highlight; outline-offset: -2px; }
+
+  :where(input:is([type="checkbox"], [type="radio"]):not(:checked)) { border-color: CanvasText; }
+}
+
+/* ---- More contrast ------------------------------------------------------ */
+@media (prefers-contrast: more) {
+  :root { --border: var(--fg-3); --border-strong: var(--fg-2); --control-edge: var(--fg-1); }
+}
