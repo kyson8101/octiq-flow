@@ -31,7 +31,7 @@
 .pr-change-tally,
 .team-form,
 .team-group-form,
-.settings-project,
+.settings-projects,
 .set-row,
 .wt-row,
 .disk-map-panel,
@@ -45,7 +45,14 @@
 .orch-decisions { box-shadow: var(--raised); }
 
 /* A control on a tinted card takes the dimmer light side. */
-:is(.ask-card, .handover-card.is-waiting, .chat-run-decision, .orch-decisions, .wt-needs-row) { --raised-sm: var(--raised-sm-tinted); }
+:is(.ask-card, .handover-card.is-waiting, .chat-run-decision, .orch-decisions:not(.is-others), .wt-needs-row) { --raised-sm: var(--raised-sm-tinted); }
+
+/* ---- Flat again --------------------------------------------------------
+   A state that drops a card's surface drops its depth too: clearing the
+   background and border leaves an inherited shadow behind. */
+.ask-card.is-settled,
+.orch-decisions.is-others,
+.team-form.agent-details-form { box-shadow: none; }
 
 /* ---- Raised: secondary buttons ------------------------------------------ */
 :is(
